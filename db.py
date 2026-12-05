@@ -240,6 +240,7 @@ DEFAULT_AGENT = {
     "temperature": 0.7,
     "max_tokens": 4096,
     "max_iterations": 30,
+    "default_permission_mode": "smart",
 }
 
 
@@ -256,7 +257,7 @@ PRESET_AGENTS = [
             "- 多步驟工作先用 todo_write 列計畫並隨時更新。\n"
             "- 不要捏造 API 或套件；不確定時用 search_web / web_fetch 查文件。\n" + _LANG
         ),
-        "temperature": 0.2, "max_tokens": 8192, "max_iterations": 60, "enabled_tools": None,
+        "temperature": 0.2, "max_tokens": 8192, "max_iterations": 60, "enabled_tools": None, "default_permission_mode": "smart",
     },
     {
         "id": "preset-research", "name": "研究分析", "avatar": "🔎",
@@ -271,7 +272,7 @@ PRESET_AGENTS = [
         "temperature": 0.4, "max_tokens": 8192, "max_iterations": 40,
         "enabled_tools": ["search_web", "web_fetch", "http_request", "calculator", "todo_write",
                           "memory_*", "load_skill", "spawn_subagent", "read_file", "write_file",
-                          "list_files", "mcp__*"],
+                          "list_files", "mcp__*"], "default_permission_mode": "smart",
     },
     {
         "id": "preset-writer", "name": "寫作編輯", "avatar": "✍️",
@@ -284,7 +285,7 @@ PRESET_AGENTS = [
         ),
         "temperature": 0.8, "max_tokens": 8192, "max_iterations": 20,
         "enabled_tools": ["read_file", "write_file", "edit_file", "list_files", "search_web",
-                          "web_fetch", "load_skill", "memory_*", "mcp__*"],
+                          "web_fetch", "load_skill", "memory_*", "mcp__*"], "default_permission_mode": "smart",
     },
     {
         "id": "preset-data", "name": "資料分析", "avatar": "📊",
@@ -298,7 +299,7 @@ PRESET_AGENTS = [
         "temperature": 0.2, "max_tokens": 8192, "max_iterations": 40,
         "enabled_tools": ["run_python", "run_shell", "read_file", "write_file", "list_files",
                           "glob_files", "grep_files", "calculator", "web_fetch", "http_request",
-                          "todo_write", "load_skill", "mcp__*"],
+                          "todo_write", "load_skill", "mcp__*"], "default_permission_mode": "smart",
     },
     {
         "id": "preset-translator", "name": "翻譯", "avatar": "🌐",
@@ -311,7 +312,7 @@ PRESET_AGENTS = [
             "- 只輸出譯文，除非使用者要求說明。"
         ),
         "temperature": 0.3, "max_tokens": 8192, "max_iterations": 10,
-        "enabled_tools": ["web_fetch", "read_file", "write_file", "list_files"],
+        "enabled_tools": ["web_fetch", "read_file", "write_file", "list_files"], "default_permission_mode": "smart",
     },
     {
         "id": "preset-planner", "name": "規劃助理", "avatar": "🗂️",
@@ -324,7 +325,7 @@ PRESET_AGENTS = [
         ),
         "temperature": 0.6, "max_tokens": 4096, "max_iterations": 30,
         "enabled_tools": ["todo_write", "memory_*", "search_web", "web_fetch", "calculator",
-                          "spawn_subagent", "write_file", "read_file", "list_files", "load_skill", "mcp__*"],
+                          "spawn_subagent", "write_file", "read_file", "list_files", "load_skill", "mcp__*"], "default_permission_mode": "smart",
     },
 ]
 PRESETS_VERSION = "1"
@@ -336,6 +337,14 @@ def _json_or_none(v):
     if isinstance(v, str):
         return v
     return json.dumps(v, ensure_ascii=False)
+
+
+PERMISSION_MODES = ("readonly", "smart", "root")
+
+
+def _perm_or_none(v):
+    v = str(v or "").strip().lower()
+    return v if v in PERMISSION_MODES else None
 
 
 def mask_key(key: str | None) -> str:
@@ -394,7 +403,11 @@ class DB:
         for stmt in [s.strip() for s in SCHEMA.split(";") if s.strip()]:
             cur.execute(stmt)
         # 舊資料庫升級：補欄位（已存在會報錯，忽略即可）
-        for stmt in ("ALTER TABLE agents ADD COLUMN enabled_tools TEXT",):
+        for stmt in ("ALTER TABLE agents ADD COLUMN enabled_tools TEXT",
+                     # 權限模式（v2.1）：agent 預設模式、每個對話記住的模式與「本對話都允許」的操作類別
+                     "ALTER TABLE agents ADD COLUMN default_permission_mode TEXT",
+                     "ALTER TABLE sessions ADD COLUMN permission_mode TEXT",
+                     "ALTER TABLE sessions ADD COLUMN permission_allow TEXT"):
             try:
                 cur.execute(stmt)
             except Exception:  # noqa: BLE001
@@ -472,9 +485,9 @@ class DB:
         self.execute(
             """INSERT INTO agents
                (id, name, description, avatar, system_prompt, temperature,
-                max_tokens, max_iterations, enabled_tools, is_builtin,
-                created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,0,?,?)""",
+                max_tokens, max_iterations, enabled_tools, default_permission_mode,
+                is_builtin, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)""",
             (
                 agent_id,
                 data["name"],
@@ -485,6 +498,7 @@ class DB:
                 int(data.get("max_tokens", 2048)),
                 int(data.get("max_iterations", 30)),
                 _json_or_none(data.get("enabled_tools")),
+                _perm_or_none(data.get("default_permission_mode")),
                 now,
                 now,
             ),
@@ -498,6 +512,9 @@ class DB:
             if k in data and data[k] is not None:
                 fields.append(f"{k} = ?")
                 params.append(data[k])
+        if "default_permission_mode" in data:
+            fields.append("default_permission_mode = ?")
+            params.append(_perm_or_none(data["default_permission_mode"]))
         if "enabled_tools" in data:  # None = 全部工具
             fields.append("enabled_tools = ?")
             params.append(_json_or_none(data["enabled_tools"]))
@@ -555,6 +572,30 @@ class DB:
         self.execute(
             "UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id)
         )
+
+    def set_session_permission(self, session_id: str, mode: str | None = None,
+                               allow: list[str] | None = None):
+        """記住對話的權限模式；allow = 「本對話都允許」的操作類別（整份取代）。"""
+        if mode is not None and _perm_or_none(mode):
+            self.execute("UPDATE sessions SET permission_mode = ? WHERE id = ?",
+                         (_perm_or_none(mode), session_id))
+        if allow is not None:
+            self.execute("UPDATE sessions SET permission_allow = ? WHERE id = ?",
+                         (json.dumps(sorted(set(allow)), ensure_ascii=False), session_id))
+
+    def add_session_allow(self, session_id: str, category: str):
+        cur = self.get_session_permission(session_id)["allow"]
+        if category not in cur:
+            self.set_session_permission(session_id, allow=cur + [category])
+
+    def get_session_permission(self, session_id: str) -> dict:
+        s = self.get_session(session_id) or {}
+        try:
+            allow = json.loads(s.get("permission_allow") or "[]")
+        except (ValueError, TypeError):
+            allow = []
+        return {"mode": _perm_or_none(s.get("permission_mode")),
+                "allow": [str(x) for x in allow if isinstance(x, str)]}
 
     def delete_session(self, session_id: str):
         self.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))

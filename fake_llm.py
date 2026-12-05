@@ -8,6 +8,8 @@
   [[fail2]]                     → 前 2 次回 HTTP 503（測試自動重試）
   [[echo-system]]               → 把 system prompt 原文回傳（測試注入內容）
   [[count]]                     → 回傳收到的訊息數量
+  [[tools]]                     → 回傳收到的工具名稱（逗號分隔，測試權限模式隱藏工具）
+  ((tool:名稱 {"參數": 值}))   → 同 [[tool:…]]，可包在另一個工具參數裡交給子代理
 最後一則若是工具結果，模型會回「工具結果：…」並結束。
 """
 import json
@@ -24,6 +26,7 @@ MODELS = ["gpt-4o", "gpt-4o-mini", "gpt-4.5-preview", "o3-mini",
           "llama-3.3-70b-versatile", "text-embedding-3-small"]
 FAIL_COUNTER: dict[str, int] = {}
 TOOL_RE = re.compile(r"\[\[tool:([\w\-]+)\s*(\{.*?\})?\]\]", re.S)
+ALT_TOOL_RE = re.compile(r"\(\(tool:([\w\-]+)\s*(\{.*?\})?\)\)", re.S)
 
 
 @app.get("/v1/models")
@@ -39,17 +42,20 @@ def _chunk(delta, finish=None):
                                  ensure_ascii=False) + "\n\n"
 
 
-def _plan(messages):
+def _plan(messages, tools=None):
     last = messages[-1] if messages else {}
     system = next((m.get("content") or "" for m in messages if m.get("role") == "system"), "")
     if last.get("role") == "tool":
         return {"text": "工具結果：" + (last.get("content") or "")[:300]}
     text = last.get("content") or ""
-    calls = TOOL_RE.findall(text)
+    calls = TOOL_RE.findall(text) or ALT_TOOL_RE.findall(text)
     if calls:
         return {"calls": [(n, a or "{}") for n, a in calls]}
     if "[[echo-system]]" in text:
         return {"text": system}
+    if "[[tools]]" in text:
+        names = sorted((t.get("function") or {}).get("name", "") for t in tools or [])
+        return {"text": "TOOLS:" + ",".join(names)}
     if "[[count]]" in text:
         return {"text": f"共 {len(messages)} 則訊息"}
     if "[[slow]]" in text:
@@ -74,7 +80,7 @@ async def chat(request: Request):
             {"index": 0, "message": {"role": "assistant", "content": content},
              "finish_reason": "stop"}], "usage": {"total_tokens": 2}}
 
-    plan = _plan(messages)
+    plan = _plan(messages, body.get("tools"))
 
     def gen():
         if "calls" in plan:

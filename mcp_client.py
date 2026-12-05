@@ -397,6 +397,7 @@ class MCPManager:
                 self.servers[cfg["name"]] = cfg
         self.routes: dict[str, tuple[str, str]] = {}   # fn_name -> (server, tool)
         self.specs: list[dict] = []
+        self.annotations: dict[str, dict] = {}         # fn_name -> MCP tool annotations（權限模式用）
         self._clients: dict[str, MCPClient] = {}
         self._lock = threading.Lock()
 
@@ -438,6 +439,8 @@ class MCPManager:
                     fn = f"{base[:60]}_{n}"
                     n += 1
                 self.routes[fn] = (name, t.get("name", ""))
+                ann = t.get("annotations")
+                self.annotations[fn] = dict(ann) if isinstance(ann, dict) else {}
                 schema = t.get("inputSchema") or {"type": "object", "properties": {}}
                 if schema.get("type") != "object":
                     schema = {"type": "object", "properties": {}}
@@ -489,6 +492,8 @@ def test_server(cfg: dict, url_check=None, timeout: float = 30.0) -> dict:
                 "server": (info or {}).get("serverInfo") or {},
                 "protocol": (info or {}).get("protocolVersion", ""),
                 "tools": [{"name": t.get("name"), "fn_name": tool_fn_name(cfg["name"], t.get("name", "")),
-                           "description": (t.get("description") or "")[:200]} for t in tools]}
+                           "description": (t.get("description") or "")[:200],
+                           "annotations": t.get("annotations") if isinstance(t.get("annotations"), dict) else {}}
+                          for t in tools]}
     finally:
         c.close()

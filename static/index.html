@@ -297,6 +297,31 @@ body {
 .toolcard .head .args { color: var(--muted); font-family: var(--mono); font-size: 11px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
 .bubble h1, .bubble h2, .bubble h3 { font-size: 15px; margin: 6px 0 2px; }
+
+/* ---------- 權限模式 ---------- */
+#permSelect { height: 38px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel2);
+  color: var(--text); padding: 0 8px; font-size: 12.5px; flex-shrink: 0; cursor: pointer; font-family: inherit; }
+#permSelect:disabled { opacity: .5; cursor: not-allowed; }
+#permSelect.readonly { border-color: rgba(122,162,255,.6); }
+#permSelect.root { border-color: rgba(255,93,93,.6); }
+#permBadge { font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border);
+  color: var(--muted); white-space: nowrap; cursor: default; }
+#permBadge.readonly { color: #7aa2ff; border-color: rgba(122,162,255,.5); }
+#permBadge.smart { color: var(--ok); border-color: rgba(47,191,113,.5); }
+#permBadge.root { color: var(--err); border-color: rgba(255,93,93,.5); }
+.toolcard.approvalcard { border-color: rgba(255,176,32,.55); }
+.toolcard.approvalcard .head { background: rgba(255,176,32,.08); cursor: default; }
+.toolcard.approvalcard .head .name { color: var(--warn); }
+.toolcard .st.wait { color: var(--warn); }
+.approvalcard .body { white-space: normal; max-height: none; }
+.approvalcard .reason { color: var(--text); font-family: inherit; font-size: 13px; margin-bottom: 8px; }
+.approvalcard pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; margin: 4px 0 8px; max-height: 160px; overflow-y: auto; }
+.approvalcard .apRemember { display: flex; align-items: center; gap: 6px; font-family: inherit; font-size: 12px;
+  color: var(--muted); margin-bottom: 8px; cursor: pointer; }
+.approvalcard .apActions { display: flex; gap: 8px; justify-content: flex-end; }
+.approvalcard .apActions .btn.allow { border-color: var(--ok); color: var(--ok); }
+.approvalcard.done .apActions, .approvalcard.done .apRemember { display: none; }
 .bubble ul { margin: 0; padding-left: 18px; }
 
 /* 設定分頁 */
@@ -371,6 +396,7 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
   <div id="chatHead">
     <button class="btn hbtn" id="menuBtn" title="側欄" style="display:none">☰</button>
     <div class="title" id="chatTitle">新對話</div>
+    <span id="permBadge" class="smart" title="這個對話的權限模式">🧠 智能</span>
     <div class="meta" id="chatMeta"></div>
     <button class="btn hbtn" id="sideBtn" title="待辦清單與工作區檔案">📋 待辦 / 檔案</button>
   </div>
@@ -394,6 +420,11 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
           <button id="attachBtn" title="上傳檔案到工作區">📎</button>
           <input type="file" id="fileInput" multiple style="display:none">
           <textarea id="input" rows="1" placeholder="輸入訊息…（Enter 送出，Shift+Enter 換行）"></textarea>
+          <select id="permSelect" title="權限模式（每個對話各自記住）">
+            <option value="readonly" title="只讀：只能搜尋、讀取與查詢，不能寫檔、刪除或執行程式">👁 只讀</option>
+            <option value="smart" title="智能：一般操作自動執行，高風險操作（刪除工作區外檔案、sudo、強制推送…）先問你" selected>🧠 智能</option>
+            <option value="root" title="root：所有工具直接執行、不詢問（伺服器停用的工具仍停用）">⚡ root</option>
+          </select>
           <button id="sendBtn" title="送出">➤</button>
         </div>
         <div id="hint">Enter 送出 · Shift+Enter 換行 · 執行中可按 ■ 停止 · 工具卡片可展開</div>
@@ -427,6 +458,12 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
     </div>
     <div class="field"><label>描述</label><input id="fDesc"></div>
     <div class="field"><label>System Prompt</label><textarea id="fSys" style="min-height:130px"></textarea></div>
+    <div class="field"><label>預設權限模式（新對話開始時使用，對話中可隨時切換）</label>
+      <select id="fDefPerm">
+        <option value="readonly">👁 只讀：只能搜尋、讀取與查詢</option>
+        <option value="smart" selected>🧠 智能：一般操作自動執行，高風險操作先問我</option>
+        <option value="root">⚡ root：全部直接執行、不詢問</option>
+      </select></div>
     <div class="row2">
       <div class="field"><label>Temperature</label><input id="fTemp" type="number" step="0.1" min="0" max="2" value="0.7"></div>
       <div class="field"><label>Max Tokens</label><input id="fTokens" type="number" min="1" value="4096"></div>
@@ -439,7 +476,7 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
         </span>
       </label>
       <div class="toolGrid" id="toolGrid"></div>
-      <div class="spHint" style="margin-top:4px">工具一律自動執行、不會跳出確認。劃線的工具已被伺服器停用（滑鼠移上去看原因）。</div>
+      <div class="spHint" style="margin-top:4px">是否詢問由對話的權限模式決定：只讀＝只提供讀取類工具；智能＝高風險操作才跳出核准卡片；root＝全部直接執行。劃線的工具已被伺服器停用（滑鼠移上去看原因），任何權限模式都無法使用。</div>
     </div>
     <div class="actions">
       <button class="btn danger" id="modalDelete" style="margin-right:auto">🗑 刪除</button>
@@ -613,6 +650,7 @@ const state = {
   providers: [], default: { provider_id: "", model: "" },
   editingProviderId: null, provModels: [], modelProviderId: null,
   clientId: null, todos: [], editingSkill: null, editingMcp: null,
+  permMode: "smart",
 };
 
 /* ================= 共用 ================= */
@@ -679,7 +717,46 @@ function setBusy(b) {
   btn.textContent = b ? "■" : "➤";
   btn.title = b ? "停止" : "送出";
   btn.classList.toggle("stop", b);
+  $("#permSelect").disabled = b;
 }
+
+/* ================= 權限模式 ================= */
+const PERM_MODES = ["readonly", "smart", "root"];
+const PERM_LABEL = { readonly: "👁 只讀", smart: "🧠 智能", root: "⚡ root" };
+const PERM_TIP = {
+  readonly: "只讀：只能搜尋、讀取與查詢，不能寫檔、刪除或執行程式",
+  smart: "智能：一般操作自動執行，高風險操作會在對話中跳出核准卡片",
+  root: "root：所有工具直接執行、不詢問（伺服器停用的工具仍停用）",
+};
+function normPerm(m) { return PERM_MODES.includes(m) ? m : "smart"; }
+function agentDefaultPerm() { return normPerm(curAgent()?.default_permission_mode); }
+function showPerm(m) {
+  state.permMode = normPerm(m);
+  const sel = $("#permSelect");
+  sel.value = state.permMode;
+  sel.className = state.permMode;
+  sel.title = "權限模式（每個對話各自記住）— " + PERM_TIP[state.permMode];
+  const b = $("#permBadge");
+  b.className = state.permMode;
+  b.textContent = PERM_LABEL[state.permMode];
+  b.title = "這個對話的權限模式 — " + PERM_TIP[state.permMode];
+}
+async function persistPerm() {
+  const sid = state.currentSessionId;
+  if (!sid) return;   // 新對話：送出第一則訊息時一起存
+  try {
+    if (state.mode === "server") {
+      await api(`/api/sessions/${sid}`, { method: "PATCH", body: J({ permission_mode: state.permMode }) });
+    } else {
+      const sessions = await KV.get("sessions", []);
+      const s = sessions.find((x) => x.id === sid);
+      if (s) { s.permission_mode = state.permMode; await KV.set("sessions", sessions); }
+    }
+    const s = state.sessions.find((x) => x.id === sid);
+    if (s) s.permission_mode = state.permMode;
+  } catch (e) { console.warn("儲存權限模式失敗", e); }
+}
+$("#permSelect").onchange = (e) => { showPerm(e.target.value); persistPerm(); };
 
 /* ================= 瀏覽器儲存（IndexedDB key-value） ================= */
 const KV = (() => {
@@ -763,7 +840,8 @@ const ServerStore = {
   async addMemory(content) { return (await api("/api/memories", { method: "POST", body: J({ content }) })).memory; },
   async deleteMemory(id) { await api(`/api/memories/${id}`, { method: "DELETE" }); },
   async chatBody(text) {
-    return { agent_id: state.currentAgentId, session_id: state.currentSessionId, message: text };
+    return { agent_id: state.currentAgentId, session_id: state.currentSessionId, message: text,
+      permission_mode: state.permMode };
   },
   async onEvent() { /* 伺服器已保存 */ },
   async llmReady() { return !!state.info?.llm_ready; },
@@ -959,7 +1037,8 @@ const BrowserStore = {
     if (!sid) {
       sid = uid("se");
       const sessions = await KV.get("sessions", []);
-      sessions.push({ id: sid, agent_id: agent.id, title: text.replace(/\s+/g, " ").slice(0, 40), created_at: nowIso(), updated_at: nowIso() });
+      sessions.push({ id: sid, agent_id: agent.id, title: text.replace(/\s+/g, " ").slice(0, 40),
+        permission_mode: state.permMode, created_at: nowIso(), updated_at: nowIso() });
       await KV.set("sessions", sessions);
       state.currentSessionId = sid;
     }
@@ -974,6 +1053,7 @@ const BrowserStore = {
       skills: (await KV.get("skills", [])).filter((s) => s.enabled !== false),
       builtin_skills_off: await KV.get("builtinOff", []),
       mcp_servers: (await KV.get("mcp", [])).filter((s) => s.enabled !== false),
+      permission_mode: state.permMode, approved_categories: st.allow || [],
     };
   },
   async onEvent(ev, sid) {
@@ -989,6 +1069,10 @@ const BrowserStore = {
       const st = await KV.get("state:" + sid, { todos: [], summary: "", summary_covered: 0 });
       if (ev.type === "todos") st.todos = ev.todos;
       else { st.summary = ev.summary; st.summary_covered = ev.covered; }
+      await KV.set("state:" + sid, st);
+    } else if (ev.type === "approval_remembered") {
+      const st = await KV.get("state:" + sid, { todos: [], summary: "", summary_covered: 0 });
+      st.allow = [...new Set([...(st.allow || []), ev.category])];
       await KV.set("state:" + sid, st);
     } else if (ev.type === "memory_saved") {
       await KV.set("memories", [ev.memory, ...(await KV.get("memories", []))]);
@@ -1077,6 +1161,7 @@ async function openAgentModal(id) {
   $("#fTemp").value = a?.temperature ?? 0.7;
   $("#fTokens").value = a?.max_tokens ?? 4096;
   $("#fIter").value = a?.max_iterations ?? 30;
+  $("#fDefPerm").value = normPerm(a ? a.default_permission_mode : d.default_permission_mode);
   $("#modalDelete").classList.toggle("hidden", !a || !!a.is_builtin);
   let mcpNames = [];
   try { mcpNames = (await S.listMcp()).map((s) => s.name); } catch { mcpNames = []; }
@@ -1107,6 +1192,7 @@ async function saveAgent() {
     temperature: parseFloat($("#fTemp").value),
     max_tokens: parseInt($("#fTokens").value) || 4096,
     max_iterations: parseInt($("#fIter").value) || 30,
+    default_permission_mode: normPerm($("#fDefPerm").value),
     enabled_tools: $("#fAllTools").checked ? null
       : $$("#toolGrid input[data-tool]").filter((c) => c.checked).map((c) => c.dataset.tool),
   };
@@ -1161,6 +1247,7 @@ async function loadSessions() {
 function newSession() {
   if (state.streaming) return;
   state.currentSessionId = null;
+  showPerm(agentDefaultPerm());
   state.todos = [];
   renderTodos();
   showWelcome();
@@ -1171,6 +1258,7 @@ async function openSession(id) {
   state.currentSessionId = id;
   const s = state.sessions.find((x) => x.id === id) || {};
   $("#chatTitle").textContent = s.title || "對話";
+  showPerm(s.permission_mode || agentDefaultPerm());
   showMessages();
   const d = await S.getHistory(id);
   renderHistory(d.messages || []);
@@ -1236,6 +1324,43 @@ function setToolResult(card, output, ok) {
   let pretty = output;
   try { pretty = JSON.stringify(JSON.parse(output), null, 2); } catch { /* 原樣 */ }
   out.innerHTML = `<b>結果</b>${esc(pretty)}`;
+}
+function addApprovalCard(bubble, ev) {
+  const div = document.createElement("div");
+  div.className = "toolcard approvalcard open";
+  div.dataset.callId = ev.call_id;
+  let pretty;
+  try { pretty = JSON.stringify(ev.arguments ?? {}, null, 2); } catch { pretty = String(ev.arguments); }
+  const who = ev.depth ? `（子代理${ev.agent ? "「" + esc(ev.agent) + "」" : ""}）` : "";
+  div.innerHTML = `<div class="head"><span class="ic">🛡</span><span class="name">需要你的核准：${esc(ev.tool)}</span>${who}
+      <span class="st wait">等待中…</span></div>
+    <div class="body"><div class="reason">⚠️ ${esc(ev.reason || "高風險操作")}</div>
+      <b>參數</b><pre>${esc(pretty)}</pre>
+      <label class="apRemember"><input type="checkbox" class="apRem"> 本對話都允許此類操作 <code>${esc(ev.category || "")}</code></label>
+      <div class="apActions"><button class="btn sm danger apDeny">拒絕</button><button class="btn sm allow apAllow">允許</button></div></div>`;
+  const answer = async (allow) => {
+    const remember = allow && div.querySelector(".apRem").checked;
+    div.querySelectorAll("button").forEach((x) => (x.disabled = true));
+    try {
+      await api(`/api/runs/${encodeURIComponent(ev.run_id || state.runId)}/approve`, { method: "POST",
+        body: J({ call_id: ev.call_id, allow, remember }) });
+    } catch (e) {
+      div.querySelectorAll("button").forEach((x) => (x.disabled = false));
+      const st = div.querySelector(".st"); st.className = "st err"; st.textContent = "送出失敗：" + e.message;
+    }
+  };
+  div.querySelector(".apAllow").onclick = () => answer(true);
+  div.querySelector(".apDeny").onclick = () => answer(false);
+  bubble.appendChild(div);
+  return div;
+}
+function setApprovalResult(card, ev) {
+  if (!card) return;
+  card.classList.add("done");
+  const st = card.querySelector(".st");
+  st.className = "st " + (ev.allow ? "ok" : "err");
+  st.textContent = ev.allow ? (ev.remember ? "已允許（本對話都允許）" : "已允許")
+    : (ev.by === "cancel" ? "已停止（視為拒絕）" : "已拒絕");
 }
 function renderHistory(msgs) {
   const box = $("#messages");
@@ -1386,6 +1511,7 @@ async function handleEvent(ev, ctx) {
   if (ev.type === "run_started") {
     state.runId = ev.run_id;
     if (ev.session_id) { ctx.sid = ev.session_id; state.currentSessionId = ev.session_id; }
+    if (ev.permission_mode) showPerm(ev.permission_mode);
     return;
   }
   await S.onEvent(ev, ctx.sid);
@@ -1431,6 +1557,20 @@ async function handleEvent(ev, ctx) {
       state.todos = ev.todos || [];
       renderTodos();
       if (state.todos.length && $("#sidePanel").classList.contains("hidden") && window.innerWidth > 1000) $("#sidePanel").classList.remove("hidden");
+      break;
+    case "approval_request":
+      b.querySelector(".typing")?.remove();
+      ctx.approvals = ctx.approvals || {};
+      ctx.approvals[ev.call_id] = addApprovalCard(b, ev);
+      { const tc = ctx.cards[ev.call_id]; if (tc) { const st = tc.querySelector(".st"); st.className = "st wait"; st.textContent = "等待核准…"; } }
+      autoScroll(true);
+      break;
+    case "approval_result":
+      setApprovalResult(ctx.approvals?.[ev.call_id], ev);
+      { const tc = ctx.cards[ev.call_id]; if (tc && ev.allow) { const st = tc.querySelector(".st"); st.className = "st run"; st.textContent = "執行中…"; } }
+      break;
+    case "approval_remembered":
+      showNotice(b, `✅ 本對話之後都允許此類操作（${ev.category}）`);
       break;
     case "memory_saved":
       showNotice(b, "🧠 已存入長期記憶：" + (ev.memory?.content || "").slice(0, 80));

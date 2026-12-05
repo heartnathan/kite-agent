@@ -10,6 +10,9 @@
   todos          待辦清單更新
   memory_saved / memory_deleted   長期記憶變更
   context_summary 上下文過長時產生的摘要 {summary, covered}
+  approval_request   智能權限模式下高風險操作等待使用者核准 {run_id, call_id, tool, arguments, reason, category}
+  approval_result    核准結果 {call_id, allow, remember, by}
+  approval_remembered 使用者選了「本對話都允許此類操作」{category}
   retry          LLM 呼叫失敗重試 {attempt, error, discard}
   notice         提示訊息
   done / error / cancelled
@@ -28,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import llm as llm_mod
+import permissions as perm_mod
 import tools as tools_mod
 from mcp_client import MCPManager
 from runctl import Cancelled, CancelToken, iter_cancellable, run_cancellable
@@ -333,8 +337,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
               skills: list[dict] | None = None, mcp_servers: list[dict] | None = None,
               workspace: str | None = None, disabled: dict | None = None,
               find_agent=None, file_url=None, summary: str = "",
-              history_offset: int = 0, depth: int = 0, url_check=None) -> dict:
+              history_offset: int = 0, depth: int = 0, url_check=None,
+              permission_mode: str | None = None, approval_gate=None) -> dict:
     cancel = cancel or CancelToken()
+    mode = perm_mod.normalize_mode(permission_mode)
     disabled = dict(disabled or {})
     skills_map = {s["name"]: s for s in (skills or []) if s.get("name") and s.get("enabled", True)}
     enabled_tools = agent.get("enabled_tools")
@@ -380,7 +386,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                         user_message=task, store=SubStore(store), emit=sub_emit,
                         cancel=cancel, skills=skills, mcp_servers=mcp_servers,
                         workspace=workspace, disabled=disabled, find_agent=find_agent,
-                        file_url=file_url, depth=depth + 1, url_check=url_check)
+                        file_url=file_url, depth=depth + 1, url_check=url_check,
+                        permission_mode=mode, approval_gate=approval_gate)   # 子代理繼承權限模式，不能提權
         return {"ok": res["ok"], "agent": target.get("name", ""), "status": res["status"],
                 "result": res["content"]}
 
@@ -397,8 +404,16 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         disabled.setdefault("load_skill", "沒有可用的 skill")
     if depth + 1 > SUBAGENT_DEPTH:
         disabled.setdefault("spawn_subagent", "子代理層數上限")
-    builtin_names = [n for n in tools_mod.TOOL_INDEX
-                     if n not in disabled and tools_mod.agent_allows(enabled_tools, n)]
+    # 權限模式：只讀時不提供會修改東西的工具（執行時另外再檢查一次）
+    perm_hidden: dict[str, str] = {}
+    builtin_names = []
+    for n in tools_mod.TOOL_INDEX:
+        if n in disabled or not tools_mod.agent_allows(enabled_tools, n):
+            continue
+        if mode == "readonly" and not perm_mod.offered_in_readonly(n):
+            perm_hidden[n] = "readonly"
+            continue
+        builtin_names.append(n)
     specs = [tools_mod.TOOL_INDEX[n]["spec"] for n in builtin_names]
 
     mcp = None
@@ -413,8 +428,16 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         for name, err in mcp.errors.items():
             emit({"type": "notice", "level": "warn",
                   "text": f"MCP 伺服器「{name}」無法使用：{err}"})
-        mcp_specs = [s for s in mcp.specs
-                     if tools_mod.agent_allows(enabled_tools, s["function"]["name"])]
+        mcp_specs = []
+        for s in mcp.specs:
+            fn = s["function"]["name"]
+            if not tools_mod.agent_allows(enabled_tools, fn):
+                continue
+            if mode == "readonly" and not perm_mod.offered_in_readonly(
+                    fn, is_mcp=True, annotations=mcp.annotations.get(fn)):
+                perm_hidden[fn] = "readonly"
+                continue
+            mcp_specs.append(s)
         specs += mcp_specs
     allowed = {s["function"]["name"] for s in specs}
 
@@ -427,6 +450,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         if workspace and any(n in allowed for n in ("write_file", "read_file", "run_shell")):
             env.append("你有一個工作區資料夾，檔案工具與 run_shell / run_python 都以它為根目錄。"
                        f"使用者可從下載連結取得檔案，格式：{(file_url or (lambda r: '/api/files/' + r))('路徑')}")
+        env.append(perm_mod.prompt_note(mode))
         if depth:
             env.append(f"你是子代理（第 {depth} 層），完成交代的任務後直接回報結果。")
         parts.append("## 執行環境\n" + "\n".join("- " + e for e in env))
@@ -535,11 +559,50 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             emit({"type": "notice", "level": "warn", "text": f"摘要失敗，改為直接省略較早訊息：{exc}"})
         return (state["summary"] + "\n" if state["summary"] else "") + "（更早的對話內容已省略）"
 
+    def check_permission(call: dict) -> str | None:
+        """依權限模式檢查；回傳拒絕訊息（JSON 字串）或 None（可以執行）。"""
+        name, args = call["name"], call["arguments"] or {}
+        is_mcp = mcp is not None and name in mcp.routes
+        decision, info = perm_mod.evaluate(
+            mode, name, args, is_mcp=is_mcp,
+            annotations=mcp.annotations.get(name) if is_mcp else None, workspace=workspace)
+        if decision == "allow":
+            return None
+        if decision == "deny":
+            return tools_mod.clip_json({"ok": False, "error": info, "permission_mode": mode,
+                                        "denied": True})
+        category, reason = info
+        if approval_gate is None:
+            return tools_mod.clip_json({"ok": False, "denied": True, "permission_mode": mode,
+                                        "error": f"這個操作需要使用者核准（{reason}），但目前無法詢問使用者，已拒絕。"})
+        try:
+            allow = approval_gate.request(call["id"], name, args, reason, category,
+                                          depth=depth, agent=agent.get("name", ""))
+        except Exception as exc:  # noqa: BLE001
+            allow = False
+            reason = f"{reason}；核准流程失敗：{exc}"
+        if allow:
+            return None
+        if cancel.is_set():
+            return tools_mod.clip_json({"ok": False, "error": "已被使用者停止", "cancelled": True,
+                                        "denied": True})
+        return tools_mod.clip_json({"ok": False, "denied": True, "permission_mode": mode,
+                                    "error": perm_mod.DENIED_MESSAGE.format(reason=reason)})
+
     def exec_call(call: dict) -> str:
         name, args = call["name"], call["arguments"] or {}
+        if name in perm_hidden and name not in disabled:
+            blocked = perm_mod.readonly_refusal(
+                name, args, is_mcp=mcp is not None and name in mcp.routes,
+                annotations=mcp.annotations.get(name) if mcp is not None else None)
+            return tools_mod.clip_json({"ok": False, "denied": True, "permission_mode": mode,
+                                        "error": blocked or f"目前的權限模式不允許工具 {name}"})
         if name not in allowed:
             reason = disabled.get(name)
             return tools_mod.clip_json({"ok": False, "error": f"工具 {name} 未啟用" + (f"：{reason}" if reason else "")})
+        refused = check_permission(call)
+        if refused is not None:
+            return refused
         if mcp is not None and name in mcp.routes:
             try:
                 return tools_mod.clip_json(mcp.call(name, args))
@@ -676,7 +739,8 @@ def _cancelled(store, emit, pending_calls):
 
 def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
                       folder_skills=None, workspace=None, disabled=None,
-                      file_url=None, url_check=None) -> dict:
+                      file_url=None, url_check=None, permission_mode=None,
+                      approval_gate=None) -> dict:
     """從資料庫組出 run_agent 參數（伺服器模式）。"""
     provider, model = resolve_default(db)
     st = db.get_session_state(session_id)
@@ -690,7 +754,8 @@ def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
                 store=DBStore(db, session_id, emit), emit=emit, cancel=cancel,
                 skills=list(skills.values()), mcp_servers=db.list_mcp(),
                 workspace=workspace or tools_mod.WORKSPACE, disabled=disabled,
-                find_agent=db.find_agent, file_url=file_url, url_check=url_check)
+                find_agent=db.find_agent, file_url=file_url, url_check=url_check,
+                permission_mode=permission_mode, approval_gate=approval_gate)
 
 
 def run_agent_stream(db, agent: dict, session_id: str, user_message: str,

@@ -38,12 +38,13 @@ import db as db_mod
 import llm as llm_mod
 import mcp_client
 import netguard
+import permissions as perm_mod
 import skills as skills_mod
 import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
-from runctl import RUNS, CancelToken
+from runctl import RUNS, ApprovalGate, CancelToken
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 # ---------------------------------------------------------------- 設定
 
@@ -162,7 +163,7 @@ def _ensure_builtin_agent():
     d = db_mod.DEFAULT_AGENT
     db.create_agent("builtin", {k: d[k] for k in (
         "name", "description", "avatar", "system_prompt", "temperature",
-        "max_tokens", "max_iterations")})
+        "max_tokens", "max_iterations", "default_permission_mode")})
     db.execute("UPDATE agents SET is_builtin = 1 WHERE id = 'builtin'")
 
 
@@ -266,8 +267,12 @@ def _sse(event: dict) -> str:
 
 
 def stream_run(run_fn, run_id: str, cancel: CancelToken, start_event: dict,
-               end_event: dict) -> StreamingResponse:
-    """背景執行緒跑 agent；事件即時轉成 SSE；閒置時送 keepalive 註解；斷線即取消。"""
+               end_event: dict, gate_factory=None) -> StreamingResponse:
+    """背景執行緒跑 agent；事件即時轉成 SSE；閒置時送 keepalive 註解；斷線即取消。
+
+    gate_factory(emit) → ApprovalGate：智能權限模式的核准閘門，run_fn(emit, gate) 會收到它。
+    等待核准期間 keepalive 照常送出；斷線 / 停止 → 取消 → 等待中的核准一律視為拒絕。
+    """
 
     async def gen():
         loop = asyncio.get_running_loop()
@@ -279,16 +284,18 @@ def stream_run(run_fn, run_id: str, cancel: CancelToken, start_event: dict,
             except RuntimeError:
                 pass
 
+        gate = gate_factory(emit) if gate_factory else None
+
         def worker():
             try:
-                run_fn(emit)
+                run_fn(emit, gate) if gate_factory else run_fn(emit)
             except Exception as exc:  # noqa: BLE001
                 emit({"type": "error", "error": f"內部錯誤：{exc}"})
             finally:
                 RUNS.remove(run_id)
                 emit(None)
 
-        RUNS.add(run_id, cancel)
+        RUNS.add(run_id, cancel, gate)
         finished = False
         # 起始填充：讓部分會緩衝的代理立刻開始轉送
         yield ":" + " " * 2048 + "\n\n"
@@ -344,6 +351,8 @@ def _mode_info() -> dict:
         "workspace": MODE == "server" or HAS_PASSWORD,
         "disabled_tools": DISABLED,
         "version": VERSION,
+        "permission_modes": list(perm_mod.MODES),
+        "default_permission_mode": perm_mod.DEFAULT_MODE,
     }
 
 
@@ -387,6 +396,7 @@ class AgentIn(BaseModel):
     max_tokens: int = Field(4096, ge=1, le=1000000)
     max_iterations: int = Field(30, ge=1, le=500)
     enabled_tools: list[str] | None = None
+    default_permission_mode: str | None = Field(None, pattern="^(readonly|smart|root)$")
 
 
 class AgentPatch(BaseModel):
@@ -398,6 +408,7 @@ class AgentPatch(BaseModel):
     max_tokens: int | None = Field(None, ge=1, le=1000000)
     max_iterations: int | None = Field(None, ge=1, le=500)
     enabled_tools: list[str] | None = None
+    default_permission_mode: str | None = Field(None, pattern="^(readonly|smart|root)$")
 
 
 @app.get("/api/agents")
@@ -464,6 +475,25 @@ def create_session(body: SessionIn):
     if not d.get_agent(body.agent_id):
         raise HTTPException(404, "agent 不存在")
     return {"session": d.create_session(f"se_{uuid.uuid4().hex[:12]}", body.agent_id, body.title)}
+
+
+class SessionPatch(BaseModel):
+    title: str | None = Field(None, max_length=200)
+    permission_mode: str | None = Field(None, pattern="^(readonly|smart|root)$")
+    clear_permission_allow: bool = False     # true = 清除「本對話都允許」的操作類別
+
+
+@app.patch("/api/sessions/{session_id}")
+def update_session(session_id: str, body: SessionPatch):
+    d = need_db()
+    if not d.get_session(session_id):
+        raise HTTPException(404, "session 不存在")
+    if body.title is not None:
+        d.update_session_title(session_id, body.title)
+    if body.permission_mode is not None or body.clear_permission_allow:
+        d.set_session_permission(session_id, mode=body.permission_mode,
+                                 allow=[] if body.clear_permission_allow else None)
+    return {"session": d.get_session(session_id), "permission": d.get_session_permission(session_id)}
 
 
 @app.get("/api/sessions/{session_id}/history")
@@ -536,6 +566,16 @@ class ChatIn(BaseModel):
     mcp_servers: list[dict] | None = None
     agents: list[dict] | None = None
     client_id: str | None = None
+    # 權限模式（兩種儲存模式皆可）：readonly / smart / root；不送 = 沿用對話記住的、agent 預設或 smart
+    permission_mode: str | None = None
+    approved_categories: list[str] | None = None   # 瀏覽器模式：本對話已「都允許」的操作類別
+
+
+def _resolve_mode(requested, *fallbacks) -> str:
+    for m in (requested, *fallbacks):
+        if str(m or "").strip().lower() in perm_mod.MODES:
+            return str(m).strip().lower()
+    return perm_mod.DEFAULT_MODE
 
 
 def _clean_agent(a: dict | None) -> dict:
@@ -546,7 +586,8 @@ def _clean_agent(a: dict | None) -> dict:
            "temperature": a.get("temperature", d["temperature"]),
            "max_tokens": a.get("max_tokens") or d["max_tokens"],
            "max_iterations": min(int(a.get("max_iterations") or d["max_iterations"]), 500),
-           "enabled_tools": a.get("enabled_tools")}
+           "enabled_tools": a.get("enabled_tools"),
+           "default_permission_mode": perm_mod.normalize_mode(a.get("default_permission_mode"))}
     try:
         out["temperature"] = float(out["temperature"]) if out["temperature"] is not None else None
     except (TypeError, ValueError):
@@ -573,6 +614,10 @@ async def chat(body: ChatIn):
         else:
             session = d.create_session(f"se_{uuid.uuid4().hex[:12]}", agent["id"])
         sid = session["id"]
+        stored = d.get_session_permission(sid)
+        pmode = _resolve_mode(body.permission_mode, stored["mode"], agent.get("default_permission_mode"))
+        if pmode != stored["mode"]:
+            d.set_session_permission(sid, mode=pmode)
         provider, _model = resolve_default(d)
         if provider:
             try:
@@ -580,18 +625,25 @@ async def chat(body: ChatIn):
             except netguard.BlockedURL as exc:
                 raise HTTPException(400, f"供應商網址被封鎖：{exc}")
 
-        def run_fn(emit):
+        def run_fn(emit, gate):
             kw = server_run_kwargs(d, agent, sid, emit=emit, cancel=cancel,
                                    folder_skills=[], workspace=WORKSPACE,
                                    disabled=DISABLED, file_url=file_url_for(None),
-                                   url_check=outbound_check)
+                                   url_check=outbound_check, permission_mode=pmode,
+                                   approval_gate=gate)
             run_agent(user_message=body.message, **kw)
             _auto_title(d, sid, body.message)
             d.touch_session(sid)
 
+        def gate_factory(emit):
+            return ApprovalGate(run_id, emit, cancel, remembered=stored["allow"],
+                                on_remember=lambda cat: d.add_session_allow(sid, cat))
+
         return stream_run(run_fn, run_id, cancel,
-                          {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE},
-                          {"type": "stream_end", "session_id": sid, "run_id": run_id})
+                          {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE,
+                           "permission_mode": pmode},
+                          {"type": "stream_end", "session_id": sid, "run_id": run_id},
+                          gate_factory=gate_factory)
 
     # ---- 瀏覽器模式 ----
     prov = body.provider or {}
@@ -607,6 +659,8 @@ async def chat(body: ChatIn):
     provider = {"base_url": base_url, "api_key": str(prov.get("api_key") or "")}
     agent = _clean_agent(body.agent)
     sid = body.session_id or f"se_{uuid.uuid4().hex[:12]}"
+    pmode = _resolve_mode(body.permission_mode, agent.get("default_permission_mode"))
+    remembered = [str(c) for c in (body.approved_categories or []) if isinstance(c, str)][:200]
     ws = workspace_for(body.client_id, required=False)
     off = set(body.builtin_skills_off or [])
     sk = {s["name"]: s for s in FOLDER_SKILLS if s["name"] not in off}
@@ -623,7 +677,7 @@ async def chat(body: ChatIn):
                 return _clean_agent(a)
         return None
 
-    def run_fn(emit):
+    def run_fn(emit, gate):
         store = Store(emit, todos=body.todos, memories=body.memories)
         run_agent(provider=provider, model=body.model, agent=agent,
                   history=body.history or [], history_offset=max(0, body.history_offset),
@@ -631,17 +685,38 @@ async def chat(body: ChatIn):
                   emit=emit, cancel=cancel, skills=list(sk.values()),
                   mcp_servers=body.mcp_servers or [], workspace=ws, disabled=DISABLED,
                   find_agent=find_agent, file_url=file_url_for(body.client_id),
-                  url_check=outbound_check)
+                  url_check=outbound_check, permission_mode=pmode, approval_gate=gate)
 
     return stream_run(run_fn, run_id, cancel,
-                      {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE},
-                      {"type": "stream_end", "session_id": sid, "run_id": run_id})
+                      {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE,
+                       "permission_mode": pmode},
+                      {"type": "stream_end", "session_id": sid, "run_id": run_id},
+                      gate_factory=lambda emit: ApprovalGate(run_id, emit, cancel, remembered=remembered))
 
 
 @app.post("/api/runs/{run_id}/cancel")
 def cancel_run(run_id: str):
     """停止按鈕：中斷 LLM 串流、終止執行中的子行程與 MCP 呼叫。"""
     return {"ok": RUNS.cancel(run_id), "run_id": run_id}
+
+
+class ApproveIn(BaseModel):
+    call_id: str = Field(..., min_length=1, max_length=200)
+    allow: bool = False
+    remember: bool = False     # true = 本對話之後同類操作都允許（只在 allow=true 時有效）
+
+
+@app.post("/api/runs/{run_id}/approve")
+def approve_run(run_id: str, body: ApproveIn):
+    """智能權限模式：回覆核准卡片（允許 / 拒絕 / 本對話都允許此類操作）。"""
+    gate = RUNS.gate(run_id)
+    if gate is None:
+        raise HTTPException(404, "找不到執行中的任務（可能已結束或已停止）")
+    ok = gate.resolve(body.call_id, body.allow, body.remember)
+    if not ok:
+        raise HTTPException(409, "這個核准請求已處理過或不存在")
+    return {"ok": True, "run_id": run_id, "call_id": body.call_id,
+            "allow": body.allow, "remember": bool(body.remember and body.allow)}
 
 
 # ---------------------------------------------------------------- 供應商（伺服器模式，金鑰一律遮罩）

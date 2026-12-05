@@ -28,10 +28,32 @@
 
 - **設定了資料庫就一定要設密碼**：`DATABASE_URL` 有值但沒有 `KITE_PASSWORD` 會拒絕啟動。密碼任何非空字串都可以，沒有長度或複雜度限制。
 - **開放公網又要用 shell / python 工具，就務必設定 `KITE_PASSWORD`。** `run_shell` / `run_python` 等於讓 agent 在容器裡執行任意程式。不想開放可設 `KITE_DISABLE_SHELL=1`。
-- 工具一律**自動執行、不跳確認視窗**（使用者不必在任務中點權限）。要限制就用：每個 agent 的「可用工具」勾選、`KITE_DISABLE_SHELL`、`KITE_DISABLE_TOOLS`。
+- 每個對話可選**權限模式**（👁 只讀 / 🧠 智能 / ⚡ root，見下方「權限模式」）。預設「智能」：一般操作自動執行，只有高風險操作會在對話中跳出核准卡片。另外還可用：每個 agent 的「可用工具」勾選、`KITE_DISABLE_SHELL`、`KITE_DISABLE_TOOLS`（伺服器停用的工具在任何權限模式都無法使用）。
+- 智能模式的高風險判斷是**盡力而為的啟發式規則**，不是沙箱；不信任的任務請用「只讀」，`run_shell` 仍應視為「完全信任」的功能。
 - 子行程的環境變數會移除看起來像密鑰的變數（`*TOKEN*`、`*PASSWORD*`、`DATABASE_URL`…），但同一容器內仍無法做到真正隔離，請把 shell 視為「完全信任」的功能。
 - API 回應**永遠不回傳完整的供應商金鑰**（只顯示 `sk-…abcd`），MCP 標頭值同樣遮罩。編輯供應商時金鑰欄留空＝保留原金鑰；要清除請勾「清除已儲存的金鑰」。
 - SSRF 防護：`web_fetch` / `http_request` 一律禁止私有、迴路、link-local、雲端中繼資料位址（每次重新導向都檢查）。瀏覽器模式且未設密碼時，LLM 供應商與 MCP 網址也禁止私有網段（`KITE_ALLOW_PRIVATE_URLS=1` 可放行，中繼資料位址仍封鎖）。
+
+## 權限模式
+
+在輸入框旁的下拉選單為**每個對話 / 任務**選擇權限模式，對話會記住自己的模式（伺服器模式存在 `sessions.permission_mode` 欄位；瀏覽器模式存在 IndexedDB 的對話資料）。新對話預設使用 agent 的「預設權限模式」（agent 編輯器可設定，`default_permission_mode`，預設代理皆為智能），沒設定就是 🧠 智能。目前模式會以徽章顯示在對話標題旁。
+
+| 模式 | 提供給模型的工具 | 執行時 |
+|---|---|---|
+| 👁 只讀 `readonly` | 只有 `search_web`、`web_fetch`、`calculator`、`list_files`、`read_file`、`glob_files`、`grep_files`、`load_skill`、`memory_search`、`todo_write`（只更新 UI 計畫）、`spawn_subagent`（子代理同樣只讀）、`http_request`（只允許 GET / HEAD）；MCP 只提供 annotations 標示 `readOnlyHint: true` 的工具 | 執行時再檢查一次：就算模型硬叫被隱藏的工具，也會收到清楚的拒絕訊息 |
+| 🧠 智能 `smart`（預設） | 全部 | 一般操作**自動執行、不詢問**；高風險操作暫停，在對話中跳出核准卡片（允許 / 拒絕，可勾「本對話都允許此類操作」） |
+| ⚡ root `root` | 全部 | 不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制） |
+
+**智能模式視為高風險、需要核准的操作**（其餘如工作區內讀寫檔、`run_python`、`ls` / `cat` / `pip install` / `python` / `git status` 等一律自動執行）：
+
+- `run_shell`：`rm` 刪除工作區以外的路徑或用萬用字元遞迴刪除（如 `rm -rf /tmp/x/*`）、`sudo` / `su` / `doas`、`mkfs` / `dd if=` / `fdisk`、`shutdown` / `reboot` / `systemctl stop`、`kill -9` / `pkill` / `killall`、`chmod` / `chown -R` 套用到 `/` 或工作區外、fork bomb、`curl` / `wget` 直接接 `sh` / `bash`、`pip uninstall` / `apt remove` 等移除套件、寫入 `/etc` 等系統目錄、`git push --force`…（`echo sudo` 這類只是參數的不算）
+- `run_python`：`shutil.rmtree`、以 `os.remove` 等刪除工作區外的絕對路徑、用 `subprocess` / `os.system` 執行上述危險指令、寫入系統檔案（盡力而為的靜態分析）
+- `delete_file`：刪除資料夾、`recursive=true` 或多個檔案
+- `http_request`：`POST` / `PUT` / `PATCH` / `DELETE`
+- `memory_delete`
+- MCP 工具：`destructiveHint: true`；沒有 annotations 時，名稱含 delete / remove / drop 等字樣者
+
+被拒絕時，工具結果會告訴模型「使用者拒絕了這個操作」，模型會改用其他做法或詢問你。等待核准**不設逾時**，SSE keepalive 照常送出；按 ■ 停止或關閉頁面（用戶端斷線）都視為拒絕。「本對話都允許此類操作」以類別記住（例如 `shell:rm`、`shell:sudo`、`http:POST`、`mcp:<工具>`），只對該對話有效：伺服器模式存在 `sessions.permission_allow`，瀏覽器模式存在 IndexedDB 並在下次 `/api/chat` 以 `approved_categories` 帶上。子代理一律**繼承**父代理的權限模式（不能提權），它的核准卡片也會出現在主對話中。
 
 ## 功能
 
@@ -49,7 +71,8 @@
 | 🧠 長期記憶 | `memory_save` / `memory_search` / `memory_delete`，相關記憶自動注入系統提示，可在設定面板管理 |
 | 🤖 子代理 | `spawn_subagent` 把子任務交給另一個 agent（獨立工具迴圈），預設最多 2 層 |
 | 📁 檔案 | 從 UI 上傳（📎、拖放、貼上）到工作區，右側面板列出並提供下載連結 |
-| 🤖 多 Agent | 各自的 system prompt、temperature、max tokens、最大輪數、**可用工具勾選**（含 MCP 伺服器） |
+| 🤖 多 Agent | 各自的 system prompt、temperature、max tokens、最大輪數、**可用工具勾選**（含 MCP 伺服器）、預設權限模式 |
+| 🛡 權限模式 | 每個對話選 👁 只讀 / 🧠 智能 / ⚡ root；智能模式只有高風險操作才在對話中跳出核准卡片（見「權限模式」） |
 
 ### 內建工具
 
@@ -137,10 +160,12 @@ python test_smoke.py
 | GET | `/api/mode` | 兩者 | 模式、停用的工具、預設 agent 範本 |
 | GET | `/api/tools` | 兩者 | 內建工具清單與可用狀態 |
 | POST | `/api/chat` | 兩者 | 發訊息 → **SSE 串流**（見下） |
-| POST | `/api/runs/{run_id}/cancel` | 兩者 | 停止執行（中斷 LLM、殺掉子行程、中斷 MCP） |
+| POST | `/api/runs/{run_id}/cancel` | 兩者 | 停止執行（中斷 LLM、殺掉子行程、中斷 MCP；等待中的核准視為拒絕） |
+| POST | `/api/runs/{run_id}/approve` | 兩者 | 回覆智能模式的核准卡片（見下） |
 | POST | `/api/llm/models`、`/api/llm/test` | 兩者 | 用請求帶來的 base_url / api_key 拉取模型、測試連線 |
-| GET/POST | `/api/agents`、PATCH/DELETE `/api/agents/{id}` | 伺服器 | Agents（含 `enabled_tools`，`null`＝全部） |
-| GET/POST | `/api/sessions`、DELETE `/api/sessions/{id}` | 伺服器 | 對話 |
+| GET/POST | `/api/agents`、PATCH/DELETE `/api/agents/{id}` | 伺服器 | Agents（含 `enabled_tools`，`null`＝全部；`default_permission_mode`：`readonly` / `smart` / `root`） |
+| GET/POST | `/api/sessions`、DELETE `/api/sessions/{id}` | 伺服器 | 對話（列表含 `permission_mode`） |
+| PATCH | `/api/sessions/{id}` | 伺服器 | 改標題、`permission_mode`；`clear_permission_allow: true` 清除「本對話都允許」清單 |
 | GET | `/api/sessions/{id}/history`、`/state`、`/messages` | 伺服器 | OpenAI 格式歷史、待辦與摘要、舊版顯示格式 |
 | GET/POST | `/api/providers`、PATCH/DELETE `/api/providers/{id}` | 伺服器 | 供應商（金鑰一律遮罩；PATCH 金鑰留空＝保留，`clear_api_key`＝清除） |
 | POST | `/api/providers/{id}/models`、`/test` | 伺服器 | 拉取模型、測試連線 |
@@ -157,10 +182,33 @@ python test_smoke.py
 | GET/DELETE | `/api/files/{path}` | 需工作區 | 下載 / 刪除 |
 
 `/api/chat` 請求：
-- 伺服器模式：`{"agent_id": "...", "session_id": "可選", "message": "..."}`
-- 瀏覽器模式：`{"message", "session_id", "client_id", "agent", "agents", "provider": {"base_url", "api_key"}, "model", "history", "history_offset", "summary", "todos", "memories", "skills", "builtin_skills_off", "mcp_servers"}`
+- 伺服器模式：`{"agent_id": "...", "session_id": "可選", "message": "...", "permission_mode": "可選"}`
+- 瀏覽器模式：`{"message", "session_id", "client_id", "agent", "agents", "provider": {"base_url", "api_key"}, "model", "history", "history_offset", "summary", "todos", "memories", "skills", "builtin_skills_off", "mcp_servers", "permission_mode", "approved_categories"}`
+- `permission_mode`：`"readonly"` | `"smart"` | `"root"`。不送或無效值時依序沿用：對話記住的模式（伺服器模式）→ agent 的 `default_permission_mode` → `"smart"`。實際使用的模式會出現在 `run_started.permission_mode`。
 
-SSE 事件：`run_started` → `message`（要保存的訊息）／`delta`（逐 token）／`tool_call`／`tool_result`／`subagent_event`／`todos`／`memory_saved`／`memory_deleted`／`context_summary`／`retry`／`notice` →（可能多輪）→ `done`／`error`／`cancelled` → `stream_end`。閒置時送 `: keepalive` 註解。
+SSE 事件：`run_started`（含 `run_id`、`session_id`、`permission_mode`）→ `message`（要保存的訊息）／`delta`（逐 token）／`tool_call`／`tool_result`／`subagent_event`／`todos`／`memory_saved`／`memory_deleted`／`context_summary`／`retry`／`notice`／`approval_request`／`approval_result`／`approval_remembered` →（可能多輪）→ `done`／`error`／`cancelled` → `stream_end`。閒置時（含等待核准時）送 `: keepalive` 註解。
+
+### 核准 API（智能模式）
+
+高風險操作會先送出事件，工具執行緒隨即**無逾時**等待：
+
+```json
+{"type": "approval_request", "run_id": "run_…", "call_id": "call_…", "tool": "run_shell",
+ "arguments": {"command": "rm -rf /tmp/x/*"}, "reason": "刪除工作區以外的路徑",
+ "category": "shell:rm", "depth": 0, "agent": "助手"}
+```
+
+`depth` > 0 表示來自子代理。回覆：
+
+```
+POST /api/runs/{run_id}/approve
+{"call_id": "call_…", "allow": true, "remember": false}
+```
+
+- `allow`：`true` 允許、`false` 拒絕（模型會收到「使用者拒絕了這個操作」）
+- `remember`：只在 `allow=true` 時有效；本對話之後同一 `category` 不再詢問（同回合正在等待的同類呼叫也一併允許），並送出 `{"type": "approval_remembered", "category": "shell:rm"}`
+- 回應：`200 {"ok": true, "run_id", "call_id", "allow", "remember"}`；run 不存在或已結束 → `404`；`call_id` 不存在或已處理 → `409`
+- 每個核准都會有一則 `{"type": "approval_result", "call_id", "allow", "remember", "by": "user" | "cancel"}`；`/api/runs/{run_id}/cancel` 或用戶端斷線會以 `by: "cancel"`、`allow: false` 結束所有等待中的核准
 
 ## 檔案結構
 
@@ -169,10 +217,11 @@ web.py            FastAPI 主程式（單埠：UI + API + 健康檢查、兩種�
 agent.py          agent 核心：迴圈、平行工具、重試、停止、上下文摘要、子代理、儲存介面
 llm.py            OpenAI 相容客戶端（串流 + tool calls 跨 chunk 合併，不設逾時，可取消）
 tools.py          內建工具、工具政策（停用清單、agent 白名單）
+permissions.py    權限模式（只讀 / 智能 / root）：工具篩選、高風險操作分類器（shell / Python / MCP）
 mcp_client.py     遠端 MCP 用戶端（Streamable HTTP / SSE，純 Python 實作 JSON-RPC）
 skills.py         SKILL.md / .zip 解析、資料夾匯入
 netguard.py       SSRF 防護
-runctl.py         停止（取消權杖）與執行中任務登記
+runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）與執行中任務登記
 db.py             Turso（HTTP API）資料層 + schema（舊資料庫自動補欄位）
 static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
 skills/           隨專案附帶的範例 skill（啟動時自動載入）

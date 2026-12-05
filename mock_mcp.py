@@ -4,7 +4,13 @@
   Streamable HTTP：POST /mcp（?sse=1 時以 SSE 回應），會發 Mcp-Session-Id
   舊版 SSE：GET /sse 取得 endpoint，再 POST /messages?session=...
 需要標頭 Authorization: Bearer t0k（測試自訂標頭）。
-工具：echo(text)、add(a, b)、sleep(seconds)
+工具：echo(text)、add(a, b)、sleep(seconds)、delete_item(id)、remove_thing(id)、update_note(text)
+權限模式測試用的 annotations：
+  echo / add      readOnlyHint=true（只讀模式可用）
+  sleep           沒有 annotations、名稱無害（智能模式自動執行）
+  delete_item     destructiveHint=true（智能模式需核准）
+  remove_thing    沒有 annotations、名稱像刪除（智能模式以名稱判斷需核准）
+  update_note     readOnlyHint=false、destructiveHint=false（智能模式自動執行、只讀模式隱藏）
 """
 import asyncio
 import json
@@ -20,12 +26,20 @@ SESSIONS: set[str] = set()
 SSE_QUEUES: dict[str, asyncio.Queue] = {}
 
 TOOLS = [
-    {"name": "echo", "description": "回傳輸入文字",
+    {"name": "echo", "description": "回傳輸入文字", "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
-    {"name": "add", "description": "兩數相加",
+    {"name": "add", "description": "兩數相加", "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}},
     {"name": "sleep", "description": "睡幾秒",
      "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number"}}}},
+    {"name": "delete_item", "description": "刪除項目",
+     "annotations": {"readOnlyHint": False, "destructiveHint": True},
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}}},
+    {"name": "remove_thing", "description": "移除東西（沒有 annotations）",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}}},
+    {"name": "update_note", "description": "更新筆記",
+     "annotations": {"readOnlyHint": False, "destructiveHint": False},
+     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
 ]
 
 
@@ -46,6 +60,10 @@ async def handle(msg: dict):
             result = {"content": [{"type": "text", "text": "echo:" + str(args.get("text"))}]}
         elif name == "add":
             result = {"content": [{"type": "text", "text": str(args.get("a", 0) + args.get("b", 0))}]}
+        elif name in ("delete_item", "remove_thing"):
+            result = {"content": [{"type": "text", "text": f"{name}:" + str(args.get("id"))}]}
+        elif name == "update_note":
+            result = {"content": [{"type": "text", "text": "noted:" + str(args.get("text"))}]}
         elif name == "sleep":
             await asyncio.sleep(float(args.get("seconds", 1)))
             result = {"content": [{"type": "text", "text": "slept"}]}
