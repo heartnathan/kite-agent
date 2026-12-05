@@ -10,7 +10,10 @@ import json
 
 import httpx
 
-DEFAULT_TIMEOUT = 300.0
+# 對話請求不設逾時（timeout=None）：長時間推理不會被切斷，使用者可按停止中斷。
+# 只有「拉取模型」「測試連線」這類設定面板的探測請求使用 PROBE_TIMEOUT。
+PROBE_TIMEOUT = 60.0
+RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 
 
 class LLMConfigError(Exception):
@@ -19,10 +22,13 @@ class LLMConfigError(Exception):
 
 class LLMError(Exception):
     def __init__(self, message: str, status_code: int | None = None,
-                 body: str = ""):
+                 body: str = "", retryable: bool | None = None):
         super().__init__(message)
         self.status_code = status_code
         self.body = body
+        if retryable is None:
+            retryable = status_code is None or status_code in RETRYABLE_STATUS
+        self.retryable = retryable
 
 
 def _headers(api_key: str) -> dict:
@@ -33,7 +39,7 @@ def _headers(api_key: str) -> dict:
 
 
 def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
-    """把 providers 表的一列變成呼叫設定。"""
+    """把供應商設定變成呼叫設定。timeout=None 代表不設逾時。"""
     base_url = (provider.get("base_url") or "").strip().rstrip("/")
     api_key = (provider.get("api_key") or "").strip()
     if not base_url:
@@ -41,14 +47,14 @@ def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
     return {
         "base_url": base_url,
         "api_key": api_key,
-        "timeout": float(timeout or provider.get("timeout") or DEFAULT_TIMEOUT),
+        "timeout": float(timeout) if timeout else None,
     }
 
 
 def list_models(provider: dict,
                 timeout: float | None = None) -> list[str]:
-    """拉取供應商 /v1/models，回傳模型 id 清單（由新到舊排序前 500 筆）。"""
-    cfg = _cfg_from_provider(provider, timeout)
+    """拉取供應商 /v1/models，回傳模型 id 清單（排序後前 500 筆）。"""
+    cfg = _cfg_from_provider(provider, timeout or PROBE_TIMEOUT)
     url = f"{cfg['base_url']}/models"
     try:
         resp = httpx.get(url, headers=_headers(cfg["api_key"]),
@@ -73,6 +79,7 @@ def chat_stream(
     temperature: float | None = None,
     max_tokens: int | None = None,
     timeout: float | None = None,
+    cancel=None,
 ):
     """同步生成器：逐塊 yield SSE 事件 dict。
 
@@ -80,7 +87,7 @@ def chat_stream(
       {"type": "delta", "content": "..."}
       {"type": "tool_calls", "tool_calls": [{id, name, arguments(dict)}]}
       {"type": "finish", "usage": {...}, "finish_reason": "..."}
-    錯誤時 raise LLMError。
+    錯誤時 raise LLMError。cancel（runctl.CancelToken）被觸發時會關閉連線。
     """
     cfg = _cfg_from_provider(provider, timeout)
     if not model:
@@ -99,71 +106,95 @@ def chat_stream(
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
 
-    with httpx.Client(timeout=cfg["timeout"], headers=_headers(cfg["api_key"])) as client:
-        with client.stream("POST", url, json=payload) as resp:
-            if resp.status_code >= 400:
-                body = resp.read().decode("utf-8", "replace")
-                raise LLMError(f"LLM API 錯誤（{resp.status_code}）："
-                               f"{body[:300]}", resp.status_code, body[:1000])
-            content_parts: list[str] = []
-            # tool call 需要跨 chunk 累積：index -> {id, name, args_parts}
-            tc_buf: dict[int, dict] = {}
-            finish_reason = None
-            usage = None
-            for raw in resp.iter_lines():
-                if not raw:
-                    continue
-                line = raw.strip()
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
+    client = httpx.Client(timeout=cfg["timeout"], headers=_headers(cfg["api_key"]))
+    hid = cancel.register(client.close) if cancel is not None else None
+    try:
+        yield from _stream_body(client, url, payload, cancel)
+    except httpx.HTTPError as exc:
+        if cancel is not None and cancel.is_set():
+            from runctl import Cancelled
+            raise Cancelled() from exc
+        raise LLMError(f"LLM 連線失敗：{exc}") from exc
+    finally:
+        if hid is not None:
+            cancel.unregister(hid)
+        client.close()
+
+
+def _stream_body(client, url, payload, cancel):
+    with client.stream("POST", url, json=payload) as resp:
+        if resp.status_code >= 400:
+            body = resp.read().decode("utf-8", "replace")
+            raise LLMError(f"LLM API 錯誤（{resp.status_code}）："
+                           f"{body[:300]}", resp.status_code, body[:1000])
+        content_parts: list[str] = []
+        # tool call 需要跨 chunk 累積：index -> {id, name, args_parts}
+        tc_buf: dict[int, dict] = {}
+        finish_reason = None
+        usage = None
+        for raw in resp.iter_lines():
+            if cancel is not None and cancel.is_set():
+                from runctl import Cancelled
+                raise Cancelled()
+            if not raw:
+                continue
+            line = raw.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(chunk, dict) and chunk.get("error"):
+                err = chunk["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise LLMError(f"LLM 串流錯誤：{msg}"[:400], None, str(err)[:1000])
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            if choices[0].get("finish_reason"):
+                finish_reason = choices[0]["finish_reason"]
+            piece = delta.get("content")
+            if piece:
+                content_parts.append(piece)
+                yield {"type": "delta", "content": piece}
+            for tc in delta.get("tool_calls") or []:
+                idx = tc.get("index", 0)
+                slot = tc_buf.setdefault(idx, {"id": "", "name": "",
+                                               "args": []})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] = fn["name"]
+                if fn.get("arguments"):
+                    slot["args"].append(fn["arguments"])
+        # 結束時送出累積的 tool calls
+        if tc_buf:
+            calls = []
+            for idx in sorted(tc_buf):
+                slot = tc_buf[idx]
+                raw_args = "".join(slot["args"]).strip()
                 try:
-                    chunk = json.loads(data)
+                    args = json.loads(raw_args) if raw_args else {}
                 except json.JSONDecodeError:
-                    continue
-                if chunk.get("usage"):
-                    usage = chunk["usage"]
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-                if choices[0].get("finish_reason"):
-                    finish_reason = choices[0]["finish_reason"]
-                piece = delta.get("content")
-                if piece:
-                    content_parts.append(piece)
-                    yield {"type": "delta", "content": piece}
-                for tc in delta.get("tool_calls") or []:
-                    idx = tc.get("index", 0)
-                    slot = tc_buf.setdefault(idx, {"id": "", "name": "",
-                                                   "args": []})
-                    if tc.get("id"):
-                        slot["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        slot["name"] = fn["name"]
-                    if fn.get("arguments"):
-                        slot["args"].append(fn["arguments"])
-            # 結束時送出累積的 tool calls
-            if tc_buf:
-                calls = []
-                for idx in sorted(tc_buf):
-                    slot = tc_buf[idx]
-                    raw_args = "".join(slot["args"]).strip()
-                    try:
-                        args = json.loads(raw_args) if raw_args else {}
-                    except json.JSONDecodeError:
-                        args = {"_raw": raw_args}
-                    calls.append({
-                        "id": slot["id"] or f"call_{idx}",
-                        "name": slot["name"],
-                        "arguments": args,
-                    })
-                yield {"type": "tool_calls", "tool_calls": calls}
-            yield {"type": "finish", "finish_reason": finish_reason,
-                   "usage": usage}
+                    args = {"_raw": raw_args}
+                if not isinstance(args, dict):
+                    args = {"_raw": raw_args}
+                calls.append({
+                    "id": slot["id"] or f"call_{idx}_{id(slot)}",
+                    "name": slot["name"],
+                    "arguments": args,
+                })
+            yield {"type": "tool_calls", "tool_calls": calls}
+        yield {"type": "finish", "finish_reason": finish_reason,
+               "usage": usage}
 
 
 def chat_once(
@@ -174,6 +205,7 @@ def chat_once(
     temperature: float | None = None,
     max_tokens: int | None = None,
     timeout: float | None = None,
+    cancel=None,
 ) -> dict:
     """非流式一問一答。回傳 {"content", "tool_calls", "usage", "finish_reason"}"""
     cfg = _cfg_from_provider(provider, timeout)
@@ -192,11 +224,19 @@ def chat_once(
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    client = httpx.Client(timeout=cfg["timeout"], headers=_headers(cfg["api_key"]))
+    hid = cancel.register(client.close) if cancel is not None else None
     try:
-        resp = httpx.post(url, json=payload,
-                          timeout=cfg["timeout"], headers=_headers(cfg["api_key"]))
+        resp = client.post(url, json=payload)
     except httpx.HTTPError as exc:
+        if cancel is not None and cancel.is_set():
+            from runctl import Cancelled
+            raise Cancelled() from exc
         raise LLMError(f"LLM 連線失敗：{exc}") from exc
+    finally:
+        if hid is not None:
+            cancel.unregister(hid)
+        client.close()
     if resp.status_code >= 400:
         body = resp.text
         try:

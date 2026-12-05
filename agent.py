@@ -1,66 +1,312 @@
-"""Agent 執行核心：串接 LLM、工具、資料庫。
+"""Agent 執行核心：串接 LLM、工具、MCP、Skills、記憶、待辦、子代理。
 
-run_agent_stream(db, agent, session_id, user_message) 為主要入口：
-同步生成器，逐個 yield SSE 事件 dict：
-  message_saved / assistant_start / delta / tool_call / tool_result /
-  done / error
-多輪 tool loop：LLM 呼叫工具 → 執行 → 回傳結果 → 再問，直到最終回答
-或達 max_iterations。
+主要入口 run_agent(...)：同步函式，透過 emit(event_dict) 回報事件，回傳最終結果。
+事件類型（SSE 對接層 web.py 會原樣轉送）：
+  message        新增一則要保存的訊息（OpenAI 格式；瀏覽器模式由前端存檔）
+  delta          文字串流片段（逐 token）
+  tool_call      工具呼叫開始 {id, name, arguments}
+  tool_result    工具結果 {id, name, output, ok}
+  subagent_event 子代理內部的工具事件 {parent, depth, event}
+  todos          待辦清單更新
+  memory_saved / memory_deleted   長期記憶變更
+  context_summary 上下文過長時產生的摘要 {summary, covered}
+  retry          LLM 呼叫失敗重試 {attempt, error, discard}
+  notice         提示訊息
+  done / error / cancelled
+
+兩種儲存模式：
+  - 伺服器模式（Turso）：DBStore 寫入資料庫
+  - 瀏覽器模式：Store 只存在記憶體，所有變更以事件送回瀏覽器保存
 """
 from __future__ import annotations
 
 import json
+import os
+import queue
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import llm as llm_mod
 import tools as tools_mod
-from db import DB
+from mcp_client import MCPManager
+from runctl import Cancelled, CancelToken, iter_cancellable, run_cancellable
 
 
-def build_messages(db: DB, agent: dict, session_id: str) -> list[dict]:
-    """組裝給 LLM 的訊息：system prompt + 歷史（含 tool call / tool 訊息）。"""
-    msgs: list[dict] = []
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+CONTEXT_CHARS = _env_int("KITE_CONTEXT_CHARS", 120000)
+LLM_RETRIES = _env_int("KITE_LLM_RETRIES", 3)
+SUBAGENT_DEPTH = _env_int("KITE_SUBAGENT_DEPTH", 2)
+TOOL_WORKERS = max(1, _env_int("KITE_TOOL_WORKERS", 8))
+DEFAULT_MAX_ITER = 30
+DROP_STATUSES = {"error", "empty", "cancelled", "stopped"}
+
+
+def _retry_delay() -> float:
+    return _env_float("KITE_LLM_RETRY_DELAY", 1.0)
+
+
+# ---------------------------------------------------------------- 儲存介面
+
+class Store:
+    """瀏覽器模式：不落地，只在記憶體中，變更以事件通知前端保存。"""
+
+    def __init__(self, emit, todos=None, memories=None):
+        self.emit = emit
+        self._todos = tools_mod.normalize_todos(todos or [])
+        self._memories = [m for m in (memories or []) if isinstance(m, dict)
+                          and m.get("content")]
+        self._lock = threading.Lock()
+
+    def add_message(self, msg: dict, status: str | None = None):
+        m = dict(msg)
+        if status and status != "ok":
+            m["kite_status"] = status
+        self.emit({"type": "message", "message": m})
+        return m
+
+    def get_todos(self):
+        return list(self._todos)
+
+    def set_todos(self, todos):
+        self._todos = list(todos)
+        self.emit({"type": "todos", "todos": self._todos})
+
+    def list_memories(self):
+        with self._lock:
+            return list(self._memories)
+
+    def save_memory(self, content, tags=""):
+        m = {"id": f"mem_{os.urandom(6).hex()}", "content": content, "tags": tags,
+             "created_at": datetime.now(timezone.utc).isoformat()}
+        with self._lock:
+            self._memories.insert(0, m)
+        self.emit({"type": "memory_saved", "memory": m})
+        return m
+
+    def delete_memory(self, mid):
+        with self._lock:
+            n = len(self._memories)
+            self._memories = [m for m in self._memories if str(m.get("id")) != mid]
+            ok = len(self._memories) != n
+        if ok:
+            self.emit({"type": "memory_deleted", "id": mid})
+        return ok
+
+    def set_summary(self, summary, covered):
+        self.emit({"type": "context_summary", "summary": summary, "covered": covered})
+
+
+class DBStore(Store):
+    """伺服器模式：寫入資料庫，同時送事件給 UI。"""
+
+    def __init__(self, db, session_id, emit):
+        self.db, self.session_id = db, session_id
+        st = db.get_session_state(session_id)
+        super().__init__(emit, todos=st["todos"])
+
+    def add_message(self, msg, status=None):
+        sid, role = self.session_id, msg["role"]
+        st = status or "ok"
+        if role == "assistant" and msg.get("tool_calls"):
+            for i, tc in enumerate(msg["tool_calls"]):
+                fn = tc.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    args = {"_raw": fn.get("arguments")}
+                self.db.add_message(sid, "assistant", (msg.get("content") or "") if i == 0 else "",
+                                    tool_call_id=tc.get("id"), tool_name=fn.get("name"),
+                                    tool_input=args, status=st)
+        elif role == "tool":
+            self.db.add_message(sid, "tool", msg.get("content") or "",
+                                tool_call_id=msg.get("tool_call_id"),
+                                tool_name=msg.get("name"), status=st)
+        else:
+            self.db.add_message(sid, role, msg.get("content") or "", status=st)
+        return super().add_message(msg, status)
+
+    def set_todos(self, todos):
+        self.db.set_session_state(self.session_id, todos=list(todos))
+        super().set_todos(todos)
+
+    def list_memories(self):
+        return self.db.list_memories()
+
+    def save_memory(self, content, tags=""):
+        m = self.db.add_memory(content, tags)
+        self.emit({"type": "memory_saved", "memory": m})
+        return m
+
+    def delete_memory(self, mid):
+        ok = self.db.delete_memory(mid)
+        if ok:
+            self.emit({"type": "memory_deleted", "id": mid})
+        return ok
+
+    def set_summary(self, summary, covered):
+        self.db.set_session_state(self.session_id, summary=summary, summary_covered=covered)
+        super().set_summary(summary, covered)
+
+
+class SubStore(Store):
+    """子代理：訊息與待辦不保存，記憶與父代理共用。"""
+
+    def __init__(self, parent: Store):
+        super().__init__(lambda ev: None)
+        self.parent = parent
+
+    def add_message(self, msg, status=None):
+        return msg
+
+    def list_memories(self):
+        return self.parent.list_memories()
+
+    def save_memory(self, content, tags=""):
+        return self.parent.save_memory(content, tags)
+
+    def delete_memory(self, mid):
+        return self.parent.delete_memory(mid)
+
+    def set_summary(self, summary, covered):
+        pass
+
+
+# ---------------------------------------------------------------- 訊息格式
+
+def db_history(db, session_id: str) -> list[dict]:
+    """資料庫訊息 → OpenAI 格式（未過濾，含 kite_status 標記）。
+
+    同一輪的多個工具呼叫（連續的 assistant tool 列）合併為一則 assistant 訊息。
+    """
+    out: list[dict] = []
+    for m in db.list_messages(session_id):
+        role, st = m["role"], m.get("status") or "ok"
+        if role == "assistant" and m.get("tool_name"):
+            args = m.get("tool_input")
+            tc = {"id": m.get("tool_call_id") or m["id"], "type": "function",
+                  "function": {"name": m["tool_name"],
+                               "arguments": args if isinstance(args, str)
+                               else json.dumps(args or {}, ensure_ascii=False)}}
+            prev = out[-1] if out else None
+            if prev and prev["role"] == "assistant" and prev.get("tool_calls") \
+                    and prev.get("_open"):
+                prev["tool_calls"].append(tc)
+                continue
+            msg = {"role": "assistant", "content": m["content"] or None,
+                   "tool_calls": [tc], "_open": True}
+            if st != "ok":
+                msg["kite_status"] = st
+            out.append(msg)
+            continue
+        if out and out[-1].get("_open"):
+            out[-1].pop("_open", None)
+        if role == "tool":
+            out.append({"role": "tool", "tool_call_id": m.get("tool_call_id") or m["id"],
+                        "name": m.get("tool_name") or "", "content": m["content"]})
+        elif role in ("user", "assistant"):
+            msg = {"role": role, "content": m["content"]}
+            if st != "ok":
+                msg["kite_status"] = st
+            out.append(msg)
+    for m in out:
+        m.pop("_open", None)
+    return out
+
+
+def sanitize_history(msgs: list[dict]) -> list[dict]:
+    """轉成可安全送給 LLM 的訊息：去掉錯誤訊息與自訂欄位，修補工具呼叫配對。"""
+    clean: list[dict] = []
+    for m in msgs or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if m.get("kite_status") in DROP_STATUSES and not m.get("tool_calls"):
+            continue
+        if role == "user":
+            clean.append({"role": "user", "content": str(m.get("content") or "")})
+        elif role == "assistant":
+            out = {"role": "assistant", "content": m.get("content") or None}
+            tcs = []
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                if not fn.get("name"):
+                    continue
+                args = fn.get("arguments")
+                if not isinstance(args, str):
+                    args = json.dumps(args or {}, ensure_ascii=False)
+                tcs.append({"id": str(tc.get("id") or f"call_{len(clean)}_{len(tcs)}"),
+                            "type": "function",
+                            "function": {"name": fn["name"], "arguments": args}})
+            if tcs:
+                out["tool_calls"] = tcs
+            elif not out["content"]:
+                continue
+            clean.append(out)
+        elif role == "tool":
+            clean.append({"role": "tool", "tool_call_id": str(m.get("tool_call_id") or ""),
+                          "content": str(m.get("content") or "")})
+    # 修補配對：每個 tool_call 後面都要有對應的 tool 訊息；孤兒 tool 訊息刪掉
+    fixed: list[dict] = []
+    i = 0
+    while i < len(clean):
+        m = clean[i]
+        if m["role"] == "assistant" and m.get("tool_calls"):
+            fixed.append(m)
+            ids = [tc["id"] for tc in m["tool_calls"]]
+            j = i + 1
+            got = {}
+            while j < len(clean) and clean[j]["role"] == "tool":
+                got[clean[j]["tool_call_id"]] = clean[j]
+                j += 1
+            for tid in ids:
+                fixed.append(got.get(tid) or {"role": "tool", "tool_call_id": tid,
+                                              "content": '{"ok": false, "error": "（沒有結果：執行被中斷）"}'})
+            i = j
+            continue
+        if m["role"] == "tool":
+            i += 1
+            continue
+        fixed.append(m)
+        i += 1
+    return fixed
+
+
+def _chars(msgs) -> int:
+    n = 0
+    for m in msgs:
+        n += len(m.get("content") or "") + 20
+        for tc in m.get("tool_calls") or []:
+            n += len(tc["function"].get("arguments") or "") + 30
+    return n
+
+
+def build_messages(db, agent: dict, session_id: str) -> list[dict]:
+    """相容舊介面：system prompt + 資料庫歷史（已整理）。"""
+    msgs = []
     if agent.get("system_prompt"):
         msgs.append({"role": "system", "content": agent["system_prompt"]})
-    for m in db.list_messages(session_id):
-        role = m["role"]
-        if role == "tool":
-            msgs.append({
-                "role": "tool",
-                "tool_call_id": m.get("tool_call_id") or m["id"],
-                "content": m["content"],
-            })
-        elif role == "assistant" and m.get("tool_name"):
-            msgs.append({
-                "role": "assistant",
-                "content": m["content"] or None,
-                "tool_calls": [{
-                    "id": m.get("tool_call_id") or m["id"],
-                    "type": "function",
-                    "function": {
-                        "name": m["tool_name"],
-                        "arguments": json.dumps(m.get("tool_input") or {},
-                                                ensure_ascii=False),
-                    },
-                }],
-            })
-        elif role in ("user", "assistant"):
-            msgs.append({"role": role, "content": m["content"]})
-    return msgs
+    return msgs + sanitize_history(db_history(db, session_id))
 
 
-def resolve_default(db: DB) -> tuple[dict | None, str]:
-    """解析「預設供應商 + 預設模型」（全部存在 DB，由設定面板管理）。
-
-    回傳 (provider_dict | None, model_id)。未設定時 provider 為 None。
-    """
+def resolve_default(db) -> tuple[dict | None, str]:
     d = db.get_default()
     provider_id, model = d.get("provider_id", ""), d.get("model", "")
     provider = db.get_provider(provider_id) if provider_id else None
-    if provider is None and provider_id:
-        # 預設供應商被刪了
-        provider = None
     if provider is None:
-        # 尚未設定：給出最清楚的錯誤
         providers = db.list_providers()
         if not providers:
             return None, ""
@@ -68,109 +314,416 @@ def resolve_default(db: DB) -> tuple[dict | None, str]:
     return provider, model
 
 
-def run_agent_stream(db: DB, agent: dict, session_id: str,
-                     user_message: str):
-    """同步生成器。SSE 轉送層（web.py）把每個 dict 包成 data: 行。"""
-    tools_mod.ensure_workspace()
+SUMMARY_PROMPT = (
+    "你是對話摘要器。請把以下較早的對話（含工具呼叫與結果）濃縮成條列摘要，"
+    "保留：使用者的目標與要求、已確認的事實與數據、做過的決定、已建立或修改的檔案、"
+    "尚未完成的事項。使用正體中文，最多 800 字，不要加入新內容。"
+)
 
-    user_msg = db.add_message(session_id, "user", user_message)
-    yield {"type": "message_saved", "id": user_msg["id"], "role": "user",
-           "content": user_message}
 
-    provider, model = resolve_default(db)
-    if provider is None:
-        yield {"type": "error",
-               "error": "尚未設定 LLM 供應商：請到左下角「🔌」開啟模型設定,新增供應商"}
-        return
-    if not model:
-        yield {"type": "error",
-               "error": "尚未選擇預設模型：請到左下角「🔌」拉取模型並設為預設"}
-        return
+# ---------------------------------------------------------------- 主迴圈
 
-    max_iter = max(1, int(agent.get("max_iterations") or 8))
+class _Run:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
+              user_message: str, store: Store, emit, cancel: CancelToken | None = None,
+              skills: list[dict] | None = None, mcp_servers: list[dict] | None = None,
+              workspace: str | None = None, disabled: dict | None = None,
+              find_agent=None, file_url=None, summary: str = "",
+              history_offset: int = 0, depth: int = 0, url_check=None) -> dict:
+    cancel = cancel or CancelToken()
+    disabled = dict(disabled or {})
+    skills_map = {s["name"]: s for s in (skills or []) if s.get("name") and s.get("enabled", True)}
+    enabled_tools = agent.get("enabled_tools")
+    max_iter = max(1, int(agent.get("max_iterations") or DEFAULT_MAX_ITER))
     temperature = agent.get("temperature")
     max_tokens = agent.get("max_tokens")
 
-    for iteration in range(max_iter):
-        messages = build_messages(db, agent, session_id)
+    msgs: list[dict] = list(history or [])
+    state = {"offset": int(history_offset or 0), "summary": summary or ""}
 
-        # ---- 問 LLM（流式）----
-        round_text = ""
-        round_calls: list[dict] = []
-        error_text = None
+    # ---- 使用者訊息 ----
+    user_msg = {"role": "user", "content": user_message}
+    store.add_message(user_msg)
+    msgs.append(user_msg)
+
+    if not provider:
+        err = "尚未設定 LLM 供應商：請到左下角「🔌」新增供應商並設定預設模型"
+        store.add_message({"role": "assistant", "content": "⚠️ " + err}, "error")
+        emit({"type": "error", "error": err})
+        return {"ok": False, "content": err, "status": "error"}
+    if not model:
+        err = "尚未選擇預設模型：請到左下角「🔌」拉取模型並設為預設"
+        store.add_message({"role": "assistant", "content": "⚠️ " + err}, "error")
+        emit({"type": "error", "error": err})
+        return {"ok": False, "content": err, "status": "error"}
+
+    # ---- 子代理 ----
+    def spawn(agent_ref: str, task: str, call_id: str) -> dict:
+        if depth + 1 > SUBAGENT_DEPTH:
+            return {"ok": False, "error": f"子代理層數已達上限（{SUBAGENT_DEPTH}）"}
+        target = agent
+        if agent_ref:
+            target = find_agent(agent_ref) if find_agent else None
+            if not target:
+                return {"ok": False, "error": f"找不到 agent：{agent_ref}"}
+
+        def sub_emit(ev):
+            if ev.get("type") in ("tool_call", "tool_result", "notice", "subagent_event", "retry"):
+                emit({"type": "subagent_event", "parent": call_id, "depth": depth + 1,
+                      "agent": target.get("name", ""), "event": ev})
+
+        res = run_agent(provider=provider, model=model, agent=target, history=[],
+                        user_message=task, store=SubStore(store), emit=sub_emit,
+                        cancel=cancel, skills=skills, mcp_servers=mcp_servers,
+                        workspace=workspace, disabled=disabled, find_agent=find_agent,
+                        file_url=file_url, depth=depth + 1, url_check=url_check)
+        return {"ok": res["ok"], "agent": target.get("name", ""), "status": res["status"],
+                "result": res["content"]}
+
+    ctx = tools_mod.ToolContext(workspace=workspace, cancel=cancel, store=store,
+                                skills=skills_map, spawn=spawn, emit=emit,
+                                file_url=file_url)
+
+    # ---- 工具清單 ----
+    if not workspace:
+        for name, t in tools_mod.TOOL_INDEX.items():
+            if t["group"] in tools_mod.WORKSPACE_GROUPS:
+                disabled.setdefault(name, "沒有工作區")
+    if not skills_map:
+        disabled.setdefault("load_skill", "沒有可用的 skill")
+    if depth + 1 > SUBAGENT_DEPTH:
+        disabled.setdefault("spawn_subagent", "子代理層數上限")
+    builtin_names = [n for n in tools_mod.TOOL_INDEX
+                     if n not in disabled and tools_mod.agent_allows(enabled_tools, n)]
+    specs = [tools_mod.TOOL_INDEX[n]["spec"] for n in builtin_names]
+
+    mcp = None
+    servers = [s for s in (mcp_servers or []) if s.get("enabled", True)]
+    if servers:
+        mcp = MCPManager(servers, cancel, url_check=url_check)
         try:
-            for ev in llm_mod.chat_stream(
-                provider, model, messages, tools=tools_mod.TOOLS,
-                temperature=temperature, max_tokens=max_tokens,
-            ):
-                if ev["type"] == "delta":
-                    round_text += ev["content"]
-                    yield {"type": "delta", "content": ev["content"]}
-                elif ev["type"] == "tool_calls":
-                    round_calls = ev["tool_calls"]
-        except llm_mod.LLMError as exc:
-            error_text = str(exc)
-        except Exception as exc:  # noqa: BLE001
-            error_text = f"內部錯誤：{exc}"
+            mcp.discover()
+        except Cancelled:
+            mcp.close()
+            return _cancelled(store, emit, None)
+        for name, err in mcp.errors.items():
+            emit({"type": "notice", "level": "warn",
+                  "text": f"MCP 伺服器「{name}」無法使用：{err}"})
+        mcp_specs = [s for s in mcp.specs
+                     if tools_mod.agent_allows(enabled_tools, s["function"]["name"])]
+        specs += mcp_specs
+    allowed = {s["function"]["name"] for s in specs}
 
-        if error_text is not None:
-            if round_text:
-                db.add_message(session_id, "assistant", round_text,
-                               status="error")
-            db.add_message(session_id, "assistant", f"⚠️ {error_text}",
-                           status="error")
-            yield {"type": "error", "error": error_text}
-            return
+    def system_prompt() -> str:
+        parts = []
+        if agent.get("system_prompt"):
+            parts.append(agent["system_prompt"].strip())
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        env = [f"目前時間：{now}"]
+        if workspace and any(n in allowed for n in ("write_file", "read_file", "run_shell")):
+            env.append("你有一個工作區資料夾，檔案工具與 run_shell / run_python 都以它為根目錄。"
+                       f"使用者可從下載連結取得檔案，格式：{(file_url or (lambda r: '/api/files/' + r))('路徑')}")
+        if depth:
+            env.append(f"你是子代理（第 {depth} 層），完成交代的任務後直接回報結果。")
+        parts.append("## 執行環境\n" + "\n".join("- " + e for e in env))
+        if skills_map and "load_skill" in allowed:
+            lines, total = [], 0
+            for s in sorted(skills_map.values(), key=lambda x: x["name"]):
+                line = f"- {s['name']}：{(s.get('description') or '')[:300]}"
+                total += len(line)
+                if total > 8000:
+                    lines.append("- …（還有更多，可用 load_skill 試名稱）")
+                    break
+                lines.append(line)
+            parts.append("## 可用 Skills\n符合任務時，先呼叫 load_skill(name) 讀取完整說明再照做。\n"
+                         + "\n".join(lines))
+        if any(n.startswith("memory_") for n in allowed):
+            mems = store.list_memories()
+            if mems:
+                rel = tools_mod.search_memories(mems, user_message, 8)
+                seen = {m["id"] for m in rel}
+                rel += [m for m in mems[:5] if m["id"] not in seen]
+                lines, total = [], 0
+                for m in rel:
+                    line = f"- [{m['id']}] {m['content'][:400]}"
+                    total += len(line)
+                    if total > 3000:
+                        break
+                    lines.append(line)
+                parts.append("## 長期記憶（相關片段；可用 memory_search 查更多）\n" + "\n".join(lines))
+        todos = store.get_todos()
+        if todos and "todo_write" in allowed:
+            mark = {"completed": "✅", "in_progress": "🔄", "pending": "⬜"}
+            parts.append("## 目前待辦清單\n" + "\n".join(
+                f"{mark.get(t['status'], '⬜')} {t['content']}" for t in todos))
+        if state["summary"]:
+            parts.append("## 先前對話摘要（較早的訊息已濃縮）\n" + state["summary"])
+        return "\n\n".join(parts)
 
-        # ---- 沒有 tool call → 最終回答 ----
-        if not round_calls:
-            if not round_text:
-                # 模型空回：存個提示後結束
-                db.add_message(session_id, "assistant",
-                               "（模型沒有回傳內容）", status="empty")
+    def shrink_tools(lst, keep_last: int, limit: int):
+        out = []
+        n = len(lst)
+        for i, m in enumerate(lst):
+            if m["role"] == "tool" and i < n - keep_last and len(m["content"]) > limit:
+                m = {**m, "content": m["content"][:limit] + f"…（舊的工具輸出已截斷，原長 {len(m['content'])} 字）"}
+            out.append(m)
+        return out
+
+    def prepare() -> list[dict]:
+        nonlocal msgs
+        sysmsg = {"role": "system", "content": system_prompt()}
+        body = sanitize_history(msgs)
+        if _chars([sysmsg] + body) <= CONTEXT_CHARS:
+            return [sysmsg] + body
+        body = shrink_tools(body, 6, 1500)
+        if _chars([sysmsg] + body) <= CONTEXT_CHARS:
+            return [sysmsg] + body
+        # 需要摘要：找一個「使用者訊息」當切點，保留尾端
+        cut = None
+        for i in range(1, len(msgs)):
+            if msgs[i].get("role") == "user" and \
+                    _chars(sanitize_history(msgs[i:])) <= CONTEXT_CHARS * 0.6:
+                cut = i
+                break
+        if cut is None:
+            last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=0)
+            cut = last_user if last_user > 0 else None
+        if cut:
+            head = sanitize_history(msgs[:cut])
+            new_summary = summarize(head)
+            state["summary"] = new_summary
+            msgs = msgs[cut:]
+            state["offset"] += cut
+            store.set_summary(new_summary, state["offset"])
+            sysmsg = {"role": "system", "content": system_prompt()}
+            body = sanitize_history(msgs)
+        if _chars([sysmsg] + body) > CONTEXT_CHARS:
+            body = shrink_tools(body, 2, 400)
+        return [sysmsg] + body
+
+    def summarize(head: list[dict]) -> str:
+        lines = []
+        if state["summary"]:
+            lines.append("【更早的摘要】\n" + state["summary"])
+        for m in head:
+            if m["role"] == "tool":
+                lines.append(f"[工具結果] {m['content'][:800]}")
+            elif m.get("tool_calls"):
+                calls = ", ".join(f"{tc['function']['name']}({tc['function']['arguments'][:200]})"
+                                  for tc in m["tool_calls"])
+                lines.append(f"[助理呼叫工具] {m.get('content') or ''} {calls}")
             else:
-                db.add_message(session_id, "assistant", round_text)
-            db.touch_session(session_id)
+                lines.append(f"[{'使用者' if m['role'] == 'user' else '助理'}] {m.get('content') or ''}")
+        transcript = "\n".join(lines)
+        if len(transcript) > CONTEXT_CHARS * 0.8:
+            transcript = transcript[-int(CONTEXT_CHARS * 0.8):]
+        emit({"type": "notice", "level": "info", "text": "對話過長，正在摘要較早的內容…"})
+        try:
+            r = run_cancellable(lambda: llm_mod.chat_once(provider, model, [
+                {"role": "system", "content": SUMMARY_PROMPT},
+                {"role": "user", "content": transcript}], max_tokens=1500, cancel=cancel), cancel)
+            text = (r.get("content") or "").strip()
+            if text:
+                return text
+        except Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            emit({"type": "notice", "level": "warn", "text": f"摘要失敗，改為直接省略較早訊息：{exc}"})
+        return (state["summary"] + "\n" if state["summary"] else "") + "（更早的對話內容已省略）"
+
+    def exec_call(call: dict) -> str:
+        name, args = call["name"], call["arguments"] or {}
+        if name not in allowed:
+            reason = disabled.get(name)
+            return tools_mod.clip_json({"ok": False, "error": f"工具 {name} 未啟用" + (f"：{reason}" if reason else "")})
+        if mcp is not None and name in mcp.routes:
+            try:
+                return tools_mod.clip_json(mcp.call(name, args))
+            except Cancelled:
+                return tools_mod.clip_json({"ok": False, "error": "已被使用者停止", "cancelled": True})
+            except Exception as exc:  # noqa: BLE001
+                return tools_mod.clip_json({"ok": False, "error": f"MCP 呼叫失敗：{exc}"})
+        return tools_mod.run_tool(name, args, ctx.for_call(call["id"]))
+
+    pending_calls: list[dict] = []
+    try:
+        for _iteration in range(max_iter):
+            cancel.raise_if()
+            messages = prepare()
+
+            # ---- 問 LLM（流式，失敗自動重試）----
+            round_text, round_calls = "", []
+            attempt = 0
+            while True:
+                round_text, round_calls, streamed = "", [], False
+                try:
+                    stream = iter_cancellable(lambda: llm_mod.chat_stream(
+                        provider, model, messages, tools=specs or None,
+                        temperature=temperature, max_tokens=max_tokens, cancel=cancel), cancel)
+                    for ev in stream:
+                        if ev["type"] == "delta":
+                            round_text += ev["content"]
+                            streamed = True
+                            emit({"type": "delta", "content": ev["content"]})
+                        elif ev["type"] == "tool_calls":
+                            round_calls = ev["tool_calls"]
+                    break
+                except Cancelled:
+                    if round_text:
+                        store.add_message({"role": "assistant", "content": round_text}, "cancelled")
+                    raise
+                except llm_mod.LLMConfigError as exc:
+                    return _fail(store, emit, str(exc), round_text)
+                except Exception as exc:  # noqa: BLE001
+                    retryable = getattr(exc, "retryable", True) if isinstance(exc, llm_mod.LLMError) else True
+                    if not retryable or attempt >= LLM_RETRIES:
+                        msg = str(exc) if isinstance(exc, llm_mod.LLMError) else f"內部錯誤：{exc}"
+                        return _fail(store, emit, msg, round_text)
+                    attempt += 1
+                    delay = min(_retry_delay() * (2 ** (attempt - 1)), 30)
+                    emit({"type": "retry", "attempt": attempt, "max": LLM_RETRIES,
+                          "error": str(exc)[:300], "discard": streamed, "delay": delay})
+                    if cancel.wait(delay):
+                        raise Cancelled()
+
+            # ---- 最終回答 ----
+            if not round_calls:
+                if round_text:
+                    store.add_message({"role": "assistant", "content": round_text})
+                else:
+                    store.add_message({"role": "assistant", "content": "（模型沒有回傳內容）"}, "empty")
+                emit({"type": "done", "content": round_text})
+                return {"ok": True, "content": round_text, "status": "ok"}
+
+            # ---- 工具呼叫（同一輪多個則平行執行）----
+            amsg = {"role": "assistant", "content": round_text or None, "tool_calls": [
+                {"id": c["id"], "type": "function",
+                 "function": {"name": c["name"],
+                              "arguments": json.dumps(c["arguments"] or {}, ensure_ascii=False)}}
+                for c in round_calls]}
+            store.add_message(amsg)
+            msgs.append(amsg)
+            pending_calls = list(round_calls)
+            for c in round_calls:
+                emit({"type": "tool_call", "id": c["id"], "name": c["name"],
+                      "arguments": c["arguments"]})
+
+            results: dict[str, str] = {}
+
+            def finish(call, text):
+                results[call["id"]] = text
+                try:
+                    ok = bool(json.loads(text).get("ok", True))
+                except Exception:  # noqa: BLE001
+                    ok = True
+                emit({"type": "tool_result", "id": call["id"], "name": call["name"],
+                      "output": text[:8000], "ok": ok})
+
+            if len(round_calls) == 1:
+                finish(round_calls[0], exec_call(round_calls[0]))
+            else:
+                with ThreadPoolExecutor(max_workers=min(TOOL_WORKERS, len(round_calls))) as pool:
+                    futs = {pool.submit(exec_call, c): c for c in round_calls}
+                    from concurrent.futures import as_completed
+                    for f in as_completed(futs):
+                        c = futs[f]
+                        try:
+                            text = f.result()
+                        except Exception as exc:  # noqa: BLE001
+                            text = tools_mod.clip_json({"ok": False, "error": f"工具執行失敗：{exc}"})
+                        finish(c, text)
+            for c in round_calls:
+                tmsg = {"role": "tool", "tool_call_id": c["id"], "name": c["name"],
+                        "content": results.get(c["id"], '{"ok": false}')}
+                store.add_message(tmsg)
+                msgs.append(tmsg)
+            pending_calls = []
+            cancel.raise_if()
+
+        note = f"（已達到最大工具輪數 {max_iter}，停止。可回覆「繼續」接著做。）"
+        store.add_message({"role": "assistant", "content": note}, "stopped")
+        emit({"type": "done", "content": note, "reason": "max_iterations"})
+        return {"ok": True, "content": note, "status": "max_iterations"}
+    except Cancelled:
+        return _cancelled(store, emit, pending_calls)
+    finally:
+        if mcp is not None:
+            mcp.close()
+
+
+def _fail(store, emit, msg, partial):
+    if partial:
+        store.add_message({"role": "assistant", "content": partial}, "error")
+    store.add_message({"role": "assistant", "content": f"⚠️ {msg}"}, "error")
+    emit({"type": "error", "error": msg})
+    return {"ok": False, "content": msg, "status": "error"}
+
+
+def _cancelled(store, emit, pending_calls):
+    for c in pending_calls or []:
+        store.add_message({"role": "tool", "tool_call_id": c["id"], "name": c["name"],
+                           "content": '{"ok": false, "error": "已被使用者停止"}'})
+    store.add_message({"role": "assistant", "content": "（已停止）"}, "cancelled")
+    emit({"type": "cancelled"})
+    return {"ok": False, "content": "（已停止）", "status": "cancelled"}
+
+
+# ---------------------------------------------------------------- 伺服器模式組裝
+
+def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
+                      folder_skills=None, workspace=None, disabled=None,
+                      file_url=None, url_check=None) -> dict:
+    """從資料庫組出 run_agent 參數（伺服器模式）。"""
+    provider, model = resolve_default(db)
+    st = db.get_session_state(session_id)
+    raw = db_history(db, session_id)
+    covered = min(st["summary_covered"], len(raw))
+    skills = {s["name"]: s for s in (folder_skills or [])}
+    for s in db.list_skills():
+        skills[s["name"]] = s
+    return dict(provider=provider, model=model, agent=agent,
+                history=raw[covered:], history_offset=covered, summary=st["summary"],
+                store=DBStore(db, session_id, emit), emit=emit, cancel=cancel,
+                skills=list(skills.values()), mcp_servers=db.list_mcp(),
+                workspace=workspace or tools_mod.WORKSPACE, disabled=disabled,
+                find_agent=db.find_agent, file_url=file_url, url_check=url_check)
+
+
+def run_agent_stream(db, agent: dict, session_id: str, user_message: str,
+                     cancel: CancelToken | None = None, **kw):
+    """相容舊介面的同步生成器（伺服器模式）：在背景執行緒跑 run_agent，逐一 yield 事件。"""
+    q: queue.Queue = queue.Queue()
+    cancel = cancel or CancelToken()
+    kwargs = server_run_kwargs(db, agent, session_id, emit=q.put, cancel=cancel, **kw)
+
+    def worker():
+        try:
+            run_agent(user_message=user_message, **kwargs)
             _auto_title(db, session_id, user_message)
-            yield {"type": "done", "content": round_text}
-            return
+            db.touch_session(session_id)
+        except Exception as exc:  # noqa: BLE001
+            q.put({"type": "error", "error": f"內部錯誤：{exc}"})
+        finally:
+            q.put(None)
 
-        # ---- 有 tool call：先存 assistant 訊息，再逐一執行 ----
-        # 若同一輪既有文字又有 tool call，文字掛在「第一個」call 訊息上
-        first = True
-        assistant_content = round_text or None
-        for call in round_calls:
-            content = assistant_content if first else ""
-            db.add_message(
-                session_id, "assistant", content or "",
-                tool_call_id=call["id"],
-                tool_name=call["name"],
-                tool_input=call["arguments"],
-            )
-            first = False
-            yield {"type": "tool_call", "id": call["id"],
-                   "name": call["name"],
-                   "arguments": call["arguments"]}
-
-            result_text = tools_mod.run_tool(call["name"],
-                                              call["arguments"] or {})
-            db.add_message(
-                session_id, "tool", result_text,
-                tool_call_id=call["id"], tool_name=call["name"],
-            )
-            yield {"type": "tool_result", "id": call["id"],
-                   "name": call["name"],
-                   "output": result_text[:4000]}
-        # 繼續下一輪，讓 LLM 根據工具結果繼續
-    # 超過最大輪數
-    db.add_message(session_id, "assistant",
-                   f"（已達到最大工具輪數 {max_iter}，停止）", status="stopped")
-    db.touch_session(session_id)
-    yield {"type": "done",
-           "content": f"（已達到最大工具輪數 {max_iter}，停止）"}
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        while True:
+            ev = q.get()
+            if ev is None:
+                break
+            yield ev
+    finally:
+        if t.is_alive():
+            cancel.cancel()
 
 
-def _auto_title(db: DB, session_id: str, user_message: str):
+def _auto_title(db, session_id: str, user_message: str):
     session = db.get_session(session_id)
     if session and not session.get("title"):
         title = user_message.strip().replace("\n", " ")[:40]

@@ -1,13 +1,29 @@
-"""假的 OpenAI 相容伺服器,用來端到端驗證設定面板流程(不進 docker image)。"""
-import json, time
+"""假的 OpenAI 相容伺服器：本機測試用（不進 docker image，不需金鑰）。
+
+用法：uvicorn fake_llm:app --port 9999 ，供應商 base_url 填 http://127.0.0.1:9999/v1
+
+使用者訊息中的指令（測試 agent 迴圈用）：
+  [[tool:名稱 {"參數": 值}]]   → 模型回傳一個工具呼叫（可寫多個 = 平行呼叫）
+  [[slow]]                      → 慢速串流（測試停止按鈕）
+  [[fail2]]                     → 前 2 次回 HTTP 503（測試自動重試）
+  [[echo-system]]               → 把 system prompt 原文回傳（測試注入內容）
+  [[count]]                     → 回傳收到的訊息數量
+最後一則若是工具結果，模型會回「工具結果：…」並結束。
+"""
+import json
+import re
+import time
+
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 app = FastAPI()
 
 MODELS = ["gpt-4o", "gpt-4o-mini", "gpt-4.5-preview", "o3-mini",
           "deepseek-chat", "deepseek-reasoner", "qwen2.5-72b-instruct",
           "llama-3.3-70b-versatile", "text-embedding-3-small"]
+FAIL_COUNTER: dict[str, int] = {}
+TOOL_RE = re.compile(r"\[\[tool:([\w\-]+)\s*(\{.*?\})?\]\]", re.S)
 
 
 @app.get("/v1/models")
@@ -17,20 +33,67 @@ def models(request: Request):
     return {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]}
 
 
+def _chunk(delta, finish=None):
+    return "data: " + json.dumps({"choices": [{"index": 0, "delta": delta,
+                                               "finish_reason": finish}]},
+                                 ensure_ascii=False) + "\n\n"
+
+
+def _plan(messages):
+    last = messages[-1] if messages else {}
+    system = next((m.get("content") or "" for m in messages if m.get("role") == "system"), "")
+    if last.get("role") == "tool":
+        return {"text": "工具結果：" + (last.get("content") or "")[:300]}
+    text = last.get("content") or ""
+    calls = TOOL_RE.findall(text)
+    if calls:
+        return {"calls": [(n, a or "{}") for n, a in calls]}
+    if "[[echo-system]]" in text:
+        return {"text": system}
+    if "[[count]]" in text:
+        return {"text": f"共 {len(messages)} 則訊息"}
+    if "[[slow]]" in text:
+        return {"text": "慢" * 200, "slow": True}
+    return {"text": "你好，我是假模型。"}
+
+
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
     body = await request.json()
+    messages = body.get("messages") or []
+    last_text = (messages[-1].get("content") or "") if messages else ""
+    if "[[fail2]]" in last_text and messages[-1].get("role") == "user":
+        n = FAIL_COUNTER.get(last_text, 0)
+        if n < 2:
+            FAIL_COUNTER[last_text] = n + 1
+            return JSONResponse({"error": {"message": "暫時無法服務"}}, status_code=503)
     if not body.get("stream"):
+        sys_text = messages[0].get("content", "") if messages else ""
+        content = "摘要：使用者先前討論了測試。" if "摘要" in sys_text else "pong"
         return {"id": "c1", "model": body.get("model"), "choices": [
-            {"index": 0, "message": {"role": "assistant", "content": "pong"},
+            {"index": 0, "message": {"role": "assistant", "content": content},
              "finish_reason": "stop"}], "usage": {"total_tokens": 2}}
 
+    plan = _plan(messages)
+
     def gen():
-        for piece in ["你好", ",我是", "假模型。"]:
-            chunk = {"choices": [{"index": 0, "delta": {"content": piece}}]}
-            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-            time.sleep(0.02)
-        yield 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+        if "calls" in plan:
+            for i, (name, args) in enumerate(plan["calls"]):
+                yield _chunk({"tool_calls": [{"index": i, "id": f"call_{i}_{int(time.time()*1000)}",
+                                              "type": "function",
+                                              "function": {"name": name, "arguments": ""}}]})
+                # 參數分成兩段送，測試跨 chunk 累積
+                half = len(args) // 2
+                for part in (args[:half], args[half:]):
+                    yield _chunk({"tool_calls": [{"index": i, "function": {"arguments": part}}]})
+            yield _chunk({}, "tool_calls")
+        else:
+            text = plan["text"]
+            step = 1 if plan.get("slow") else 4
+            for k in range(0, len(text), step):
+                yield _chunk({"content": text[k:k + step]})
+                time.sleep(0.05 if plan.get("slow") else 0.005)
+            yield _chunk({}, "stop")
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import sqlite3
 import threading
@@ -131,7 +132,8 @@ CREATE TABLE IF NOT EXISTS agents (
     system_prompt TEXT DEFAULT '',
     temperature REAL DEFAULT 0.7,
     max_tokens INTEGER DEFAULT 2048,
-    max_iterations INTEGER DEFAULT 8,
+    max_iterations INTEGER DEFAULT 30,
+    enabled_tools TEXT,
     is_builtin INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -167,6 +169,43 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS skills (
+    name TEXT PRIMARY KEY,
+    description TEXT DEFAULT '',
+    body TEXT NOT NULL,
+    files TEXT DEFAULT '{}',
+    enabled INTEGER DEFAULT 1,
+    source TEXT DEFAULT 'user',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    url TEXT NOT NULL,
+    transport TEXT DEFAULT 'auto',
+    headers TEXT DEFAULT '{}',
+    enabled INTEGER DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    tags TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_state (
+    session_id TEXT PRIMARY KEY,
+    todos TEXT DEFAULT '[]',
+    summary TEXT DEFAULT '',
+    summary_covered INTEGER DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS providers (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -184,20 +223,56 @@ SETTING_DEFAULT_MODEL = "default_model"
 
 DEFAULT_AGENT = {
     "name": "助手",
-    "description": "預設 AI 助手：可以對話、用網路搜尋、算數、讀寫檔案",
+    "description": "預設 AI 代理：搜尋與抓取網頁、讀寫與編輯檔案、執行程式、規劃待辦、長期記憶、Skills、MCP、子代理",
     "avatar": "🤖",
     "system_prompt": (
-        "你是一個有實際能力的 AI 助理。你可以：\n"
-        "1. 使用 search_web 工具搜尋網路取得最新資訊（答案要附上來源）。\n"
-        "2. 使用 calculator 工具做精確計算。\n"
-        "3. 使用 read_file / write_file 在沙盒資料夾中讀寫檔案。\n"
-        "回答用使用者使用的語言（預設繁體中文），簡潔、有條理；"
-        "需要多步驟時就動手做，不要只說你「會做」。"
+        "你是一個能實際動手完成任務的 AI 代理。\n"
+        "- 需要最新資訊時用 search_web 搜尋、web_fetch 讀取網頁，回答附上來源。\n"
+        "- 多步驟任務先用 todo_write 列出計畫，每完成一步就更新狀態。\n"
+        "- 檔案放在工作區：read_file / write_file / edit_file / grep_files / glob_files；"
+        "需要計算或處理資料時可用 run_python 或 run_shell。\n"
+        "- 有符合任務的 skill 時，先用 load_skill 讀取完整說明再照做。\n"
+        "- 值得跨對話記住的使用者偏好或事實，用 memory_save 存起來。\n"
+        "- 可以平行處理的獨立子任務，可用 spawn_subagent 交給子代理。\n"
+        "回答使用使用者的語言（預設正體中文），簡潔、有條理；"
+        "直接動手做，不要只說你「會做」。"
     ),
     "temperature": 0.7,
-    "max_tokens": 2048,
-    "max_iterations": 8,
+    "max_tokens": 4096,
+    "max_iterations": 30,
 }
+
+
+def _json_or_none(v):
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    return json.dumps(v, ensure_ascii=False)
+
+
+def mask_key(key: str | None) -> str:
+    """API 金鑰遮罩：sk-…abcd。永遠不在 API 回應中回傳完整金鑰。"""
+    key = (key or "").strip()
+    if not key:
+        return ""
+    scheme, sep, rest = key.partition(" ")
+    if sep and scheme.lower() in ("bearer", "basic", "token", "bot") and rest:
+        return scheme + " " + mask_key(rest)       # 標頭值：保留 Bearer 字樣
+    if len(key) >= 16:
+        return key[:3] + "…" + key[-4:]
+    if len(key) >= 9:
+        return "…" + key[-2:]
+    return "••••"
+
+
+def public_provider(p: dict | None) -> dict | None:
+    if p is None:
+        return None
+    out = {k: v for k, v in p.items() if k not in ("api_key", "timeout")}
+    out["api_key_masked"] = mask_key(p.get("api_key"))
+    out["has_api_key"] = bool((p.get("api_key") or "").strip())
+    return out
 
 
 def _now() -> str:
@@ -231,6 +306,12 @@ class DB:
         cur = self._conn.cursor()
         for stmt in [s.strip() for s in SCHEMA.split(";") if s.strip()]:
             cur.execute(stmt)
+        # 舊資料庫升級：補欄位（已存在會報錯，忽略即可）
+        for stmt in ("ALTER TABLE agents ADD COLUMN enabled_tools TEXT",):
+            try:
+                cur.execute(stmt)
+            except Exception:  # noqa: BLE001
+                pass
         self._conn.commit()
 
     def close(self):
@@ -272,22 +353,41 @@ class DB:
             return cur.rowcount
 
     # ---------- agents ----------
+    @staticmethod
+    def _agent_row(r: dict) -> dict:
+        et = r.get("enabled_tools")
+        if isinstance(et, str):
+            try:
+                r["enabled_tools"] = json.loads(et)
+            except ValueError:
+                r["enabled_tools"] = None
+        return r
+
     def get_agent(self, agent_id: str) -> dict | None:
         rows = self.query("SELECT * FROM agents WHERE id = ?", (agent_id,))
-        return rows[0] if rows else None
+        return self._agent_row(rows[0]) if rows else None
+
+    def find_agent(self, ref: str) -> dict | None:
+        """依 id 或名稱找 agent。"""
+        a = self.get_agent(ref)
+        if a:
+            return a
+        rows = self.query("SELECT * FROM agents WHERE name = ?", (ref,))
+        return self._agent_row(rows[0]) if rows else None
 
     def list_agents(self) -> list[dict]:
-        return self.query(
+        return [self._agent_row(r) for r in self.query(
             "SELECT * FROM agents ORDER BY is_builtin DESC, created_at ASC"
-        )
+        )]
 
     def create_agent(self, agent_id: str, data: dict) -> dict:
         now = _now()
         self.execute(
             """INSERT INTO agents
                (id, name, description, avatar, system_prompt, temperature,
-                max_tokens, max_iterations, is_builtin, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,0,?,?)""",
+                max_tokens, max_iterations, enabled_tools, is_builtin,
+                created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,0,?,?)""",
             (
                 agent_id,
                 data["name"],
@@ -296,7 +396,8 @@ class DB:
                 data.get("system_prompt", ""),
                 float(data.get("temperature", 0.7)),
                 int(data.get("max_tokens", 2048)),
-                int(data.get("max_iterations", 8)),
+                int(data.get("max_iterations", 30)),
+                _json_or_none(data.get("enabled_tools")),
                 now,
                 now,
             ),
@@ -310,6 +411,9 @@ class DB:
             if k in data and data[k] is not None:
                 fields.append(f"{k} = ?")
                 params.append(data[k])
+        if "enabled_tools" in data:  # None = 全部工具
+            fields.append("enabled_tools = ?")
+            params.append(_json_or_none(data["enabled_tools"]))
         if not fields:
             return self.get_agent(agent_id)
         fields.append("updated_at = ?")
@@ -321,6 +425,8 @@ class DB:
         agent = self.get_agent(agent_id)
         if not agent or agent["is_builtin"]:
             return False
+        for s in self.list_sessions(agent_id):
+            self.delete_session(s["id"])
         self.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
         return True
 
@@ -364,6 +470,8 @@ class DB:
         )
 
     def delete_session(self, session_id: str):
+        self.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        self.execute("DELETE FROM session_state WHERE session_id = ?", (session_id,))
         self.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 
     # ---------- messages ----------
@@ -499,3 +607,138 @@ class DB:
             self.set_setting(SETTING_DEFAULT_PROVIDER, provider_id)
         if model is not None:
             self.set_setting(SETTING_DEFAULT_MODEL, model)
+
+    # ---------- session 狀態（待辦 / 上下文摘要） ----------
+    def get_session_state(self, session_id: str) -> dict:
+        rows = self.query("SELECT * FROM session_state WHERE session_id = ?", (session_id,))
+        if not rows:
+            return {"todos": [], "summary": "", "summary_covered": 0}
+        r = rows[0]
+        try:
+            todos = json.loads(r.get("todos") or "[]")
+        except ValueError:
+            todos = []
+        return {"todos": todos, "summary": r.get("summary") or "",
+                "summary_covered": int(r.get("summary_covered") or 0)}
+
+    def set_session_state(self, session_id: str, **kw):
+        cur = self.get_session_state(session_id)
+        cur.update({k: v for k, v in kw.items() if v is not None})
+        self.execute(
+            "INSERT INTO session_state (session_id, todos, summary, summary_covered, updated_at) "
+            "VALUES (?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET "
+            "todos = excluded.todos, summary = excluded.summary, "
+            "summary_covered = excluded.summary_covered, updated_at = excluded.updated_at",
+            (session_id, json.dumps(cur["todos"], ensure_ascii=False),
+             cur["summary"], int(cur["summary_covered"]), _now()))
+
+    # ---------- skills ----------
+    @staticmethod
+    def _skill_row(r: dict) -> dict:
+        try:
+            r["files"] = json.loads(r.get("files") or "{}")
+        except ValueError:
+            r["files"] = {}
+        r["enabled"] = bool(r.get("enabled"))
+        return r
+
+    def list_skills(self) -> list[dict]:
+        return [self._skill_row(r) for r in
+                self.query("SELECT * FROM skills ORDER BY name ASC")]
+
+    def get_skill(self, name: str) -> dict | None:
+        rows = self.query("SELECT * FROM skills WHERE name = ?", (name,))
+        return self._skill_row(rows[0]) if rows else None
+
+    def upsert_skill(self, sk: dict, source: str = "user") -> dict:
+        now = _now()
+        self.execute(
+            "INSERT INTO skills (name, description, body, files, enabled, source, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET "
+            "description = excluded.description, body = excluded.body, files = excluded.files, "
+            "enabled = excluded.enabled, updated_at = excluded.updated_at",
+            (sk["name"], sk.get("description", ""), sk["body"],
+             json.dumps(sk.get("files") or {}, ensure_ascii=False),
+             1 if sk.get("enabled", True) else 0, source, now, now))
+        return self.get_skill(sk["name"])
+
+    def set_skill_enabled(self, name: str, enabled: bool) -> dict | None:
+        self.execute("UPDATE skills SET enabled = ?, updated_at = ? WHERE name = ?",
+                     (1 if enabled else 0, _now(), name))
+        return self.get_skill(name)
+
+    def delete_skill(self, name: str) -> bool:
+        if not self.get_skill(name):
+            return False
+        self.execute("DELETE FROM skills WHERE name = ?", (name,))
+        return True
+
+    # ---------- MCP 伺服器 ----------
+    @staticmethod
+    def _mcp_row(r: dict) -> dict:
+        try:
+            r["headers"] = json.loads(r.get("headers") or "{}")
+        except ValueError:
+            r["headers"] = {}
+        r["enabled"] = bool(r.get("enabled"))
+        return r
+
+    def list_mcp(self) -> list[dict]:
+        return [self._mcp_row(r) for r in
+                self.query("SELECT * FROM mcp_servers ORDER BY created_at ASC")]
+
+    def get_mcp(self, sid: str) -> dict | None:
+        rows = self.query("SELECT * FROM mcp_servers WHERE id = ?", (sid,))
+        return self._mcp_row(rows[0]) if rows else None
+
+    def create_mcp(self, sid: str, cfg: dict) -> dict:
+        now = _now()
+        self.execute(
+            "INSERT INTO mcp_servers (id, name, url, transport, headers, enabled, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (sid, cfg["name"], cfg["url"], cfg.get("transport") or "auto",
+             json.dumps(cfg.get("headers") or {}, ensure_ascii=False),
+             1 if cfg.get("enabled", True) else 0, now, now))
+        return self.get_mcp(sid)
+
+    def update_mcp(self, sid: str, cfg: dict) -> dict | None:
+        fields, params = [], []
+        for k in ("name", "url", "transport"):
+            if cfg.get(k) is not None:
+                fields.append(f"{k} = ?")
+                params.append(cfg[k])
+        if cfg.get("headers") is not None:
+            fields.append("headers = ?")
+            params.append(json.dumps(cfg["headers"], ensure_ascii=False))
+        if cfg.get("enabled") is not None:
+            fields.append("enabled = ?")
+            params.append(1 if cfg["enabled"] else 0)
+        if fields:
+            fields.append("updated_at = ?")
+            params += [_now(), sid]
+            self.execute(f"UPDATE mcp_servers SET {', '.join(fields)} WHERE id = ?", params)
+        return self.get_mcp(sid)
+
+    def delete_mcp(self, sid: str) -> bool:
+        if not self.get_mcp(sid):
+            return False
+        self.execute("DELETE FROM mcp_servers WHERE id = ?", (sid,))
+        return True
+
+    # ---------- 長期記憶 ----------
+    def list_memories(self) -> list[dict]:
+        return self.query("SELECT * FROM memories ORDER BY created_at DESC LIMIT 2000")
+
+    def add_memory(self, content: str, tags: str = "") -> dict:
+        mid = f"mem_{os.urandom(6).hex()}"
+        now = _now()
+        self.execute("INSERT INTO memories (id, content, tags, created_at) VALUES (?,?,?,?)",
+                     (mid, content, tags or "", now))
+        return {"id": mid, "content": content, "tags": tags or "", "created_at": now}
+
+    def delete_memory(self, mid: str) -> bool:
+        rows = self.query("SELECT id FROM memories WHERE id = ?", (mid,))
+        if not rows:
+            return False
+        self.execute("DELETE FROM memories WHERE id = ?", (mid,))
+        return True
