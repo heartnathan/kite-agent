@@ -777,6 +777,19 @@ const BrowserStore = {
       agents = [{ id: "builtin", is_builtin: 1, enabled_tools: null, ...d, created_at: nowIso() }];
       await KV.set("agents", agents);
     }
+    // 預設代理只加入一次；刪掉的不會再長回來
+    const seeded = new Set(await KV.get("presetsSeeded", []));
+    const names = new Set(agents.map((a) => a.name));
+    let added = false;
+    for (const p of state.modeInfo.preset_agents || []) {
+      if (seeded.has(p.id)) continue;
+      if (!agents.some((a) => a.id === p.id) && !names.has(p.name)) {
+        agents.push({ ...p, is_builtin: 0, created_at: nowIso() }); added = true;
+      }
+      seeded.add(p.id);
+    }
+    if (added) await KV.set("agents", agents);
+    await KV.set("presetsSeeded", [...seeded]);
     let cid = await KV.get("client_id", null);
     if (!cid) { cid = uid("c").replace("_", "") + uid("x").slice(2); await KV.set("client_id", cid); }
     state.clientId = cid;

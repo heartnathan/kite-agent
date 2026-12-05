@@ -742,6 +742,13 @@ os.environ["KITE_PASSWORD"] = "pw"
 web = load_web()
 c = TestClient(web.app, headers=basic("u", "pw"))
 check("伺服器模式啟動", web.MODE == "server" and web.db.mode == "turso")
+_ags = {a["id"]: a for a in web.db.list_agents()}
+check("預設代理已建立", all(p["id"] in _ags for p in __import__("db").PRESET_AGENTS) and len(_ags) >= 7, list(_ags))
+check("預設代理工具清單", web.db.get_agent("preset-translator")["enabled_tools"] is not None)
+web.db.delete_agent("preset-writer")
+web._seed_preset_agents()
+check("刪掉的預設代理不會再長回來", web.db.get_agent("preset-writer") is None)
+check("提示詞不稱繁體", not any("繁體" in p["system_prompt"] + p["description"] for p in __import__("db").PRESET_AGENTS))
 check("未授權 401", TestClient(web.app).get("/api/agents").status_code == 401)
 h = c.get("/api/health").json()
 check("health 伺服器模式", h["mode"] == "server" and h["db"] == "turso" and h["llm_ready"] is False, h)

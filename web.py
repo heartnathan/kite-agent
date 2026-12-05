@@ -166,9 +166,23 @@ def _ensure_builtin_agent():
     db.execute("UPDATE agents SET is_builtin = 1 WHERE id = 'builtin'")
 
 
+def _seed_preset_agents():
+    """預設代理只建立一次：記錄已建立過的 id，使用者刪掉後不會再長回來。"""
+    seeded = set(json.loads(db.get_setting(db_mod.SETTING_PRESETS_SEEDED) or "[]"))
+    names = {a["name"] for a in db.list_agents()}
+    for p in db_mod.PRESET_AGENTS:
+        if p["id"] in seeded:
+            continue
+        if not db.get_agent(p["id"]) and p["name"] not in names:
+            db.create_agent(p["id"], p)
+        seeded.add(p["id"])
+    db.set_setting(db_mod.SETTING_PRESETS_SEEDED, json.dumps(sorted(seeded)))
+
+
 if MODE == "server":
     tools_mod.ensure_workspace()
     _ensure_builtin_agent()
+    _seed_preset_agents()
     # 啟動時把資料夾 skills 匯入資料庫（同名已存在則不覆蓋）
     for _sk in FOLDER_SKILLS:
         if not db.get_skill(_sk["name"]):
@@ -353,6 +367,7 @@ def health():
 @app.get("/api/mode")
 def mode():
     return {**_mode_info(), "default_agent": db_mod.DEFAULT_AGENT,
+            "preset_agents": db_mod.PRESET_AGENTS,
             "limits": {"upload_max_bytes": UPLOAD_MAX_BYTES}}
 
 

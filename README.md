@@ -35,6 +35,8 @@
 
 ## 功能
 
+**預設代理**：助手（內建）、💻 程式開發、🔎 研究分析、✍️ 寫作編輯、📊 資料分析、🌐 翻譯、🗂️ 規劃助理。各有專屬提示詞與工具組合，可自由修改或刪除；刪除後不會再自動加回。
+
 | 功能 | 說明 |
 |---|---|
 | 💬 串流對話 | OpenAI 相容 API（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive，回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache` 避免代理緩衝 |
