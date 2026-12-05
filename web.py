@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -29,7 +31,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 import db as db_mod
@@ -54,7 +56,6 @@ WS_TTL_SEC = float(os.environ.get("KITE_WORKSPACE_TTL_HOURS", "24") or 24) * 360
 BROWSER_WS_ROOT = os.path.join(tempfile.gettempdir(), "kite_ws")
 
 KITE_PASSWORD = os.environ.get("KITE_PASSWORD", "")
-KITE_USER = os.environ.get("KITE_USER", "")
 HAS_PASSWORD = bool(KITE_PASSWORD)
 MODE = "server" if os.environ.get("DATABASE_URL", "").strip() else "browser"
 
@@ -74,24 +75,73 @@ if os.environ.get("CORS_ORIGIN"):
         allow_methods=["*"], allow_headers=["*"],
     )
 
+# ---------------------------------------------------------------- 登入（只有密碼）
+# 自訂登入頁 + HttpOnly Cookie，不用瀏覽器內建 Basic 登入框（沒有使用者名稱）。
+# Cookie 值由密碼 HMAC 推導：重啟後仍有效，改密碼後自動失效。
+# 程式呼叫可用標頭 Authorization: Bearer <KITE_PASSWORD>。
+SESSION_COOKIE = "kite_session"
+SESSION_MAX_AGE = 30 * 24 * 3600
+AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico"}
+
+
+def _session_token() -> str:
+    return hmac.new(KITE_PASSWORD.encode(), b"kite-session-v1", hashlib.sha256).hexdigest()
+
+
+def _authed(request: Request) -> bool:
+    if not HAS_PASSWORD:
+        return True
+    c = request.cookies.get(SESSION_COOKIE, "")
+    if c and secrets.compare_digest(c, _session_token()):
+        return True
+    h = request.headers.get("authorization", "")
+    if h.lower().startswith("bearer "):
+        return secrets.compare_digest(h[7:].strip().encode(), KITE_PASSWORD.encode())
+    return False
+
+
 if HAS_PASSWORD:
     @app.middleware("http")
-    async def _basic_auth(request: Request, call_next):
-        if request.url.path == "/api/health":
+    async def _password_auth(request: Request, call_next):
+        path = request.url.path
+        if path in AUTH_EXEMPT or _authed(request):
             return await call_next(request)
-        ok = False
-        h = request.headers.get("authorization", "")
-        if h.lower().startswith("basic "):
-            try:
-                user, _, pw = base64.b64decode(h[6:]).decode("utf-8").partition(":")
-                ok = secrets.compare_digest(pw.encode(), KITE_PASSWORD.encode()) and (
-                    not KITE_USER or secrets.compare_digest(user.encode(), KITE_USER.encode()))
-            except Exception:  # noqa: BLE001
-                ok = False
-        if not ok:
-            return JSONResponse({"detail": "需要密碼"}, status_code=401,
-                                headers={"WWW-Authenticate": 'Basic realm="Kite Agent", charset="UTF-8"'})
-        return await call_next(request)
+        if not path.startswith("/api/"):
+            return RedirectResponse("/login", status_code=303)
+        return JSONResponse({"detail": "需要登入"}, status_code=401)
+
+
+class LoginIn(BaseModel):
+    password: str = ""
+
+
+@app.get("/login", include_in_schema=False)
+def login_page(request: Request):
+    if not HAS_PASSWORD or _authed(request):
+        return RedirectResponse("/", status_code=303)
+    return FileResponse(os.path.join(BASE_DIR, "static", "login.html"))
+
+
+@app.post("/api/login")
+async def api_login(body: LoginIn, request: Request):
+    if not HAS_PASSWORD:
+        return {"ok": True}
+    if not secrets.compare_digest(body.password.encode(), KITE_PASSWORD.encode()):
+        await asyncio.sleep(1)  # 減緩暴力嘗試
+        raise HTTPException(401, "密碼錯誤")
+    resp = JSONResponse({"ok": True})
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https")
+    resp.set_cookie(SESSION_COOKIE, _session_token(), max_age=SESSION_MAX_AGE,
+                    httponly=True, samesite="lax", secure=https, path="/")
+    return resp
+
+
+@app.post("/api/logout")
+def api_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
+
 
 db = db_mod.DB() if MODE == "server" else None
 DISABLED = tools_mod.server_disabled_tools(MODE, HAS_PASSWORD)

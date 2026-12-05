@@ -91,8 +91,8 @@ def parse_sse(text):
 
 
 def basic(u, p):
-    import base64
-    return {"Authorization": "Basic " + base64.b64encode(f"{u}:{p}".encode()).decode()}
+    """程式呼叫用 Bearer 密碼（u 已無作用，保留參數相容舊測試）。"""
+    return {"Authorization": "Bearer " + p}
 
 
 def types_of(evs):
@@ -660,7 +660,19 @@ os.environ["KITE_PASSWORD"] = "x"   # 單一字元也可以：沒有長度 / 複
 web = load_web()
 c = TestClient(web.app)
 check("health 不需密碼", c.get("/api/health").status_code == 200)
-check("其他 API 需要密碼", c.get("/api/mode").status_code == 401 and c.get("/").status_code == 401)
+check("其他 API 需要密碼", c.get("/api/mode").status_code == 401)
+r = c.get("/", follow_redirects=False)
+check("未登入首頁轉到登入頁", r.status_code == 303 and r.headers["location"] == "/login")
+check("不再出現瀏覽器內建登入框", "www-authenticate" not in {k.lower() for k in c.get("/api/mode").headers})
+check("登入頁只有密碼欄", "type=\"password\"" in c.get("/login").text and "username" not in c.get("/login").text.lower())
+check("錯誤密碼登入被拒", c.post("/api/login", json={"password": "nope"}).status_code == 401)
+r = c.post("/api/login", json={"password": "x"})
+check("密碼登入成功並設 HttpOnly Cookie", r.status_code == 200 and "httponly" in r.headers.get("set-cookie", "").lower())
+check("Cookie 登入後可用 API", c.get("/api/mode").status_code == 200 and c.get("/").status_code == 200)
+check("已登入開登入頁轉回首頁", c.get("/login", follow_redirects=False).status_code == 303)
+c.post("/api/logout")
+c.cookies.clear()
+check("登出後需重新登入", c.get("/api/mode").status_code == 401)
 check("錯誤密碼被拒", c.get("/api/mode", headers=basic("u", "wrong")).status_code == 401)
 c = TestClient(web.app, headers=basic("任何人", "x"))
 mi = c.get("/api/mode").json()

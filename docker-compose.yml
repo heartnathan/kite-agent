@@ -13,7 +13,7 @@ services:
       DATABASE_URL: ""
       TURSO_AUTH_TOKEN: ""
       # ---- 留空 DATABASE_URL = 瀏覽器模式：伺服器不保存資料，全部存在瀏覽器 ----
-      # 登入密碼（HTTP Basic）：伺服器模式必填；瀏覽器模式可選，
+      # 登入密碼（只有密碼的登入頁）：伺服器模式必填；瀏覽器模式可選，
       # 但沒設密碼時，伺服器端檔案與 shell / python 工具會停用。
       KITE_PASSWORD: ""
       # 停用 run_shell / run_python

@@ -113,7 +113,7 @@ python test_smoke.py
 |---|---|---|
 | `PORT` / `HOST` | `8000` / `0.0.0.0` | 監聽埠與位址 |
 | `DATABASE_URL` / `TURSO_AUTH_TOKEN` | 空 | 設定＝伺服器模式（Turso HTTP API，不需 libsql） |
-| `KITE_PASSWORD` / `KITE_USER` | 空 | HTTP Basic 密碼（伺服器模式必填）／使用者名稱（空＝任意） |
+| `KITE_PASSWORD` | 空 | 登入密碼（伺服器模式必填；只有密碼、無使用者名稱，登入後 Cookie 保持 30 天） |
 | `KITE_DISABLE_SHELL` | 空 | `1` = 停用 `run_shell`、`run_python` |
 | `KITE_DISABLE_TOOLS` | 空 | 逗號分隔的工具名稱（可用萬用字元）全部停用 |
 | `KITE_ALLOW_PRIVATE_URLS` | 空 | `1` = 開放式瀏覽器模式也允許 LLM / MCP 連私有網段 |

@@ -362,6 +362,7 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
   <div id="sidebarFoot">
     <button class="btn primary" id="newChatBtn" style="flex:1">＋ 新對話</button>
     <button class="btn" id="settingsBtn" title="設定：模型 / Skills / MCP / 記憶 / 資料">⚙️</button>
+    <button class="btn" id="logoutBtn" title="登出" style="display:none">⎋</button>
     <div id="statusDot" title="連線狀態"></div>
   </div>
 </aside>
@@ -621,6 +622,7 @@ async function api(path, opts = {}) {
     ...opts,
     headers: isForm ? (opts.headers || {}) : { "Content-Type": "application/json", ...(opts.headers || {}) },
   });
+  if (r.status === 401 && path !== "/api/login") { location.href = "/login"; throw new Error("需要登入"); }
   if (!r.ok) {
     let msg;
     try { const j = await r.json(); msg = j.detail || r.statusText; } catch { msg = r.statusText; }
@@ -1008,6 +1010,10 @@ async function loadHealth() {
 async function initMode() {
   state.modeInfo = await api("/api/mode");
   state.mode = state.modeInfo.mode;
+  if (state.modeInfo.auth) {
+    const lb = $("#logoutBtn"); lb.style.display = "";
+    lb.onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login"; };
+  }
   S = state.mode === "server" ? ServerStore : BrowserStore;
   const badge = $("#modeBadge");
   badge.className = state.mode;
@@ -1312,6 +1318,7 @@ async function send() {
   try {
     const resp = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
       body: J(body), signal: state.abort.signal });
+    if (resp.status === 401) { location.href = "/login"; throw new Error("需要登入"); }
     if (!resp.ok) {
       let msg; try { msg = (await resp.json()).detail; } catch { msg = resp.statusText; }
       throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
