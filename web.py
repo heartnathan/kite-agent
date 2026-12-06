@@ -44,7 +44,7 @@ import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 # ---------------------------------------------------------------- 設定
 
@@ -423,7 +423,8 @@ def health():
 def mode():
     return {**_mode_info(), "default_agent": db_mod.DEFAULT_AGENT,
             "preset_agents": db_mod.PRESET_AGENTS,
-            "limits": {"upload_max_bytes": UPLOAD_MAX_BYTES}}
+            "limits": {"upload_max_bytes": UPLOAD_MAX_BYTES, "preview_max_bytes": PREVIEW_MAX_BYTES,
+                       "edit_max_bytes": EDIT_MAX_BYTES}}
 
 
 @app.get("/api/tools")
@@ -1288,7 +1289,7 @@ def delete_memory(mid: str):
     return {"ok": True}
 
 
-# ---------------------------------------------------------------- 工作區檔案（上傳 / 列表 / 下載）
+# ---------------------------------------------------------------- 工作區檔案（上傳 / 列表 / 下載 / 預覽 / 編輯）
 
 @app.get("/api/files")
 def list_ws_files(client_id: str | None = None):
@@ -1341,16 +1342,234 @@ async def upload_files(files: list[UploadFile] = File(...), dir: str = Form("upl
     return {"files": saved}
 
 
-@app.get("/api/files/{path:path}")
-def download_file(path: str, client_id: str | None = None):
+# ---------------------------------------------------------------- 線上預覽 / 編輯
+# 安全原則：
+#   - 下載（預設）一律 attachment；inline 預覽只讓「瀏覽器不會執行腳本」的型別用原本的 MIME
+#     （點陣圖、PDF、音訊、視訊），其餘（HTML、SVG、JS、XML…）一律當 text/plain 送出，
+#     並加上 X-Content-Type-Options: nosniff 與 CSP sandbox，絕不在本站來源下渲染。
+#   - HTML 預覽由前端放進 sandbox iframe（不含 allow-same-origin，來源是不透明的 null）；
+#     SVG 預覽由前端以 data: URL 放進 <img>（img 內的 SVG 不會執行腳本）。
+#   - 儲存使用樂觀並行控制：讀取時拿到 etag（內容 SHA-256），儲存時帶回；檔案已被別人
+#     （agent 或另一個分頁）改過 → 409，回傳目前的 etag 讓使用者決定重新載入或覆寫。
+
+PREVIEW_MAX_BYTES = int(float(os.environ.get("KITE_PREVIEW_MAX_MB", "2") or 2) * 1024 * 1024)
+EDIT_MAX_BYTES = int(float(os.environ.get("KITE_EDIT_MAX_MB", "2") or 2) * 1024 * 1024)
+_SAVE_LOCK = threading.Lock()
+
+_EXT_KIND = {}
+for _k, _exts in {
+    "markdown": "md markdown mdown mkd mdx",
+    "html": "html htm xhtml",
+    "svg": "svg",
+    "image": "png jpg jpeg gif webp bmp ico avif",
+    "pdf": "pdf",
+    "csv": "csv",
+    "tsv": "tsv tab",
+    "json": "json geojson ipynb webmanifest",
+    "audio": "mp3 wav ogg oga m4a aac flac opus weba",
+    "video": "mp4 webm ogv mov m4v",
+    "binary": ("zip gz tgz bz2 xz 7z rar tar jar war exe dll so dylib bin o a class pyc pyo whl "
+               "docx doc xlsx xls pptx ppt odt ods odp sqlite db woff woff2 ttf otf eot psd iso dmg"),
+}.items():
+    for _e in _exts.split():
+        _EXT_KIND[_e] = _k
+
+# inline 預覽時可以用原本 MIME 送出的型別（瀏覽器不會在本站來源下執行其中的腳本）
+_INLINE_MIME = {
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
+    "webp": "image/webp", "bmp": "image/bmp", "ico": "image/x-icon", "avif": "image/avif",
+    "pdf": "application/pdf",
+    "mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg", "oga": "audio/ogg",
+    "m4a": "audio/mp4", "aac": "audio/aac", "flac": "audio/flac", "opus": "audio/ogg",
+    "weba": "audio/webm",
+    "mp4": "video/mp4", "webm": "video/webm", "ogv": "video/ogg", "mov": "video/quicktime",
+    "m4v": "video/mp4",
+}
+_SAFE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+# 就算有人直接在分頁打開 inline 網址，也是不透明來源、不能執行腳本
+_SANDBOX_CSP = ("sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; "
+                "style-src 'unsafe-inline'")
+
+
+def _ext(path: str) -> str:
+    return os.path.splitext(path)[1].lower().lstrip(".")
+
+
+def _ws_file(path: str, client_id: str | None, must_exist: bool = True) -> tuple[str, str]:
+    """(工作區根目錄, 檔案絕對路徑)；擋越界、擋工作區根目錄。"""
     ws = workspace_for(client_id)
     try:
         full = tools_mod.safe_path(ws, path)
     except PermissionError:
         raise HTTPException(403, "路徑超出工作區")
-    if not os.path.isfile(full):
+    root = os.path.realpath(ws)
+    if full == root:
+        raise HTTPException(400, "請指定檔名")
+    if must_exist and not os.path.isfile(full):
         raise HTTPException(404, "檔案不存在")
-    return FileResponse(full, filename=os.path.basename(full))
+    if os.path.isdir(full):
+        raise HTTPException(400, "這是資料夾")
+    return root, full
+
+
+def _etag_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _decode_text(raw: bytes, complete: bool) -> str | None:
+    """UTF-8 文字（含 BOM）；不是文字檔回 None。被截斷時容許結尾半個字元。"""
+    if b"\x00" in raw[:8192]:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if not complete and exc.start >= len(raw) - 3:
+            try:
+                return raw[:exc.start].decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+        return None
+
+
+def _file_view(root: str, full: str, client_id: str | None) -> dict:
+    st = os.stat(full)
+    rel = os.path.relpath(full, root).replace(os.sep, "/")
+    ext = _ext(full)
+    kind = _EXT_KIND.get(ext, "text")
+    url = file_url_for(client_id)(rel)
+    out = {"path": rel, "name": os.path.basename(full), "size": st.st_size, "mtime": st.st_mtime,
+           "ext": ext, "kind": kind, "url": url,
+           "inline_url": url + ("&" if "?" in url else "?") + "inline=1",
+           "text": None, "truncated": False, "editable": False, "eol": "lf", "bom": False,
+           "etag": f"{st.st_mtime_ns:x}-{st.st_size:x}",
+           "limits": {"preview_max_bytes": PREVIEW_MAX_BYTES, "edit_max_bytes": EDIT_MAX_BYTES}}
+    if kind in ("image", "pdf", "audio", "video", "binary"):
+        return out
+    with open(full, "rb") as f:
+        raw = f.read(PREVIEW_MAX_BYTES + 1)
+    complete = len(raw) <= PREVIEW_MAX_BYTES
+    raw = raw[:PREVIEW_MAX_BYTES]
+    text = _decode_text(raw, complete)
+    if text is None:
+        out["kind"] = "binary"
+        return out
+    if complete:
+        out["etag"] = _etag_bytes(raw)
+    if text.startswith("\ufeff"):
+        out["bom"], text = True, text[1:]
+    if "\r\n" in text:
+        out["eol"] = "crlf"
+    out["text"] = text
+    out["truncated"] = not complete
+    out["editable"] = complete and st.st_size <= EDIT_MAX_BYTES
+    return out
+
+
+@app.get("/api/files/{path:path}")
+def download_file(path: str, client_id: str | None = None, inline: int = 0, view: int = 0):
+    """預設：下載（attachment）。?view=1：預覽 / 編輯用的 JSON。?inline=1：安全的內嵌預覽。"""
+    root, full = _ws_file(path, client_id)
+    if view:
+        return JSONResponse(_file_view(root, full, client_id), headers={"Cache-Control": "no-store"})
+    name = os.path.basename(full)
+    if inline:
+        ext = _ext(full)
+        mime = _INLINE_MIME.get(ext)
+        headers = {**_SAFE_HEADERS, "Cache-Control": "no-cache"}
+        if mime:
+            if ext != "pdf":   # Chrome 的內建 PDF 檢視器在 sandbox 下會拒絕顯示
+                headers["Content-Security-Policy"] = _SANDBOX_CSP
+            return FileResponse(full, media_type=mime, filename=name,
+                                content_disposition_type="inline", headers=headers)
+        with open(full, "rb") as f:
+            head = f.read(8192)
+        if _EXT_KIND.get(ext) != "binary" and _decode_text(head, False) is not None:
+            headers["Content-Security-Policy"] = _SANDBOX_CSP
+            return FileResponse(full, media_type="text/plain; charset=utf-8", filename=name,
+                                content_disposition_type="inline", headers=headers)
+        # 其他二進位：照樣下載
+    return FileResponse(full, filename=name,
+                        headers={**_SAFE_HEADERS, "Content-Security-Policy": _SANDBOX_CSP})
+
+
+class FileSaveIn(BaseModel):
+    content: str
+    etag: str | None = None          # 讀取時拿到的 etag；None = 建立新檔（已存在則 409）
+    overwrite: bool = False          # 忽略衝突、強制覆寫（使用者在衝突對話框選「覆寫」）
+    eol: str = "lf"                  # lf / crlf：瀏覽器 textarea 一律是 \n，存檔時還原
+    bom: bool = False
+    client_id: str | None = None
+
+
+class FileRenameIn(BaseModel):
+    to: str
+    client_id: str | None = None
+
+
+@app.put("/api/files/{path:path}")
+def save_ws_file(path: str, body: FileSaveIn, request: Request, client_id: str | None = None):
+    cid = body.client_id or client_id
+    root, full = _ws_file(path, cid, must_exist=False)
+    text = body.content
+    if body.eol == "crlf":
+        text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    data = (b"\xef\xbb\xbf" if body.bom else b"") + text.encode("utf-8")
+    if len(data) > EDIT_MAX_BYTES:
+        raise HTTPException(413, f"內容過大（線上編輯上限 {EDIT_MAX_BYTES // 1024 // 1024}MB）")
+    want = body.etag or (request.headers.get("if-match") or "").strip('"') or None
+    with _SAVE_LOCK:
+        exists = os.path.isfile(full)
+        if exists:
+            if os.path.getsize(full) > EDIT_MAX_BYTES:
+                raise HTTPException(413, "原檔過大，無法線上編輯")
+            with open(full, "rb") as f:
+                cur = f.read()
+            if _decode_text(cur, True) is None:
+                raise HTTPException(415, "這不是 UTF-8 文字檔，無法線上編輯")
+            cur_etag = _etag_bytes(cur)
+            if not body.overwrite and want != cur_etag:
+                st = os.stat(full)
+                raise HTTPException(409, {
+                    "message": "檔案已被其他人（agent 或其他分頁）修改" if want else "檔案已存在",
+                    "etag": cur_etag, "mtime": st.st_mtime, "size": st.st_size})
+        elif want and not body.overwrite:
+            raise HTTPException(409, {"message": "檔案已被刪除或改名", "etag": None})
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".kite_save_", dir=os.path.dirname(full))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            if exists:
+                shutil.copymode(full, tmp)
+            os.replace(tmp, full)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+    st = os.stat(full)
+    rel = os.path.relpath(full, root).replace(os.sep, "/")
+    return {"ok": True, "path": rel, "etag": _etag_bytes(data), "size": st.st_size,
+            "mtime": st.st_mtime, "created": not exists, "url": file_url_for(cid)(rel)}
+
+
+@app.patch("/api/files/{path:path}")
+def rename_ws_file(path: str, body: FileRenameIn, client_id: str | None = None):
+    cid = body.client_id or client_id
+    root, full = _ws_file(path, cid)
+    _, dest = _ws_file(body.to, cid, must_exist=False)
+    with _SAVE_LOCK:
+        if os.path.exists(dest):
+            raise HTTPException(409, "目標檔名已存在")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        os.rename(full, dest)
+    rel = os.path.relpath(dest, root).replace(os.sep, "/")
+    return {"ok": True, "path": rel, "url": file_url_for(cid)(rel)}
 
 
 @app.delete("/api/files/{path:path}")

@@ -12,6 +12,7 @@ import faulthandler
 import io
 import json
 import os
+import re
 import socket
 import sqlite3
 import sys
@@ -689,6 +690,12 @@ check("伺服器模式專用 API 回 409", c.get("/api/agents").status_code == 4
 tl = {t["name"]: t for t in c.get("/api/tools").json()["tools"]}
 check("工具清單標示停用", tl["run_shell"]["available"] is False and tl["web_fetch"]["available"] is True)
 check("檔案 API 被拒（無密碼）", c.get("/api/files").status_code == 403)
+check("預覽 / 編輯 API 一併停用（無密碼）",
+      c.get("/api/files/a.txt?view=1").status_code == 403
+      and c.get("/api/files/a.txt?inline=1").status_code == 403
+      and c.put("/api/files/a.txt", json={"content": "x"}).status_code == 403
+      and c.patch("/api/files/a.txt", json={"to": "b.txt"}).status_code == 403
+      and c.delete("/api/files/a.txt").status_code == 403)
 r, _ = chat(c, "hi")
 check("開放式瀏覽器模式擋私有網段的供應商網址", r.status_code == 400 and "封鎖" in r.json()["detail"], r.text[:200])
 r = c.post("/api/chat", json={"message": "hi", "provider": {"base_url": "http://169.254.169.254/v1"}, "model": "m"})
@@ -848,6 +855,126 @@ check("產生的檔案可下載", c.get(f"/api/files/out.txt?client_id={CID_A}")
 r, evs = chat(c, '[[tool:write_file {"path": "w.txt", "content": "寫入"}]]', client_id=CID_A)
 check("write_file 回傳帶 client_id 的下載連結", "client_id=" + CID_A in [e for e in evs if e["type"] == "tool_result"][0]["output"])
 check("刪除檔案 API", c.delete(f"/api/files/w.txt?client_id={CID_A}").json()["ok"])
+
+section("Web：檔案線上預覽 / 編輯")
+Q = f"?client_id={CID_A}"
+anon = TestClient(web.app)
+check("預覽 / 儲存需要登入", anon.get(f"/api/files/out.txt{Q}&view=1").status_code == 401
+      and anon.put(f"/api/files/out.txt{Q}", json={"content": "x"}).status_code == 401
+      and anon.patch(f"/api/files/out.txt{Q}", json={"to": "y.txt"}).status_code == 401)
+check("預覽缺 client_id → 400", c.get("/api/files/out.txt?view=1").status_code == 400
+      and c.put("/api/files/out.txt", json={"content": "x"}).status_code == 400)
+r = c.put(f"/api/files/docs/新.md{Q}", json={"content": "# 標題\n內容\n"})
+check("PUT 建立新檔（etag 留空）", r.status_code == 200 and r.json()["created"] is True and r.json()["path"] == "docs/新.md", r.text)
+et0 = r.json()["etag"]
+v = c.get(f"/api/files/docs/新.md{Q}&view=1")
+vj = v.json()
+check("view=1 回傳文字、kind、etag、可編輯", v.status_code == 200 and vj["kind"] == "markdown" and vj["text"] == "# 標題\n內容\n"
+      and vj["editable"] is True and vj["etag"] == et0 and vj["truncated"] is False
+      and "client_id=" + CID_A in vj["inline_url"] and "inline=1" in vj["inline_url"], vj)
+check("view=1 不快取", "no-store" in v.headers.get("cache-control", ""))
+check("建立時檔案已存在 → 409", c.put(f"/api/files/docs/新.md{Q}", json={"content": "x"}).status_code == 409)
+r = c.put(f"/api/files/docs/新.md{Q}", json={"content": "# 標題\n改過\n", "etag": et0})
+check("帶正確 etag 儲存", r.status_code == 200 and r.json()["created"] is False and r.json()["etag"] != et0, r.text)
+et1 = r.json()["etag"]
+check("儲存後內容更新", c.get(f"/api/files/docs/新.md{Q}").text == "# 標題\n改過\n")
+r = c.put(f"/api/files/docs/新.md{Q}", json={"content": "舊版覆蓋", "etag": et0})
+check("etag 過期 → 409 並回傳目前 etag", r.status_code == 409 and r.json()["detail"]["etag"] == et1, r.text)
+check("衝突時沒有寫入", c.get(f"/api/files/docs/新.md{Q}").text == "# 標題\n改過\n")
+r = c.put(f"/api/files/docs/新.md{Q}", json={"content": "x"}, headers={"If-Match": '"' + et1 + '"'})
+check("也接受 If-Match 標頭", r.status_code == 200, r.text)
+et2 = r.json()["etag"]
+r, evs = chat(c, '[[tool:write_file {"path": "docs/新.md", "content": "agent 改的"}]]', client_id=CID_A)
+r = c.put(f"/api/files/docs/新.md{Q}", json={"content": "我的", "etag": et2})
+check("agent 改過檔案後用舊 etag 儲存 → 409", r.status_code == 409)
+r = c.put(f"/api/files/docs/新.md{Q}", json={"content": "我的", "etag": et2, "overwrite": True})
+check("overwrite=true 強制覆寫", r.status_code == 200 and c.get(f"/api/files/docs/新.md{Q}").text == "我的")
+check("儲存路徑越界封鎖", c.put(f"/api/files/..%2F..%2Fpwn.txt{Q}", json={"content": "x"}).status_code == 403
+      and c.put(f"/api/files/../../pwn.txt{Q}", json={"content": "x"}).status_code in (403, 404)
+      and not os.path.exists(os.path.join(web.BROWSER_WS_ROOT, "pwn.txt")))
+check("預覽路徑越界封鎖", c.get(f"/api/files/..%2F..%2Fetc%2Fpasswd{Q}&view=1").status_code == 403
+      and c.get(f"/api/files/..%2F..%2Fetc%2Fpasswd{Q}&inline=1").status_code == 403)
+os.symlink("/etc", os.path.join(web.BROWSER_WS_ROOT, CID_A, "lnk"))
+check("符號連結越界封鎖（預覽 / 儲存）", c.get(f"/api/files/lnk/passwd{Q}&view=1").status_code == 403
+      and c.put(f"/api/files/lnk/kite_pwn{Q}", json={"content": "x"}).status_code == 403)
+os.remove(os.path.join(web.BROWSER_WS_ROOT, CID_A, "lnk"))
+os.makedirs(os.path.join(web.BROWSER_WS_ROOT, CID_A, "sub"), exist_ok=True)
+check("不能把資料夾當檔案儲存", c.put(f"/api/files/sub{Q}", json={"content": "x"}).status_code == 400)
+check("其他瀏覽器讀不到", c.get(f"/api/files/docs/新.md?client_id={CID_B}&view=1").status_code == 404)
+big = "a" * (web.EDIT_MAX_BYTES + 10)
+check("超過編輯上限 → 413", c.put(f"/api/files/big.txt{Q}", json={"content": big}).status_code == 413)
+# CRLF 與 BOM 保留
+wsA = os.path.join(web.BROWSER_WS_ROOT, CID_A)
+with open(os.path.join(wsA, "win.txt"), "wb") as f:
+    f.write(b"\xef\xbb\xbfline1\r\nline2\r\n")
+vj = c.get(f"/api/files/win.txt{Q}&view=1").json()
+check("偵測 CRLF 與 BOM", vj["eol"] == "crlf" and vj["bom"] is True and vj["text"] == "line1\r\nline2\r\n", vj)
+r = c.put(f"/api/files/win.txt{Q}", json={"content": "line1\nline2\nline3\n", "etag": vj["etag"], "eol": "crlf", "bom": True})
+check("存檔時還原 CRLF 與 BOM", r.status_code == 200 and open(os.path.join(wsA, "win.txt"), "rb").read() == b"\xef\xbb\xbfline1\r\nline2\r\nline3\r\n")
+# 二進位 / 非 UTF-8
+with open(os.path.join(wsA, "blob.bin"), "wb") as f:
+    f.write(b"\x00\x01\x02binary")
+with open(os.path.join(wsA, "latin.txt"), "wb") as f:
+    f.write("caf\xe9".encode("latin-1"))
+vj = c.get(f"/api/files/blob.bin{Q}&view=1").json()
+check("二進位檔：kind=binary、不可編輯、不回傳內容", vj["kind"] == "binary" and vj["editable"] is False and vj["text"] is None, vj)
+check("非 UTF-8 檔視為二進位", c.get(f"/api/files/latin.txt{Q}&view=1").json()["kind"] == "binary")
+check("不能線上覆寫非文字檔", c.put(f"/api/files/blob.bin{Q}", json={"content": "x", "overwrite": True}).status_code == 415
+      and open(os.path.join(wsA, "blob.bin"), "rb").read().startswith(b"\x00"))
+r = c.get(f"/api/files/blob.bin{Q}&inline=1")
+check("二進位檔 inline 仍以附件下載", r.status_code == 200 and r.headers["content-disposition"].startswith("attachment"))
+# 大檔：截斷預覽
+web.PREVIEW_MAX_BYTES, _pm = 1024, web.PREVIEW_MAX_BYTES
+with open(os.path.join(wsA, "huge.log"), "w", encoding="utf-8") as f:
+    f.write("中" * 2000)
+vj = c.get(f"/api/files/huge.log{Q}&view=1").json()
+check("大檔預覽截斷且不可編輯", vj["truncated"] is True and vj["editable"] is False and 0 < len(vj["text"].encode()) <= 1024, (vj["truncated"], vj["editable"]))
+web.PREVIEW_MAX_BYTES = _pm
+# 安全標頭
+c.put(f"/api/files/x.html{Q}", json={"content": "<script>alert(document.cookie)</script>"})
+c.put(f"/api/files/x.svg{Q}", json={"content": '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'})
+for nm in ("x.html", "x.svg"):
+    r = c.get(f"/api/files/{nm}{Q}&inline=1")
+    check(f"{nm} inline 只以 text/plain 送出 + nosniff + CSP sandbox",
+          r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+          and r.headers.get("x-content-type-options") == "nosniff"
+          and "sandbox" in r.headers.get("content-security-policy", "")
+          and r.headers["content-disposition"].startswith("inline"), dict(r.headers))
+    vj = c.get(f"/api/files/{nm}{Q}&view=1").json()
+    check(f"{nm} view kind 正確", vj["kind"] == {"x.html": "html", "x.svg": "svg"}[nm], vj["kind"])
+r = c.get(f"/api/files/x.html{Q}")
+check("下載維持 attachment + nosniff", r.headers["content-disposition"].startswith("attachment")
+      and r.headers.get("x-content-type-options") == "nosniff")
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+c.post("/api/files/upload", files=[("files", ("p.png", PNG, "image/png")), ("files", ("d.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")),
+                                   ("files", ("s.mp3", b"ID3\x00\x00", "audio/mpeg"))], data={"client_id": CID_A, "dir": "media"})
+r = c.get(f"/api/files/media/p.png{Q}&inline=1")
+check("圖片 inline：image/png + inline + nosniff + CSP", r.headers["content-type"] == "image/png" and r.headers["content-disposition"].startswith("inline")
+      and r.headers.get("x-content-type-options") == "nosniff" and "sandbox" in r.headers.get("content-security-policy", "") and r.content == PNG)
+r = c.get(f"/api/files/media/d.pdf{Q}&inline=1")
+check("PDF inline：application/pdf（不加 sandbox，讓內建檢視器可用）", r.headers["content-type"] == "application/pdf"
+      and r.headers["content-disposition"].startswith("inline") and "content-security-policy" not in r.headers)
+r = c.get(f"/api/files/media/s.mp3{Q}&inline=1", headers={"Range": "bytes=0-1"})
+check("音訊 inline 支援 Range", r.status_code == 206 and r.headers["content-type"] == "audio/mpeg" and r.content == b"ID")
+kinds = {n: c.get(f"/api/files/media/{n}{Q}&view=1").json() for n in ("p.png", "d.pdf", "s.mp3")}
+check("媒體 view：kind 正確且不回傳內容", [kinds[n]["kind"] for n in ("p.png", "d.pdf", "s.mp3")] == ["image", "pdf", "audio"]
+      and all(k["text"] is None for k in kinds.values()))
+c.put(f"/api/files/t.csv{Q}", json={"content": "a,b\n1,2\n"})
+c.put(f"/api/files/t.json{Q}", json={"content": '{"a":1}'})
+c.put(f"/api/files/t.py{Q}", json={"content": "print(1)\n"})
+check("CSV / JSON / 程式碼 kind", [c.get(f"/api/files/{n}{Q}&view=1").json()["kind"] for n in ("t.csv", "t.json", "t.py")] == ["csv", "json", "text"])
+# 重新命名
+r = c.patch(f"/api/files/t.py{Q}", json={"to": "code/main.py"})
+check("PATCH 重新命名 / 移動", r.status_code == 200 and r.json()["path"] == "code/main.py"
+      and c.get(f"/api/files/code/main.py{Q}").text == "print(1)\n" and c.get(f"/api/files/t.py{Q}").status_code == 404, r.text)
+check("重新命名目標已存在 → 409", c.patch(f"/api/files/t.csv{Q}", json={"to": "t.json"}).status_code == 409)
+check("重新命名越界封鎖", c.patch(f"/api/files/t.csv{Q}", json={"to": "../../evil.csv"}).status_code == 403
+      and c.get(f"/api/files/t.csv{Q}").status_code == 200)
+check("重新命名不存在的檔案 → 404", c.patch(f"/api/files/nope.txt{Q}", json={"to": "a.txt"}).status_code == 404)
+check("PUT 到被刪除的檔案（帶舊 etag）→ 409", c.put(f"/api/files/gone.txt{Q}", json={"content": "x", "etag": "abc"}).status_code == 409)
+check("儲存不留下暫存檔", not [n for n in os.listdir(wsA) if n.startswith(".kite_save_")])
+check("mode 回報預覽 / 編輯上限", c.get("/api/mode").json()["limits"]["edit_max_bytes"] == web.EDIT_MAX_BYTES)
 # ---- 權限模式（真實 HTTP 串流：核准卡片需要在串流進行中回覆）----
 section("Web：權限模式（瀏覽器模式、有密碼）")
 
@@ -1357,6 +1484,61 @@ globalThis.fetch = async (path, opts = {}) => {
 else:
     check("前端串流迴圈（node 不在 PATH，略過）", True)
 
+# 前端檔案檢視器（static/index.html 的 Markdown / 上色 / CSV / 連結解析）以 node 實際跑：重點是不產生可執行的 HTML
+section("前端：檔案檢視器（node）")
+_scripts = re.findall(r"<script>([\s\S]*?)</script>", html_src)
+if node:
+    _js_path = os.path.join(TMP, "index_script.js")
+    with open(_js_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(_scripts))
+    pr = subprocess.run([node, "--check", _js_path], capture_output=True, text=True, timeout=60)
+    check("index.html 內嵌腳本語法正確（node --check）", pr.returncode == 0, pr.stderr[-400:])
+    _a = html_src.index("/* ================= 檔案預覽 / 編輯")
+    _b = html_src.index('$("#vClose").onclick')
+    _e = html_src[html_src.index("function esc(s)"):html_src.index("function md(s)")]
+    _f = html_src[html_src.index("function fmtBytes"):html_src.index("function uid(")]
+    vjs = ("const state={mode:'browser',clientId:'cid0123456789abcdef',modeInfo:{workspace:true}};"
+           "const location={origin:'http://kite.local'};\n" + _e + _f + html_src[_a:_b] + r"""
+const out = {};
+const evil = [
+  '<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '[a](javascript:alert(1))',
+  '[a](JaVaScRiPt:alert(1))', '![i](data:image/svg+xml,<svg onload=alert(1)>)', '[x](//evil.com/a)',
+  '[q](https://e.com/" onmouseover="alert(1))', '| <b onclick=1>h</b> |\n|---|\n| <i>c</i> |',
+  '```html\n<script>x</script>\n```', '> <iframe src=javascript:alert(1)>', '- [x] <svg onload=1>',
+  '[t](https://e.com/a_b_c_d) _em_ *e*',
+];
+out.md = evil.map((t) => renderMarkdownDoc(t, "docs/r.md"));
+out.mdRel = renderMarkdownDoc("![p](img/a.png) [n](../notes/b.md) [ext](https://e.com)", "docs/r.md");
+out.hl = ["py", "js", "c", "sh", "rb", "sql", "yaml", "css", "json", "html", "md", ""].map((l) => highlight('<script>alert("1")</script> # x // y', l));
+out.csv = tableView('h1,<b>h2</b>\n"a,1","q""<i>"\n', ",");
+out.ws = [wsPathFromUrl("/api/files/a%20b/%E5%A0%B1.txt?client_id=x"), wsPathFromUrl("http://evil.com/api/files/x"),
+          wsPathFromUrl("/api/files/upload"), wsPathFromUrl("http://kite.local/api/files/d/e.md")];
+out.rel = [resolveRel("a/b", "../c.md"), resolveRel("", "../x"), resolveRel("a", "./b/./c")];
+console.log(JSON.stringify(out));
+""")
+    pr = subprocess.run([node, "-e", vjs], capture_output=True, text=True, timeout=60)
+    try:
+        vo = json.loads(pr.stdout)
+    except json.JSONDecodeError:
+        vo = None
+    check("檢視器函式可在 node 執行", vo is not None, pr.stderr[-500:])
+    if vo:
+        allh = "".join(vo["md"]) + "".join(vo["hl"]) + vo["csv"]
+        check("Markdown / 上色 / 表格不產生可執行標籤", not re.search(r"<(script|iframe|svg|b |i>|img src=x)", allh, re.I)
+              and not re.search(r"<[^>]*\son\w+\s*=", allh, re.I), allh[:300])
+        check("Markdown 不產生 javascript: / data: / 協定相對連結",
+              not re.search(r'(href|src)="\s*(javascript|data):', allh, re.I) and 'href="//' not in allh, allh[:300])
+        check("Markdown 屬性不被跳出（引號已跳脫）", 'onmouseover="' not in allh, [m for m in vo["md"] if "onmouseover" in m])
+        check("Markdown 強調語法不改到網址", 'href="https://e.com/a_b_c_d"' in vo["md"][-1] and "<em>em</em>" in vo["md"][-1], vo["md"][-1])
+        check("Markdown 相對路徑 → 工作區檔案（圖片 inline、連結開檢視器）",
+              'src="/api/files/docs/img/a.png?client_id=cid0123456789abcdef&amp;inline=1"' in vo["mdRel"]
+              and 'data-ws="notes/b.md"' in vo["mdRel"] and 'target="_blank"' in vo["mdRel"], vo["mdRel"])
+        check("工作區連結解析（只認同源 /api/files/）", vo["ws"] == ["a b/報.txt", None, None, "d/e.md"], vo["ws"])
+        check("相對路徑解析不跳出工作區", vo["rel"] == ["a/c.md", None, "a/b/c"], vo["rel"])
+        check("CSV 表格（引號、逗號、跳脫）", "<td>a,1</td>" in vo["csv"] and "q&quot;&lt;i&gt;" in vo["csv"], vo["csv"])
+else:
+    check("前端檔案檢視器（node 不在 PATH，略過）", True)
+
 # 2) 首則訊息競態：事件在用戶端訂閱前就產生，晚訂閱也一個不漏
 rid = "run_" + os.urandom(8).hex()
 with httpx.Client(timeout=30, headers=PH) as hc:
@@ -1578,6 +1760,12 @@ r = c.post("/api/chat", json={"agent_id": "builtin", "message": '[[tool:write_fi
 check("伺服器模式共用工作區寫檔", c.get("/api/files/srv.txt").text == "伺服器")
 r = c.post("/api/files/upload", files=[("files", ("u.txt", b"up", "text/plain"))])
 check("伺服器模式上傳", r.status_code == 201 and c.get("/api/files/uploads/u.txt").text == "up")
+vj = c.get("/api/files/uploads/u.txt?view=1").json()
+r = c.put("/api/files/uploads/u.txt", json={"content": "改", "etag": vj["etag"]})
+check("伺服器模式：線上預覽 / 儲存（共用工作區，不需 client_id）", vj["text"] == "up" and r.status_code == 200
+      and c.get("/api/files/uploads/u.txt").text == "改" and "client_id" not in vj["url"], r.text)
+check("伺服器模式：儲存衝突 409", c.put("/api/files/uploads/u.txt", json={"content": "x", "etag": vj["etag"]}).status_code == 409)
+check("伺服器模式：未帶密碼不能儲存", TestClient(web.app).put("/api/files/uploads/u.txt", json={"content": "x", "overwrite": True}).status_code == 401)
 r = c.post("/api/chat", json={"agent_id": "builtin", "message": '[[tool:memory_save {"content": "伺服器記憶"}]]'})
 check("記憶寫入資料庫", any(m["content"] == "伺服器記憶" for m in c.get("/api/memories").json()["memories"]))
 mid = c.post("/api/memories", json={"content": "手動記憶"}).json()["memory"]["id"]

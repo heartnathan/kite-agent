@@ -92,7 +92,7 @@
 | 📝 待辦清單 | agent 用 `todo_write` 維護計畫，即時顯示在右側面板，並注入系統提示 |
 | 🧠 長期記憶 | `memory_save` / `memory_search` / `memory_delete`，相關記憶自動注入系統提示，可在設定面板管理 |
 | 🤖 子代理 | `spawn_subagent` 把子任務交給另一個 agent（獨立工具迴圈），預設最多 2 層 |
-| 📁 檔案 | 從 UI 上傳（📎、拖放、貼上）到工作區，右側面板列出並提供下載連結 |
+| 📁 檔案 | 從 UI 上傳（📎、拖放、貼上）到工作區；右側面板、對話中的檔案連結與工具卡片的檔案都能**在頁面內預覽與編輯**（見「線上預覽與編輯」），仍保留下載 |
 | 🤖 多 Agent | 各自的 system prompt、temperature、max tokens、最大輪數、**可用工具勾選**（含 MCP 伺服器）、預設權限模式 |
 | 🛡 權限模式 | 每個對話選 👁 只讀 / 🧠 智能 / ⚡ root；智能模式只有高風險操作才在對話中跳出核准卡片（見「權限模式」） |
 
@@ -114,6 +114,32 @@
 | `load_skill` | 載入 skill 全文或附帶檔案 |
 | `spawn_subagent` | 子代理 |
 | `mcp__*` | 遠端 MCP 伺服器的工具（動態） |
+
+## 📄 線上預覽與編輯
+
+點右側面板的檔名、對話中的 `/api/files/…` 連結，或工具卡片（`write_file` / `edit_file` 等）上的檔案列，會在頁面內開啟檢視器，不再直接下載（按住 Ctrl / ⌘ / Shift 點擊，或按 ⬇，仍是下載）。
+
+| 類型 | 預覽 |
+|---|---|
+| 程式碼 / 純文字 | 語法上色（Python、JS/TS、JSON、HTML/XML、CSS、Shell、SQL、YAML/TOML、Go/Rust/Java/C 系列…）+ 行號，可切換自動換行；超過 300KB 不上色 |
+| Markdown | 渲染（標題、清單、待辦核取、表格、引言、程式碼區塊、圖片），可切換原始碼；工作區內的相對路徑圖片會顯示、相對連結在檢視器中開啟 |
+| HTML | 在 **sandbox iframe**（`sandbox="allow-scripts"`，**沒有** `allow-same-origin`）中渲染，可關閉腳本；另有原始碼分頁 |
+| SVG | 以 `data:` URL 放進 `<img>`（不會執行腳本）+ 原始碼 |
+| 圖片 / PDF / 音訊 / 視訊 | 瀏覽器內建檢視器與播放器 |
+| CSV / TSV | 表格（最多 2000 列、200 欄）+ 原始碼 |
+| JSON | 格式化（解析失敗會提示）+ 原始碼 |
+| 其他二進位 / 非 UTF-8 | 顯示檔案資訊與下載按鈕 |
+
+**編輯**：UTF-8 文字檔（≤ `KITE_EDIT_MAX_MB`）可在「✏️ 編輯」分頁修改，內建輕量編輯器（textarea + 行號，不依賴 CDN，離線可用；Tab / Shift+Tab 縮排），Ctrl/⌘+S 儲存。關閉、切換檔案或離開頁面時若有未儲存修改會先確認。原檔的 CRLF 換行與 UTF-8 BOM 會保留。也可以新增文字檔（面板上的 ＋）、重新命名 / 移動、刪除。
+
+**並行衝突**：儲存時帶上讀取時的 `etag`（內容 SHA-256）。若檔案在你編輯期間被 agent 或其他分頁改過，伺服器回 `409`，檢視器讓你選「重新載入（放棄我的修改）」或「用我的版本覆寫」。agent 在對話中改了你正開著的檔案時，沒有未儲存修改就自動重新載入，有的話會提示。
+
+**安全**：
+- 路徑一律經過與工具相同的檢查（擋 `..`、絕對路徑、符號連結越界），並需要登入（Cookie 或 `Authorization: Bearer`）。
+- 與上傳相同的開關：伺服器模式用共用工作區；瀏覽器模式有密碼時用該瀏覽器的工作區（需 `client_id`）；**瀏覽器模式沒有密碼時，預覽 / 編輯 API 與上傳一樣回 `403`**（伺服器端檔案功能停用）。
+- 下載一律 `Content-Disposition: attachment`；`?inline=1` 只讓點陣圖、PDF、音訊、視訊用原本的 MIME，HTML、SVG、JS 等一律當 `text/plain` 送出；所有檔案回應都帶 `X-Content-Type-Options: nosniff`，除 PDF 外另加 `Content-Security-Policy: sandbox`（就算直接在分頁打開也是不透明來源、無法執行腳本）。
+- 權限模式（只讀 / 智能 / root）只限制 agent 的工具；你在檢視器中的手動編輯不受對話權限模式影響。
+- 限制：HTML 預覽在獨立的不透明來源中執行，相對路徑的圖片 / CSS / JS 不會載入（外部網址可以）；PDF 為了讓 Chrome 內建檢視器能顯示，沒有加 CSP sandbox。
 
 ## 快速開始（本機）
 
@@ -170,6 +196,8 @@ python test_smoke.py
 | `KITE_TOOL_WORKERS` | `8` | 平行工具數量上限 |
 | `KITE_TOOL_OUTPUT_CHARS` | `20000` | 工具結果字數上限 |
 | `KITE_UPLOAD_MAX_MB` | `50` | 上傳大小上限 |
+| `KITE_PREVIEW_MAX_MB` | `2` | 線上預覽讀取的文字上限（超過只顯示前段並提示，不能線上編輯） |
+| `KITE_EDIT_MAX_MB` | `2` | 線上編輯 / 儲存的檔案大小上限 |
 | `KITE_WORKSPACE_TTL_HOURS` | `24` | 瀏覽器模式暫存工作區保留時數 |
 | `KITE_SSE_KEEPALIVE_SEC` | `15` | SSE 閒置時送 keepalive 註解的間隔（秒）；代理閒置逾時很短時可調小 |
 | `KITE_ORPHAN_APPROVAL_SEC` | `600` | 卡在等待核准、且這麼多秒沒有任何用戶端連著 → 視為拒絕並停止 |
@@ -205,7 +233,11 @@ python test_smoke.py
 | GET/POST | `/api/memories`、DELETE `/api/memories/{id}` | 伺服器 | 長期記憶（`?q=` 搜尋） |
 | GET | `/api/files` | 需工作區 | 列出工作區檔案（瀏覽器模式加 `?client_id=`） |
 | POST | `/api/files/upload` | 需工作區 | 上傳（multipart：`files`、`dir`、`client_id`） |
-| GET/DELETE | `/api/files/{path}` | 需工作區 | 下載 / 刪除 |
+| GET/DELETE | `/api/files/{path}` | 需工作區 | 下載（一律 `attachment`）/ 刪除 |
+| GET | `/api/files/{path}?view=1` | 需工作區 | 預覽 / 編輯用 JSON：`kind`、`text`、`etag`、`editable`、`truncated`、`eol`、`bom`、`inline_url` |
+| GET | `/api/files/{path}?inline=1` | 需工作區 | 安全的內嵌預覽（圖片 / PDF / 音訊 / 視訊用原 MIME，其他文字一律 `text/plain`，支援 Range） |
+| PUT | `/api/files/{path}` | 需工作區 | 儲存文字檔：`{"content", "etag", "overwrite", "eol", "bom", "client_id"}`；`etag` 不符 → `409`（回傳目前 `etag`），`etag` 留空＝建立新檔（已存在 → `409`），也接受 `If-Match` |
+| PATCH | `/api/files/{path}` | 需工作區 | 重新命名 / 移動：`{"to", "client_id"}`；目標已存在 → `409` |
 
 `/api/chat` 請求：
 - 伺服器模式：`{"agent_id": "...", "session_id": "可選", "message": "...", "permission_mode": "可選", "model": "可選", "provider_id": "可選", "run_id": "可選"}`
