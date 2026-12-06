@@ -740,9 +740,15 @@ def _cancelled(store, emit, pending_calls):
 def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
                       folder_skills=None, workspace=None, disabled=None,
                       file_url=None, url_check=None, permission_mode=None,
-                      approval_gate=None) -> dict:
-    """從資料庫組出 run_agent 參數（伺服器模式）。"""
-    provider, model = resolve_default(db)
+                      approval_gate=None, provider=None, model=None) -> dict:
+    """從資料庫組出 run_agent 參數（伺服器模式）。
+
+    provider / model：本次對話選的模型（聊天框的模型選單）；不給就用全域預設。
+    子代理沿用同一組 provider / model（run_agent 的 spawn 會原樣傳下去）。"""
+    if provider is None or not model:
+        dp, dm = resolve_default(db)
+        provider = provider or dp
+        model = model or dm
     st = db.get_session_state(session_id)
     raw = db_history(db, session_id)
     covered = min(st["summary_covered"], len(raw))

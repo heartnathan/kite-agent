@@ -304,6 +304,13 @@ body {
 #permSelect:disabled { opacity: .5; cursor: not-allowed; }
 #permSelect.readonly { border-color: rgba(122,162,255,.6); }
 #permSelect.root { border-color: rgba(255,93,93,.6); }
+/* ---------- 模型選單（每個對話各自記住） ---------- */
+#modelSelect { height: 38px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel2);
+  color: var(--text); padding: 0 8px; font-size: 12.5px; flex-shrink: 1; min-width: 90px; max-width: 190px;
+  cursor: pointer; font-family: inherit; text-overflow: ellipsis; }
+#modelSelect:disabled { opacity: .5; cursor: not-allowed; }
+#modelSelect.custom { border-color: rgba(122,162,255,.6); }
+@media (max-width: 640px) { #modelSelect { max-width: 110px; } }
 #permBadge { font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border);
   color: var(--muted); white-space: nowrap; cursor: default; }
 #permBadge.readonly { color: #7aa2ff; border-color: rgba(122,162,255,.5); }
@@ -420,6 +427,7 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
           <button id="attachBtn" title="上傳檔案到工作區">📎</button>
           <input type="file" id="fileInput" multiple style="display:none">
           <textarea id="input" rows="1" placeholder="輸入訊息…（Enter 送出，Shift+Enter 換行）"></textarea>
+          <select id="modelSelect" title="模型（每個對話各自記住；預設＝跟隨設定裡的預設模型）"><option value="">預設模型</option></select>
           <select id="permSelect" title="權限模式（每個對話各自記住）">
             <option value="readonly" title="只讀：只能搜尋、讀取與查詢，不能寫檔、刪除或執行程式">👁 只讀</option>
             <option value="smart" title="智能：一般操作自動執行，高風險操作（刪除工作區外檔案、sudo、強制推送…）先問你" selected>🧠 智能</option>
@@ -651,6 +659,9 @@ const state = {
   editingProviderId: null, provModels: [], modelProviderId: null,
   clientId: null, todos: [], editingSkill: null, editingMcp: null,
   permMode: "smart",
+  modelSel: null,          // 本對話選的模型 { provider_id, model }；null = 跟隨預設
+  modelCache: {},          // provider_id → { models: [...], error, at }
+  modelOpts: [],           // 模型選單 option 索引 → { provider_id, model }
 };
 
 /* ================= 共用 ================= */
@@ -718,6 +729,7 @@ function setBusy(b) {
   btn.title = b ? "停止" : "送出";
   btn.classList.toggle("stop", b);
   $("#permSelect").disabled = b;
+  $("#modelSelect").disabled = b;
 }
 
 /* ================= 權限模式 ================= */
@@ -757,6 +769,121 @@ async function persistPerm() {
   } catch (e) { console.warn("儲存權限模式失敗", e); }
 }
 $("#permSelect").onchange = (e) => { showPerm(e.target.value); persistPerm(); };
+
+/* ================= 模型選單（每個對話各自記住） ================= */
+// 伺服器模式：記在 sessions 列（model / model_provider_id）；瀏覽器模式：記在 IndexedDB 的對話清單。
+// 送出時帶 model（+ provider_id），覆寫 agent / 全域預設；子代理沿用同一個模型。
+const MODEL_CACHE_MS = 6 * 3600 * 1000;
+function normModelSel(provider_id, model) {
+  model = String(model || "").trim();
+  return model ? { provider_id: String(provider_id || ""), model } : null;
+}
+function modelLabel(sel) {
+  if (!sel) return "";
+  const p = state.providers.find((x) => x.id === sel.provider_id);
+  return (p && state.providers.length > 1 ? p.name + " / " : "") + sel.model;
+}
+function renderModelSelect() {
+  const sel = $("#modelSelect");
+  if (!sel) return;
+  const def = state.default || {};
+  const defProv = state.providers.find((p) => p.id === def.provider_id);
+  const opts = [];
+  const groups = [];
+  const cur = state.modelSel;
+  for (const p of state.providers) {
+    const c = state.modelCache[p.id];
+    let models = c?.models ? [...c.models] : [];
+    if (p.id === def.provider_id && def.model && !models.includes(def.model)) models.unshift(def.model);
+    if (cur && cur.provider_id === p.id && !models.includes(cur.model)) models.unshift(cur.model);
+    if (!models.length && !c) continue;
+    groups.push({ p, models, error: c?.error });
+  }
+  // 選的模型屬於已刪除的供應商：仍列出，讓使用者看得到目前的選擇
+  if (cur && !state.providers.some((p) => p.id === cur.provider_id)) {
+    groups.push({ p: { id: cur.provider_id, name: "（找不到供應商）" }, models: [cur.model] });
+  }
+  let html = `<option value="">${esc(def.model ? "預設：" + def.model : "預設模型（未設定）")}</option>`;
+  let selIdx = "";
+  for (const g of groups) {
+    html += `<optgroup label="${esc(g.p.name + (g.error ? "（拉取失敗）" : ""))}">`;
+    for (const m of g.models) {
+      const i = opts.length;
+      opts.push({ provider_id: g.p.id, model: m });
+      if (cur && cur.provider_id === g.p.id && cur.model === m) selIdx = String(i);
+      html += `<option value="${i}">${esc(m)}</option>`;
+    }
+    html += "</optgroup>";
+  }
+  html += `<option value="__refresh">⟳ 重新拉取模型列表</option>`;
+  state.modelOpts = opts;
+  sel.innerHTML = html;
+  sel.value = selIdx;
+  sel.classList.toggle("custom", !!cur);
+  sel.title = cur
+    ? `本對話使用：${modelLabel(cur)}（每個對話各自記住）`
+    : `跟隨預設模型${defProv ? "：" + defProv.name + " / " + def.model : ""}（每個對話各自記住）`;
+}
+let _modelLoad = null;
+async function loadModelChoices(force) {
+  if (_modelLoad && !force) return _modelLoad;
+  _modelLoad = (async () => {
+    try {
+      const d = await S.listProviders();
+      state.providers = d.providers || [];
+      state.default = d.default || { provider_id: "", model: "" };
+    } catch { /* 沿用目前的 */ }
+    const saved = await KV.get("modelCache", {}).catch(() => ({}));
+    const now = Date.now();
+    await Promise.all(state.providers.map(async (p) => {
+      const c = saved[p.id];
+      if (!force && c && c.models?.length && now - (c.at || 0) < MODEL_CACHE_MS) { state.modelCache[p.id] = c; return; }
+      try {
+        const r = await S.fetchModels(p.id);
+        state.modelCache[p.id] = saved[p.id] = { models: r.models || [], at: now };
+      } catch (e) {
+        state.modelCache[p.id] = { models: c?.models || [], error: e.message, at: now };
+      }
+    }));
+    try { await KV.set("modelCache", saved); } catch { /* 忽略 */ }
+    renderModelSelect();
+  })();
+  return _modelLoad;
+}
+function showModel(provider_id, model) {
+  state.modelSel = normModelSel(provider_id, model);
+  renderModelSelect();
+}
+async function persistModel() {
+  const sid = state.currentSessionId;
+  if (!sid) return;   // 新對話：送出第一則訊息時一起存
+  const m = state.modelSel;
+  try {
+    if (state.mode === "server") {
+      await api(`/api/sessions/${sid}`, { method: "PATCH", body: J({ model: m ? m.model : "", provider_id: m ? m.provider_id : null }) });
+    } else {
+      const sessions = await KV.get("sessions", []);
+      const s = sessions.find((x) => x.id === sid);
+      if (s) { s.model = m ? m.model : ""; s.provider_id = m ? m.provider_id : ""; await KV.set("sessions", sessions); }
+    }
+    const s = state.sessions.find((x) => x.id === sid);
+    if (s) { s.model = m ? m.model : ""; s.model_provider_id = s.provider_id = m ? m.provider_id : ""; }
+  } catch (e) { console.warn("儲存模型選擇失敗", e); }
+}
+$("#modelSelect").addEventListener("focus", () => { loadModelChoices(false); });
+$("#modelSelect").addEventListener("mousedown", () => { loadModelChoices(false); });
+$("#modelSelect").onchange = async (e) => {
+  const v = e.target.value;
+  if (v === "__refresh") {
+    renderModelSelect();
+    e.target.disabled = true;
+    try { await loadModelChoices(true); } finally { e.target.disabled = state.streaming; }
+    return;
+  }
+  state.modelSel = v === "" ? null : (state.modelOpts[+v] || null);
+  renderModelSelect();
+  persistModel();
+};
 
 /* ================= 瀏覽器儲存（IndexedDB key-value） ================= */
 const KV = (() => {
@@ -840,8 +967,11 @@ const ServerStore = {
   async addMemory(content) { return (await api("/api/memories", { method: "POST", body: J({ content }) })).memory; },
   async deleteMemory(id) { await api(`/api/memories/${id}`, { method: "DELETE" }); },
   async chatBody(text) {
+    const m = state.modelSel;
     return { agent_id: state.currentAgentId, session_id: state.currentSessionId, message: text,
-      permission_mode: state.permMode };
+      permission_mode: state.permMode,
+      // 本對話選的模型；"" = 跟隨全域預設（伺服器會記在對話上）
+      model: m ? m.model : "", provider_id: m ? m.provider_id : null };
   },
   async onEvent() { /* 伺服器已保存 */ },
   async llmReady() { return !!state.info?.llm_ready; },
@@ -898,7 +1028,7 @@ const BrowserStore = {
   },
   async deleteSession(id) {
     await KV.set("sessions", (await KV.get("sessions", [])).filter((s) => s.id !== id));
-    await KV.del("msgs:" + id); await KV.del("state:" + id);
+    await KV.del("msgs:" + id); await KV.del("state:" + id); await KV.del("run:" + id);
   },
   async getHistory(sid) {
     return { messages: await KV.get("msgs:" + sid, []),
@@ -1031,14 +1161,21 @@ const BrowserStore = {
     const agents = await KV.get("agents", []);
     const agent = agents.find((a) => a.id === state.currentAgentId) || agents[0];
     const d = await KV.get("default", {});
-    const prov = (await KV.get("providers", [])).find((p) => p.id === d.provider_id);
-    if (!prov || !d.model) throw new Error("尚未設定 LLM 供應商或預設模型：請按左下角 ⚙️ →「模型供應商」設定");
+    const providers = await KV.get("providers", []);
+    // 本對話選的模型（聊天框模型選單）優先，否則用預設
+    const ms = state.modelSel;
+    const selProv = ms ? providers.find((p) => p.id === ms.provider_id) : null;
+    const prov = selProv || providers.find((p) => p.id === d.provider_id);
+    const model = selProv ? ms.model : d.model;
+    if (ms && !selProv) throw new Error(`這個對話選的模型「${ms.model}」所屬的供應商已不存在：請在聊天框的模型選單改選其他模型`);
+    if (!prov || !model) throw new Error("尚未設定 LLM 供應商或預設模型：請按左下角 ⚙️ →「模型供應商」設定");
     let sid = state.currentSessionId;
     if (!sid) {
       sid = uid("se");
       const sessions = await KV.get("sessions", []);
       sessions.push({ id: sid, agent_id: agent.id, title: text.replace(/\s+/g, " ").slice(0, 40),
-        permission_mode: state.permMode, created_at: nowIso(), updated_at: nowIso() });
+        permission_mode: state.permMode, model: ms ? ms.model : "", provider_id: ms ? ms.provider_id : "",
+        created_at: nowIso(), updated_at: nowIso() });
       await KV.set("sessions", sessions);
       state.currentSessionId = sid;
     }
@@ -1047,7 +1184,7 @@ const BrowserStore = {
     const covered = Math.min(st.summary_covered || 0, msgs.length);
     return {
       message: text, session_id: sid, client_id: state.clientId,
-      agent, agents, provider: { base_url: prov.base_url, api_key: prov.api_key }, model: d.model,
+      agent, agents, provider: { base_url: prov.base_url, api_key: prov.api_key }, model,
       history: msgs.slice(covered), history_offset: covered, summary: st.summary || "",
       todos: st.todos || [], memories: await KV.get("memories", []),
       skills: (await KV.get("skills", [])).filter((s) => s.enabled !== false),
@@ -1248,6 +1385,7 @@ function newSession() {
   if (state.streaming) return;
   state.currentSessionId = null;
   showPerm(agentDefaultPerm());
+  showModel(null, null);
   state.todos = [];
   renderTodos();
   showWelcome();
@@ -1259,13 +1397,23 @@ async function openSession(id) {
   const s = state.sessions.find((x) => x.id === id) || {};
   $("#chatTitle").textContent = s.title || "對話";
   showPerm(s.permission_mode || agentDefaultPerm());
+  showModel(s.model_provider_id ?? s.provider_id, s.model);
   showMessages();
   const d = await S.getHistory(id);
+  if (d.model) showModel(d.model.provider_id, d.model.model);
   renderHistory(d.messages || []);
   state.todos = d.state?.todos || [];
   renderTodos();
   autoScroll(true);
   loadSessions();
+  // 接回執行中的任務（例如重新整理頁面、關掉分頁後再打開）
+  if (state.currentSessionId !== id || state.streaming) return;
+  if (state.mode === "server") {
+    if (d.active_run?.run_id) attachRun(id, d.active_run.run_id, d.active_run.resume_after || 0);
+  } else {
+    const ck = await KV.get("run:" + id, null).catch(() => null);
+    if (ck?.run_id && state.currentSessionId === id && !state.streaming) attachRun(id, ck.run_id, ck.seq || 0);
+  }
 }
 function showWelcome() {
   $("#welcome").classList.remove("hidden");
@@ -1436,7 +1584,203 @@ $("#sideBtn").onclick = () => { $("#sidePanel").classList.toggle("hidden"); load
 const fub = $("#filesUploadBtn"); if (fub) fub.onclick = () => $("#fileInput").click();
 const frb = $("#filesRefreshBtn"); if (frb) frb.onclick = loadFiles;
 
-/* ================= 傳送 + SSE ================= */
+/* ================= SSE 解析器 ================= */
+// 逐塊餵入文字（可在任意位置被切斷：行中間、\r 與 \n 之間、多位元組字元由 TextDecoder{stream:true} 處理）。
+// 依 SSE 規範：行尾可為 \r\n / \n / \r；空白行才是事件邊界；":" 開頭是註解（keepalive）；
+// data 可多行；"field: value" 只去掉冒號後的一個空白；id 欄位用於續傳。
+function createSSEParser(onMessage) {
+  let buf = "", data = [], evName = "", lastId = null, sawData = false;
+  function dispatch() {
+    if (sawData) onMessage({ id: lastId, event: evName || "message", data: data.join("\n") });
+    data = []; evName = ""; sawData = false;
+  }
+  function line(l) {
+    if (l === "") { dispatch(); return; }
+    if (l.charCodeAt(0) === 58) return;            // ":" 註解 / keepalive
+    const i = l.indexOf(":");
+    const f = i < 0 ? l : l.slice(0, i);
+    let v = i < 0 ? "" : l.slice(i + 1);
+    if (v.charCodeAt(0) === 32) v = v.slice(1);
+    if (f === "data") { data.push(v); sawData = true; }
+    else if (f === "id") { if (!v.includes("\u0000")) lastId = v; }
+    else if (f === "event") evName = v;
+  }
+  return {
+    push(text) {
+      if (!text) return;
+      buf += text;
+      let start = 0, i = 0;
+      const n = buf.length;
+      for (; i < n; i++) {
+        const c = buf.charCodeAt(i);
+        if (c === 10) { line(buf.slice(start, i)); start = i + 1; }
+        else if (c === 13) {
+          if (i + 1 >= n) break;                     // \r 在塊尾：等下一塊才知道是不是 \r\n
+          line(buf.slice(start, i));
+          if (buf.charCodeAt(i + 1) === 10) i++;
+          start = i + 1;
+        }
+      }
+      buf = buf.slice(start);
+    },
+    end() {
+      if (buf) { line(buf.replace(/\r$/, "")); buf = ""; }
+      dispatch();
+    },
+    get lastId() { return lastId; },
+  };
+}
+
+/* ================= 傳送 + 串流（可續傳） ================= */
+// 一次執行（run）與連線脫鉤：伺服器把事件依序編號（SSE id）。連線中斷時用
+// GET /api/runs/{run_id}/events?after=<最後 seq> 接續，每個事件恰好處理一次；
+// 連續兩次 SSE 重連都沒收到任何事件（代理整段緩衝）→ 改用 JSON 長輪詢。
+// 只有按 ■ 停止才會停止執行；關閉分頁不會（重新打開對話會自動接回執行中的任務）。
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function newRunId() {
+  return "run_" + Array.from(crypto.getRandomValues(new Uint8Array(8))).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+class HttpError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+async function httpErr(resp) {
+  if (resp.status === 401) { location.href = "/login"; return new HttpError("需要登入", 401); }
+  let msg; try { msg = (await resp.json()).detail; } catch { msg = resp.statusText; }
+  return new HttpError(typeof msg === "string" ? msg : JSON.stringify(msg), resp.status);
+}
+async function applyRunEvent(ev, seq, ctx) {
+  if (seq != null) {
+    if (seq <= ctx.lastSeq) return;      // 重複（續傳重疊）→ 略過
+    ctx.lastSeq = seq;
+  }
+  ctx.progress = true;
+  if (ctx.reconnNotice) { ctx.reconnNotice.remove(); ctx.reconnNotice = null; }
+  await handleEvent(ev, ctx);
+  if (state.mode === "browser" && ctx.sid && ctx.runId && seq != null) {
+    // 瀏覽器模式：記住續傳點（重新整理 / 關掉分頁後可接回）
+    if (ev.type === "stream_end") await KV.del("run:" + ctx.sid).catch(() => {});
+    else if (ev.type === "run_started" || ["message", "todos", "context_summary", "approval_remembered", "memory_saved", "memory_deleted"].includes(ev.type)) {
+      await KV.set("run:" + ctx.sid, { run_id: ctx.runId, seq }).catch(() => {});
+    }
+  }
+}
+async function readSSE(resp, ctx) {
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  const pending = [];
+  const parser = createSSEParser((m) => pending.push(m));
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) { parser.push(decoder.decode()); parser.end(); }
+      else parser.push(decoder.decode(value, { stream: true }));
+      while (pending.length) {
+        const m = pending.shift();
+        let ev;
+        try { ev = JSON.parse(m.data); } catch { console.warn("SSE 事件不是 JSON，略過", m.data.slice(0, 200)); continue; }
+        const seq = m.id != null && /^\d+$/.test(m.id) ? parseInt(m.id, 10) : null;
+        await applyRunEvent(ev, seq, ctx);
+      }
+      if (done || ctx.ended) break;
+    }
+  } finally {
+    try { reader.cancel().catch(() => {}); } catch { /* 忽略：串流已出錯 / 已關閉 */ }
+  }
+}
+async function pollJSON(ctx) {
+  const r = await fetch(`/api/runs/${ctx.runId}/events?after=${ctx.lastSeq}&format=json&wait=25`,
+    { signal: state.abort?.signal, cache: "no-store" });
+  if (!r.ok) throw await httpErr(r);
+  const j = await r.json();
+  for (const it of j.events || []) await applyRunEvent(it.event, it.seq, ctx);
+}
+function showReconnecting(ctx) {
+  if (ctx.reconnNotice) return;
+  ctx.bubble.querySelector(".typing")?.remove();
+  const d = document.createElement("div");
+  d.className = "notice warn";
+  d.textContent = "⟳ 連線中斷，正在接回執行中的任務…（任務在伺服器上繼續執行）";
+  ctx.bubble.appendChild(d);
+  ctx.reconnNotice = d;
+  autoScroll();
+}
+async function runStream(ctx, firstFetch) {
+  if (firstFetch) {
+    try {
+      const resp = await firstFetch();
+      if (!resp.ok) throw await httpErr(resp);     // 4xx/5xx：執行沒有開始，不續傳
+      await readSSE(resp, ctx);
+    } catch (e) {
+      if (e.name === "AbortError" || e instanceof HttpError) throw e;
+      console.warn("串流中斷，準備續傳", e);
+    }
+  }
+  let failures = 0, quiet = 0, notFound = 0, useJson = false;
+  while (!ctx.ended && !ctx.stopped && ctx.runId) {
+    ctx.reconnected = true;
+    showReconnecting(ctx);
+    await sleep(Math.min(400 * 2 ** Math.min(failures, 5), 8000));
+    if (ctx.stopped) break;
+    ctx.progress = false;
+    try {
+      if (useJson) await pollJSON(ctx);
+      else {
+        const r = await fetch(`/api/runs/${ctx.runId}/events?after=${ctx.lastSeq}`,
+          { signal: state.abort?.signal, cache: "no-store", headers: { "Last-Event-ID": String(ctx.lastSeq) } });
+        if (!r.ok) throw await httpErr(r);
+        await readSSE(r, ctx);
+      }
+      failures = 0;
+    } catch (e) {
+      if (e.name === "AbortError") throw e;
+      if (e instanceof HttpError && e.status === 404) {
+        // 還沒收到 run_started 時，POST 可能還在路上：多等幾次
+        if (ctx.gotStart || ++notFound >= 6) { ctx.lost = true; break; }
+      } else if (e instanceof HttpError && e.status === 401) throw e;
+      else if (ctx.progress) failures = 0;
+      if (++failures >= 30) { ctx.lost = true; break; }
+    }
+    // SSE 連線（不論正常結束或出錯）連續兩次都沒收到任何事件 → 代理在整段緩衝，改用 JSON 長輪詢
+    if (ctx.progress) quiet = 0;
+    else if (!useJson && !ctx.ended && ++quiet >= 2) useJson = true;
+  }
+}
+function newStreamCtx(bubble, sid, runId, after) {
+  return { bubble, text: null, acc: "", cards: {}, sid: sid || null, ended: false, runId,
+    lastSeq: after || 0, gotStart: false, progress: false, reconnected: false, lost: false, stopped: false };
+}
+async function streamInto(ctx, firstFetch) {
+  setBusy(true);
+  state.abort = new AbortController();
+  state.runId = ctx.runId;
+  state.streamCtx = ctx;
+  try {
+    await runStream(ctx, firstFetch);
+    if (ctx.lost && !ctx.ended) {
+      showNotice(ctx.bubble, ctx.gotStart
+        ? "⚠️ 與伺服器的連線中斷，且伺服器已沒有這次執行的紀錄（可能已重新啟動）。"
+          + (state.mode === "server" ? "已重新載入對話內容。" : "")
+        : "⚠️ 無法連線伺服器，訊息可能沒有送出。", "err");
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") showNotice(ctx.bubble, "⚠️ " + e.message, "err");
+  } finally {
+    ctx.bubble.querySelector(".typing")?.remove();
+    ctx.reconnNotice?.remove();
+    if (!ctx.bubble.children.length) ctx.bubble.closest(".msg").remove();
+    setBusy(false);
+    state.runId = null; state.abort = null; state.streamCtx = null;
+    if (state.mode === "browser" && ctx.sid && (ctx.ended || ctx.lost)) await KV.del("run:" + ctx.sid).catch(() => {});
+    await loadSessions();
+    const s = state.sessions.find((x) => x.id === state.currentSessionId);
+    if (s) $("#chatTitle").textContent = s.title || "對話";
+    // 中途斷線過 / 是接回的任務：以已保存的內容（伺服器：資料庫；瀏覽器：IndexedDB）重畫，保證完整且不重複
+    if (ctx.sid && (ctx.reconnected || ctx.lost || ctx.attached) && state.currentSessionId === ctx.sid) {
+      try { const d = await S.getHistory(ctx.sid); renderHistory(d.messages || []); } catch { /* 忽略 */ }
+    }
+    loadHealth();
+    if (!$("#sidePanel").classList.contains("hidden")) loadFiles();
+    autoScroll();
+  }
+}
 async function send() {
   if (state.streaming) return stopRun();
   const input = $("#input");
@@ -1445,59 +1789,39 @@ async function send() {
   let body;
   try { body = await S.chatBody(text); }
   catch (e) { alert(e.message); return; }
+  body.run_id = newRunId();   // 先決定 run_id：連 run_started 都沒收到也能續傳
   input.value = ""; input.style.height = "auto";
-  setBusy(true);
   showMessages();
   addText(newBubble("user"), text);
-  const ctx = { bubble: newBubble("assistant"), text: null, acc: "", cards: {}, sid: body.session_id || null, ended: false };
+  const ctx = newStreamCtx(newBubble("assistant"), body.session_id, body.run_id, 0);
   ctx.bubble.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
   autoScroll(true);
-  state.abort = new AbortController();
-  try {
-    const resp = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: J(body), signal: state.abort.signal });
-    if (resp.status === 401) { location.href = "/login"; throw new Error("需要登入"); }
-    if (!resp.ok) {
-      let msg; try { msg = (await resp.json()).detail; } catch { msg = resp.statusText; }
-      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
-    }
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) >= 0) {
-        const raw = buf.slice(0, idx); buf = buf.slice(idx + 2);
-        const line = raw.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
-        if (!line) continue;   // keepalive 註解
-        let ev; try { ev = JSON.parse(line); } catch { continue; }
-        await handleEvent(ev, ctx);
-      }
-    }
-  } catch (e) {
-    if (e.name !== "AbortError") showNotice(ctx.bubble, "⚠️ " + e.message, "err");
-  } finally {
-    ctx.bubble.querySelector(".typing")?.remove();
-    if (!ctx.bubble.children.length) ctx.bubble.closest(".msg").remove();
-    setBusy(false);
-    state.runId = null; state.abort = null;
-    await loadSessions();
-    const s = state.sessions.find((x) => x.id === state.currentSessionId);
-    if (s) $("#chatTitle").textContent = s.title || "對話";
-    loadHealth();
-    if (!$("#sidePanel").classList.contains("hidden")) loadFiles();
-    autoScroll();
-  }
+  await streamInto(ctx, () => fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: J(body), signal: state.abort.signal, cache: "no-store" }));
+}
+// 打開對話時接回執行中的任務（伺服器模式由 history.active_run 告知；瀏覽器模式看 IndexedDB 的續傳點）
+async function attachRun(sid, runId, after) {
+  if (state.streaming || !runId) return;
+  showMessages();
+  const ctx = newStreamCtx(newBubble("assistant"), sid, runId, after);
+  ctx.gotStart = true; ctx.attached = true;
+  ctx.bubble.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
+  autoScroll(true);
+  await streamInto(ctx, () => fetch(`/api/runs/${runId}/events?after=${after || 0}`,
+    { signal: state.abort.signal, cache: "no-store", headers: { "Last-Event-ID": String(after || 0) } }));
 }
 async function stopRun() {
   const rid = state.runId;
+  const ctx = state.streamCtx;
   $("#sendBtn").textContent = "…";
   if (rid) { try { await api(`/api/runs/${rid}/cancel`, { method: "POST" }); } catch { /* 忽略 */ } }
-  // 伺服器會送回「已停止」事件；若 5 秒內沒結束就直接中斷連線
-  setTimeout(() => { if (state.streaming && state.abort) state.abort.abort(); }, 5000);
+  // 伺服器會送回「已停止」事件；若 5 秒內沒結束就直接中斷連線（不再續傳）
+  setTimeout(() => {
+    if (state.streaming && state.abort && state.streamCtx === ctx) {
+      if (ctx) ctx.stopped = true;
+      state.abort.abort();
+    }
+  }, 5000);
 }
 function showNotice(bubble, text, level) {
   bubble.querySelector(".typing")?.remove();
@@ -1509,9 +1833,11 @@ function showNotice(bubble, text, level) {
 }
 async function handleEvent(ev, ctx) {
   if (ev.type === "run_started") {
-    state.runId = ev.run_id;
+    state.runId = ev.run_id; ctx.runId = ev.run_id; ctx.gotStart = true;
     if (ev.session_id) { ctx.sid = ev.session_id; state.currentSessionId = ev.session_id; }
     if (ev.permission_mode) showPerm(ev.permission_mode);
+    if ("model_selected" in ev) showModel(ev.model_provider_id, ev.model_selected);
+    if (ev.model) $("#chatMeta").textContent = "模型：" + ev.model;
     return;
   }
   await S.onEvent(ev, ctx.sid);
@@ -1624,7 +1950,8 @@ async function loadProviders() {
   const d = await S.listProviders();
   state.providers = d.providers || [];
   state.default = d.default || { provider_id: "", model: "" };
-  renderProviders(); renderDefaultBox();
+  for (const pid of Object.keys(state.modelCache)) if (!state.providers.some((p) => p.id === pid)) delete state.modelCache[pid];
+  renderProviders(); renderDefaultBox(); renderModelSelect();
 }
 function renderDefaultBox() {
   const box = $("#defaultBox"), badge = $("#defaultBadge");
@@ -1645,7 +1972,7 @@ function renderDefaultBox() {
   $("#defSave").onclick = async () => {
     const m = $("#defModel").value.trim();
     if (!m) return alert("請填模型名稱");
-    try { state.default = await S.setDefault($("#defProv").value, m); renderDefaultBox(); renderProviders(); loadHealth(); }
+    try { state.default = await S.setDefault($("#defProv").value, m); renderDefaultBox(); renderProviders(); renderModelSelect(); loadHealth(); }
     catch (e) { alert(e.message); }
   };
 }
@@ -1731,6 +2058,9 @@ async function fetchModels(id) {
   try {
     const r = await S.fetchModels(id);
     state.provModels = r.models || [];
+    state.modelCache[id] = { models: state.provModels, at: Date.now() };
+    KV.get("modelCache", {}).then((c) => { c[id] = state.modelCache[id]; return KV.set("modelCache", c); }).catch(() => {});
+    renderModelSelect();
     st.textContent = `✓ 取得 ${r.count} 個模型`; st.className = "spMsg ok";
     renderModels();
   } catch (e) {
@@ -1752,7 +2082,7 @@ function renderModels() {
     return `<div class="modelItem ${isDef ? "isDefault" : ""}" data-m="${esc(m)}"><span>${isDef ? "★ " : ""}${esc(m)}</span><span class="pick">${isDef ? "目前預設" : "設為預設"}</span></div>`;
   }).join("");
   $$(".modelItem", list).forEach((el) => el.onclick = async () => {
-    try { state.default = await S.setDefault(state.modelProviderId, el.dataset.m); renderModels(); renderDefaultBox(); renderProviders(); loadHealth(); }
+    try { state.default = await S.setDefault(state.modelProviderId, el.dataset.m); renderModels(); renderDefaultBox(); renderProviders(); renderModelSelect(); loadHealth(); }
     catch (e) { alert(e.message); }
   });
 }
@@ -2003,6 +2333,9 @@ document.addEventListener("keydown", (e) => {
     await loadHealth();
     await loadAgents();
     renderTodos();
+    try { const d = await S.listProviders(); state.providers = d.providers || []; state.default = d.default || state.default; } catch { /* 忽略 */ }
+    renderModelSelect();
+    setTimeout(() => loadModelChoices(false).catch(() => {}), 1500);   // 背景預先載入模型列表（有快取就不連網）
     setInterval(loadHealth, 60000);
     input.focus();
   } catch (e) {

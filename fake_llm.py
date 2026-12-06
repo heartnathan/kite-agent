@@ -9,6 +9,8 @@
   [[echo-system]]               → 把 system prompt 原文回傳（測試注入內容）
   [[count]]                     → 回傳收到的訊息數量
   [[tools]]                     → 回傳收到的工具名稱（逗號分隔，測試權限模式隱藏工具）
+  [[chunky]]                    → 中速串流 60 個字（測試斷線續傳）
+  [[model]]                     → 回傳請求中的 model（測試聊天框模型選單 / 子代理繼承）
   ((tool:名稱 {"參數": 值}))   → 同 [[tool:…]]，可包在另一個工具參數裡交給子代理
 最後一則若是工具結果，模型會回「工具結果：…」並結束。
 """
@@ -42,7 +44,7 @@ def _chunk(delta, finish=None):
                                  ensure_ascii=False) + "\n\n"
 
 
-def _plan(messages, tools=None):
+def _plan(messages, tools=None, model=None):
     last = messages[-1] if messages else {}
     system = next((m.get("content") or "" for m in messages if m.get("role") == "system"), "")
     if last.get("role") == "tool":
@@ -56,10 +58,14 @@ def _plan(messages, tools=None):
     if "[[tools]]" in text:
         names = sorted((t.get("function") or {}).get("name", "") for t in tools or [])
         return {"text": "TOOLS:" + ",".join(names)}
+    if "[[model]]" in text:
+        return {"text": f"MODEL:{model}"}
     if "[[count]]" in text:
         return {"text": f"共 {len(messages)} 則訊息"}
     if "[[slow]]" in text:
         return {"text": "慢" * 200, "slow": True}
+    if "[[chunky]]" in text:
+        return {"text": "流" * 60, "chunky": True}
     return {"text": "你好，我是假模型。"}
 
 
@@ -80,7 +86,7 @@ async def chat(request: Request):
             {"index": 0, "message": {"role": "assistant", "content": content},
              "finish_reason": "stop"}], "usage": {"total_tokens": 2}}
 
-    plan = _plan(messages, body.get("tools"))
+    plan = _plan(messages, body.get("tools"), body.get("model"))
 
     def gen():
         if "calls" in plan:
@@ -95,10 +101,11 @@ async def chat(request: Request):
             yield _chunk({}, "tool_calls")
         else:
             text = plan["text"]
-            step = 1 if plan.get("slow") else 4
+            step = 1 if plan.get("slow") or plan.get("chunky") else 4
+            pause = 0.05 if plan.get("slow") else 0.03 if plan.get("chunky") else 0.005
             for k in range(0, len(text), step):
                 yield _chunk({"content": text[k:k + step]})
-                time.sleep(0.05 if plan.get("slow") else 0.005)
+                time.sleep(pause)
             yield _chunk({}, "stop")
         yield "data: [DONE]\n\n"
 

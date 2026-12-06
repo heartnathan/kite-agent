@@ -42,16 +42,16 @@ import permissions as perm_mod
 import skills as skills_mod
 import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
-from runctl import RUNS, ApprovalGate, CancelToken
+from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 # ---------------------------------------------------------------- 設定
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
 WORKSPACE = tools_mod.WORKSPACE
-KEEPALIVE_SEC = 15.0
+KEEPALIVE_SEC = float(os.environ.get("KITE_SSE_KEEPALIVE_SEC", "15") or 15)
 UPLOAD_MAX_BYTES = int(float(os.environ.get("KITE_UPLOAD_MAX_MB", "50") or 50) * 1024 * 1024)
 WS_TTL_SEC = float(os.environ.get("KITE_WORKSPACE_TTL_HOURS", "24") or 24) * 3600
 BROWSER_WS_ROOT = os.path.join(tempfile.gettempdir(), "kite_ws")
@@ -101,15 +101,29 @@ def _authed(request: Request) -> bool:
     return False
 
 
-if HAS_PASSWORD:
-    @app.middleware("http")
-    async def _password_auth(request: Request, call_next):
-        path = request.url.path
+class _PasswordAuth:
+    """純 ASGI 中介層（不用 BaseHTTPMiddleware）：串流回應直接傳給伺服器，
+    不經過中介層的記憶體佇列，也不會干擾斷線偵測。"""
+
+    def __init__(self, app_):
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        path = scope.get("path") or "/"
         if path in AUTH_EXEMPT or _authed(request):
-            return await call_next(request)
+            return await self.app(scope, receive, send)
         if not path.startswith("/api/"):
-            return RedirectResponse("/login", status_code=303)
-        return JSONResponse({"detail": "需要登入"}, status_code=401)
+            resp = RedirectResponse("/login", status_code=303)
+        else:
+            resp = JSONResponse({"detail": "需要登入"}, status_code=401)
+        await resp(scope, receive, send)
+
+
+if HAS_PASSWORD:
+    app.add_middleware(_PasswordAuth)
 
 
 class LoginIn(BaseModel):
@@ -262,66 +276,98 @@ def file_url_for(client_id: str | None):
     return f
 
 
-def _sse(event: dict) -> str:
-    return f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+def _sse(event: dict, seq: int | None = None) -> str:
+    """一個 SSE 事件。data 一律是單行 JSON（json.dumps 會把換行跳脫），以空白行結尾。"""
+    head = f"id: {seq}\n" if seq is not None else ""
+    return f"{head}data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
 
 
-def stream_run(run_fn, run_id: str, cancel: CancelToken, start_event: dict,
-               end_event: dict, gate_factory=None) -> StreamingResponse:
-    """背景執行緒跑 agent；事件即時轉成 SSE；閒置時送 keepalive 註解；斷線即取消。
+# 串流設計（v2.2）：
+#   執行（run）與連線脫鉤。POST /api/chat 開始一次執行，執行緒把事件寫進 RunLog（依序編號），
+#   SSE 連線只是 RunLog 的「訂閱者」。連線中斷（反向代理逾時、網路切換、手機休眠）不會停止執行，
+#   用戶端用 GET /api/runs/{run_id}/events?after=<最後收到的 seq>（或 Last-Event-ID）續傳，
+#   每個事件恰好收到一次。停止只靠明確的停止（POST /api/runs/{id}/cancel）。
+#   例外：卡在「等待核准」且超過 ORPHAN_APPROVAL_SEC 秒沒有任何用戶端連著 → 取消（核准視為拒絕）。
+#   KITE_CANCEL_ON_DISCONNECT=1 可恢復舊行為（最後一個連線中斷即停止）。
+SSE_PAD = ":" + " " * 2048 + "\n\n"     # 起始填充：讓部分會緩衝的代理立刻開始轉送
+SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, no-transform",
+    "X-Accel-Buffering": "no",
+    # 刻意不送 Connection: keep-alive —— HTTP/2 禁止逐跳標頭，部分代理 / 瀏覽器會因此斷線
+}
+ORPHAN_APPROVAL_SEC = float(os.environ.get("KITE_ORPHAN_APPROVAL_SEC", "600") or 600)
+CANCEL_ON_DISCONNECT = os.environ.get("KITE_CANCEL_ON_DISCONNECT", "").strip().lower() in ("1", "true", "yes")
+_RUN_ID_RE = re.compile(r"^run_[a-f0-9]{16,32}$")
+RUNS.orphan_grace = ORPHAN_APPROVAL_SEC
 
-    gate_factory(emit) → ApprovalGate：智能權限模式的核准閘門，run_fn(emit, gate) 會收到它。
-    等待核准期間 keepalive 照常送出；斷線 / 停止 → 取消 → 等待中的核准一律視為拒絕。
-    """
+
+def start_run(run_fn, run_id: str, cancel: CancelToken, start_event: dict,
+              end_event: dict, gate_factory=None, session_id: str | None = None) -> RunLog:
+    """開始一次執行（背景執行緒），回傳它的事件紀錄。start_event 一定是 seq 1、end_event 一定是最後一個。"""
+    log = RunLog(run_id, session_id)
+    log.append(start_event)
+    gate = gate_factory(log.append) if gate_factory else None
+
+    def worker():
+        try:
+            run_fn(log.append, gate) if gate_factory else run_fn(log.append)
+        except Exception as exc:  # noqa: BLE001
+            log.append({"type": "error", "error": f"內部錯誤：{exc}"})
+        finally:
+            RUNS.remove(run_id)
+            log.append(end_event)
+            log.finish()
+
+    RUNS.add(run_id, cancel, gate, log)
+    RUNS.start_reaper()
+    threading.Thread(target=worker, daemon=True, name=f"kite-{run_id}").start()
+    return log
+
+
+def sse_from_log(log: RunLog, after: int = 0, cancel: CancelToken | None = None) -> StreamingResponse:
+    """把 RunLog 從 after 之後的事件以 SSE 送出；執行結束（end_event 送出）後關閉連線。"""
 
     async def gen():
         loop = asyncio.get_running_loop()
-        q: asyncio.Queue = asyncio.Queue()
+        wake = asyncio.Event()
 
-        def emit(ev):
+        def notify():
             try:
-                loop.call_soon_threadsafe(q.put_nowait, ev)
-            except RuntimeError:
+                loop.call_soon_threadsafe(wake.set)
+            except RuntimeError:     # 事件迴圈已關閉
                 pass
 
-        gate = gate_factory(emit) if gate_factory else None
-
-        def worker():
-            try:
-                run_fn(emit, gate) if gate_factory else run_fn(emit)
-            except Exception as exc:  # noqa: BLE001
-                emit({"type": "error", "error": f"內部錯誤：{exc}"})
-            finally:
-                RUNS.remove(run_id)
-                emit(None)
-
-        RUNS.add(run_id, cancel, gate)
+        log.attach(notify)
         finished = False
-        # 起始填充：讓部分會緩衝的代理立刻開始轉送
-        yield ":" + " " * 2048 + "\n\n"
-        yield _sse(start_event)
-        threading.Thread(target=worker, daemon=True).start()
         try:
+            yield SSE_PAD
+            cursor = after
             while True:
-                try:
-                    ev = await asyncio.wait_for(q.get(), timeout=KEEPALIVE_SEC)
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue
-                if ev is None:
+                wake.clear()
+                items, done = log.since(cursor)
+                if items:
+                    yield "".join(_sse(ev, seq) for seq, ev in items)
+                    cursor = items[-1][0]
+                if done:
                     finished = True
                     break
-                yield _sse(ev)
-            yield _sse(end_event)
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=KEEPALIVE_SEC)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
         finally:
-            if not finished:
-                cancel.cancel()   # 用戶端斷線 → 停止這次執行（含子行程）
+            log.detach(notify)
+            if CANCEL_ON_DISCONNECT and not finished and cancel is not None and log.subscribers == 0:
+                cancel.cancel()
 
-    return StreamingResponse(gen(), media_type="text/event-stream", headers={
-        "Cache-Control": "no-cache, no-transform",
-        "X-Accel-Buffering": "no",
-        "Connection": "keep-alive",
-    })
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+def stream_run(run_fn, run_id: str, cancel: CancelToken, start_event: dict,
+               end_event: dict, gate_factory=None, session_id: str | None = None) -> StreamingResponse:
+    """相容舊介面：開始執行並以 SSE 串流它的事件。"""
+    log = start_run(run_fn, run_id, cancel, start_event, end_event, gate_factory, session_id)
+    return sse_from_log(log, 0, cancel)
 
 
 # ---------------------------------------------------------------- 前端
@@ -481,6 +527,8 @@ class SessionPatch(BaseModel):
     title: str | None = Field(None, max_length=200)
     permission_mode: str | None = Field(None, pattern="^(readonly|smart|root)$")
     clear_permission_allow: bool = False     # true = 清除「本對話都允許」的操作類別
+    model: str | None = Field(None, max_length=200)          # 本對話的模型；"" = 改回跟隨全域預設
+    provider_id: str | None = Field(None, max_length=100)
 
 
 @app.patch("/api/sessions/{session_id}")
@@ -493,7 +541,16 @@ def update_session(session_id: str, body: SessionPatch):
     if body.permission_mode is not None or body.clear_permission_allow:
         d.set_session_permission(session_id, mode=body.permission_mode,
                                  allow=[] if body.clear_permission_allow else None)
-    return {"session": d.get_session(session_id), "permission": d.get_session_permission(session_id)}
+    if body.model is not None:
+        pid = (body.provider_id or "").strip()
+        if body.model.strip() and pid and not d.get_provider(pid):
+            raise HTTPException(404, "供應商不存在")
+        if body.model.strip() and not pid:
+            dp, _ = resolve_default(d)
+            pid = dp["id"] if dp else ""
+        d.set_session_model(session_id, pid, body.model)
+    return {"session": d.get_session(session_id), "permission": d.get_session_permission(session_id),
+            "model": d.get_session_model(session_id)}
 
 
 @app.get("/api/sessions/{session_id}/history")
@@ -502,7 +559,11 @@ def session_history(session_id: str):
     d = need_db()
     if not d.get_session(session_id):
         raise HTTPException(404, "session 不存在")
-    return {"messages": db_history(d, session_id), "state": d.get_session_state(session_id)}
+    # 先取執行中任務的快照、再讀歷史：resume_after 之前的訊息一定已在歷史裡
+    lg = RUNS.active_for_session(session_id)
+    active = {"run_id": lg.run_id, "resume_after": lg.last_message_seq} if lg else None
+    return {"messages": db_history(d, session_id), "state": d.get_session_state(session_id),
+            "active_run": active, "model": d.get_session_model(session_id)}
 
 
 @app.get("/api/sessions/{session_id}/state")
@@ -555,7 +616,12 @@ class ChatIn(BaseModel):
     # 瀏覽器模式（前端帶上所需資料，伺服器只在記憶體中使用）
     agent: dict | None = None
     provider: dict | None = None
-    model: str | None = None
+    # 模型（兩種模式皆可）：瀏覽器模式必填；伺服器模式 = 本對話選的模型（覆寫全域預設並記在對話上，
+    # "" = 清除改回預設，不送 = 沿用對話記住的或全域預設）。provider_id 指定模型屬於哪個供應商（伺服器模式）。
+    model: str | None = Field(None, max_length=200)
+    provider_id: str | None = Field(None, max_length=100)
+    # 用戶端自訂 run_id（run_ 加 16–32 個小寫十六進位字元）：連 run_started 都沒收到也能續傳
+    run_id: str | None = None
     history: list[dict] | None = None
     history_offset: int = 0
     summary: str = ""
@@ -597,9 +663,48 @@ def _clean_agent(a: dict | None) -> dict:
     return out
 
 
+def _new_run_id(requested: str | None) -> str:
+    if requested:
+        rid = str(requested).strip()
+        if not _RUN_ID_RE.match(rid):
+            raise HTTPException(400, "run_id 格式錯誤（run_ 加 16–32 個小寫十六進位字元）")
+        if RUNS.exists(rid):
+            raise HTTPException(409, "run_id 已存在")
+        return rid
+    return f"run_{uuid.uuid4().hex[:16]}"
+
+
+def _busy_check(sid: str | None):
+    if sid and RUNS.active_for_session(sid) is not None:
+        lg = RUNS.active_for_session(sid)
+        raise HTTPException(409, f"這個對話還有執行中的任務（{lg.run_id if lg else ''}），請等它結束或先停止")
+
+
+def _server_model(d, body: "ChatIn", sid: str) -> tuple[dict | None, str, dict]:
+    """伺服器模式：決定本次使用的供應商與模型（請求 > 對話記住的 > 全域預設），必要時記到對話上。"""
+    stored = d.get_session_model(sid)
+    if body.model is not None:
+        want = {"provider_id": (body.provider_id or "").strip(), "model": body.model.strip()}
+        if want["model"] and want["provider_id"] and not d.get_provider(want["provider_id"]):
+            raise HTTPException(404, "指定的供應商不存在")
+        if want["model"] and not want["provider_id"]:
+            dp, _ = resolve_default(d)
+            want["provider_id"] = dp["id"] if dp else ""
+        if want != stored:
+            d.set_session_model(sid, want["provider_id"], want["model"])
+        stored = want
+    provider, model = resolve_default(d)
+    if stored["model"]:
+        p = d.get_provider(stored["provider_id"]) if stored["provider_id"] else provider
+        if p:
+            provider, model = p, stored["model"]
+    return provider, model, stored
+
+
 @app.post("/api/chat")
-async def chat(body: ChatIn):
-    run_id = f"run_{uuid.uuid4().hex[:16]}"
+def chat(body: ChatIn):
+    # 一般 def：FastAPI 會放到執行緒池跑，資料庫（Turso HTTP）呼叫不會卡住事件迴圈與其他串流
+    run_id = _new_run_id(body.run_id)
     cancel = CancelToken()
 
     if MODE == "server":
@@ -611,6 +716,7 @@ async def chat(body: ChatIn):
             session = d.get_session(body.session_id)
             if not session or session["agent_id"] != agent["id"]:
                 raise HTTPException(404, "session 不存在或不屬於此 agent")
+            _busy_check(session["id"])
         else:
             session = d.create_session(f"se_{uuid.uuid4().hex[:12]}", agent["id"])
         sid = session["id"]
@@ -618,7 +724,7 @@ async def chat(body: ChatIn):
         pmode = _resolve_mode(body.permission_mode, stored["mode"], agent.get("default_permission_mode"))
         if pmode != stored["mode"]:
             d.set_session_permission(sid, mode=pmode)
-        provider, _model = resolve_default(d)
+        provider, model, msel = _server_model(d, body, sid)
         if provider:
             try:
                 outbound_check(provider["base_url"])
@@ -630,7 +736,7 @@ async def chat(body: ChatIn):
                                    folder_skills=[], workspace=WORKSPACE,
                                    disabled=DISABLED, file_url=file_url_for(None),
                                    url_check=outbound_check, permission_mode=pmode,
-                                   approval_gate=gate)
+                                   approval_gate=gate, provider=provider, model=model)
             run_agent(user_message=body.message, **kw)
             _auto_title(d, sid, body.message)
             d.touch_session(sid)
@@ -641,16 +747,19 @@ async def chat(body: ChatIn):
 
         return stream_run(run_fn, run_id, cancel,
                           {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE,
-                           "permission_mode": pmode},
+                           "permission_mode": pmode, "model": model or "",
+                           "provider_id": (provider or {}).get("id", ""),
+                           "model_selected": msel["model"], "model_provider_id": msel["provider_id"]},
                           {"type": "stream_end", "session_id": sid, "run_id": run_id},
-                          gate_factory=gate_factory)
+                          gate_factory=gate_factory, session_id=sid)
 
     # ---- 瀏覽器模式 ----
     prov = body.provider or {}
     base_url = str(prov.get("base_url") or "").strip()
     if not base_url:
         raise HTTPException(400, "尚未設定 LLM 供應商：請到左下角「🔌」新增供應商並設定預設模型")
-    if not body.model:
+    model = (body.model or "").strip()
+    if not model:
         raise HTTPException(400, "尚未選擇模型：請到左下角「🔌」拉取模型並設為預設")
     try:
         outbound_check(base_url)
@@ -659,6 +768,7 @@ async def chat(body: ChatIn):
     provider = {"base_url": base_url, "api_key": str(prov.get("api_key") or "")}
     agent = _clean_agent(body.agent)
     sid = body.session_id or f"se_{uuid.uuid4().hex[:12]}"
+    _busy_check(sid)
     pmode = _resolve_mode(body.permission_mode, agent.get("default_permission_mode"))
     remembered = [str(c) for c in (body.approved_categories or []) if isinstance(c, str)][:200]
     ws = workspace_for(body.client_id, required=False)
@@ -679,7 +789,7 @@ async def chat(body: ChatIn):
 
     def run_fn(emit, gate):
         store = Store(emit, todos=body.todos, memories=body.memories)
-        run_agent(provider=provider, model=body.model, agent=agent,
+        run_agent(provider=provider, model=model, agent=agent,
                   history=body.history or [], history_offset=max(0, body.history_offset),
                   summary=body.summary or "", user_message=body.message, store=store,
                   emit=emit, cancel=cancel, skills=list(sk.values()),
@@ -689,9 +799,50 @@ async def chat(body: ChatIn):
 
     return stream_run(run_fn, run_id, cancel,
                       {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE,
-                       "permission_mode": pmode},
+                       "permission_mode": pmode, "model": model},
                       {"type": "stream_end", "session_id": sid, "run_id": run_id},
-                      gate_factory=lambda emit: ApprovalGate(run_id, emit, cancel, remembered=remembered))
+                      gate_factory=lambda emit: ApprovalGate(run_id, emit, cancel, remembered=remembered),
+                      session_id=sid)
+
+
+@app.get("/api/runs/{run_id}/events")
+def run_events(run_id: str, request: Request, after: int | None = None,
+               format: str = "sse", wait: float = 25.0):
+    """續傳：從 after（或 Last-Event-ID 標頭）之後送出這次執行的事件，每個事件恰好一次。
+
+    format=sse（預設）：SSE 串流，直到執行結束。
+    format=json：長輪詢（給會整段緩衝 SSE 的代理用）—— 最多等 wait 秒，
+      回傳 {"events": [{"seq", "event"}], "next": 最後 seq, "done": 是否已送完}。
+    """
+    log = RUNS.log(run_id)
+    if log is None:
+        raise HTTPException(404, "找不到這次執行的事件紀錄（可能已過期或伺服器重新啟動）")
+    if after is None:
+        try:
+            after = int(request.headers.get("last-event-id") or 0)
+        except ValueError:
+            after = 0
+    after = max(0, after)
+    if format == "json":
+        wait = max(0.0, min(float(wait), 55.0))
+        deadline = time.time() + wait
+        ev = threading.Event()
+        log.attach(ev.set)
+        try:
+            while True:
+                ev.clear()
+                items, done = log.since(after)
+                if items or done or time.time() >= deadline:
+                    break
+                ev.wait(min(1.0, max(0.0, deadline - time.time())))
+        finally:
+            log.detach(ev.set)
+        return JSONResponse({"run_id": run_id,
+                             "events": [{"seq": q, "event": e} for q, e in items],
+                             "next": items[-1][0] if items else after,
+                             "done": bool(done)},
+                            headers={"Cache-Control": "no-store"})
+    return sse_from_log(log, after, RUNS.token(run_id))
 
 
 @app.post("/api/runs/{run_id}/cancel")

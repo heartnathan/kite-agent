@@ -407,7 +407,10 @@ class DB:
                      # 權限模式（v2.1）：agent 預設模式、每個對話記住的模式與「本對話都允許」的操作類別
                      "ALTER TABLE agents ADD COLUMN default_permission_mode TEXT",
                      "ALTER TABLE sessions ADD COLUMN permission_mode TEXT",
-                     "ALTER TABLE sessions ADD COLUMN permission_allow TEXT"):
+                     "ALTER TABLE sessions ADD COLUMN permission_allow TEXT",
+                     # 每個對話選的模型（v2.2，聊天框模型選單）；NULL = 跟隨全域預設
+                     "ALTER TABLE sessions ADD COLUMN model TEXT",
+                     "ALTER TABLE sessions ADD COLUMN model_provider_id TEXT"):
             try:
                 cur.execute(stmt)
             except Exception:  # noqa: BLE001
@@ -596,6 +599,17 @@ class DB:
             allow = []
         return {"mode": _perm_or_none(s.get("permission_mode")),
                 "allow": [str(x) for x in allow if isinstance(x, str)]}
+
+    def set_session_model(self, session_id: str, provider_id: str | None, model: str | None):
+        """記住對話選的模型；model 空白 = 清除（跟隨全域預設）。"""
+        model = (model or "").strip()[:200] or None
+        provider_id = ((provider_id or "").strip()[:100] or None) if model else None
+        self.execute("UPDATE sessions SET model = ?, model_provider_id = ? WHERE id = ?",
+                     (model, provider_id, session_id))
+
+    def get_session_model(self, session_id: str) -> dict:
+        s = self.get_session(session_id) or {}
+        return {"provider_id": s.get("model_provider_id") or "", "model": s.get("model") or ""}
 
     def delete_session(self, session_id: str):
         self.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))

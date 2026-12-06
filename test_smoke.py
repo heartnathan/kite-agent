@@ -306,6 +306,25 @@ os.environ["LIBSQL_PATH"] = old
 DB().create_agent("x", DEFAULT_AGENT)
 os.environ["LIBSQL_PATH"] = os.path.join(TMP, "unit.db")
 check("舊資料庫自動補欄位", True)
+# 舊資料庫升級：sessions 沒有 model / model_provider_id 欄位（v2.2 模型選單）
+os.makedirs(os.path.join(TMP, "mig"), exist_ok=True)
+old2 = os.path.join(TMP, "mig", "old2.db")
+cx = sqlite3.connect(old2)
+cx.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, title TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+cx.execute("INSERT INTO sessions VALUES ('se_old', 'builtin', '舊對話', 't', 't')")
+cx.commit()
+cx.close()
+os.environ["LIBSQL_PATH"] = old2
+_odb = DB()
+_before = _odb.get_session_model("se_old")
+_odb.set_session_model("se_old", "pv_x", "gpt-4o")
+check("舊資料庫補上對話模型欄位（舊對話＝跟隨預設，可設定）", _before == {"provider_id": "", "model": ""}
+      and _odb.get_session_model("se_old") == {"provider_id": "pv_x", "model": "gpt-4o"}
+      and _odb.get_session("se_old")["title"] == "舊對話")
+_odb.set_session_model("se_old", "pv_x", "")
+check("清除對話模型（空字串）", _odb.get_session_model("se_old") == {"provider_id": "", "model": ""})
+_odb.close()
+os.environ["LIBSQL_PATH"] = os.path.join(TMP, "unit.db")
 
 import httpx  # noqa: E402
 seen = {}
@@ -1016,13 +1035,38 @@ def disconnect_on_ask(ev, hc, rid):
 
 
 web.KEEPALIVE_SEC = 0.2
+RUNS_ = __import__("runctl").RUNS
+RUNS_.orphan_grace = 1.0
+t0 = time.time()
 stream_chat(PW_PORT, pbody(f'[[tool:run_shell {{"command": "rm -rf {victim}/*"}}]]'), disconnect_on_ask, headers=PH)
+time.sleep(0.3)
+check("斷線：等待核准時用戶端斷線不會立刻停止（可續傳）", disc.get("rid") in RUNS_.active())
 for _ in range(100):
-    if disc.get("rid") not in __import__("runctl").RUNS.active():
+    if disc.get("rid") not in RUNS_.active():
         break
     time.sleep(0.05)
-check("斷線：等待核准時用戶端斷線 → 視為拒絕、執行結束", disc.get("rid") and disc["rid"] not in __import__("runctl").RUNS.active()
-      and len(os.listdir(victim)) == 2)
+dlog = RUNS_.log(disc.get("rid") or "x")
+check("斷線：無人接回的核准等待超過時限 → 視為拒絕、執行結束", disc.get("rid") and disc["rid"] not in RUNS_.active()
+      and len(os.listdir(victim)) == 2 and time.time() - t0 >= 1.0
+      and dlog is not None and any(e.get("type") == "approval_result" and not e["allow"] and e["by"] == "cancel"
+                                   for _, e in dlog.since(0)[0]))
+# 斷線後接回：在核准卡片出現時斷線，再用 GET /api/runs/{id}/events 續傳並核准
+RUNS_.orphan_grace = 600.0
+victim = mk_victim()
+disc = {}
+evs1, _ = stream_chat(PW_PORT, pbody(f'[[tool:run_shell {{"command": "rm -rf {victim}/*"}}]]'), disconnect_on_ask, headers=PH)
+rid = disc.get("rid")
+last = RUNS_.log(rid).since(0)[0]
+ask_seq = [q for q, e in last if e.get("type") == "approval_request"][0]
+with httpx.Client(timeout=30, headers=PH) as hc:
+    r = hc.post(f"http://127.0.0.1:{PW_PORT}/api/runs/{rid}/approve",
+                json={"call_id": [e for e in evs1 if e["type"] == "approval_request"][0]["call_id"], "allow": True})
+    approved = r.status_code
+    rr = hc.get(f"http://127.0.0.1:{PW_PORT}/api/runs/{rid}/events", headers={"Last-Event-ID": str(ask_seq)})
+    evs2 = parse_sse(rr.text)
+check("斷線後接回：續傳從 Last-Event-ID 之後開始、核准後執行完成", approved == 200 and os.listdir(victim) == []
+      and evs2 and evs2[0]["type"] == "approval_result" and evs2[-1]["type"] == "stream_end"
+      and "approval_request" not in types_of(evs2), types_of(evs2))
 web.KEEPALIVE_SEC = 15.0
 # 其他高風險類型
 for label, msg in [
@@ -1068,6 +1112,366 @@ evs, _ = stream_chat(PW_PORT, pbody('[[tool:web_fetch {"url": "http://169.254.16
 check("root：仍受 SSRF 防護（中繼資料位址）", "封鎖" in tool_outs(evs)[0])
 check("核准 API：不存在的 run 回 404", c.post("/api/runs/run_nope/approve", json={"call_id": "x", "allow": True}).status_code == 404)
 check("/api/mode 列出權限模式", c.get("/api/mode").json()["permission_modes"] == ["readonly", "smart", "root"])
+
+# ================================================================ 串流韌性：分段 SSE / 首則訊息競態 / 斷線續傳 / 模型選單
+section("串流韌性與續傳（瀏覽器模式、有密碼）")
+import random  # noqa: E402
+import re as _re  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+RUNS_ = __import__("runctl").RUNS
+
+
+def sse_frames(text):
+    """把 SSE 原文切成 [(id, event_dict)]（保留 id，用來驗證續傳）。"""
+    out = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        sid, data = None, []
+        for line in block.split("\n"):
+            if line.startswith("id:"):
+                sid = int(line[3:].strip())
+            elif line.startswith("data:"):
+                data.append(line[5:].lstrip(" "))
+        if data:
+            out.append((sid, json.loads("\n".join(data))))
+    return out
+
+
+class IncSSE:
+    """與前端 createSSEParser 同樣規則的逐塊解析器（Python 版，給測試用）。"""
+
+    def __init__(self):
+        self.buf, self.data, self.lid, self.saw, self.out = "", [], None, False, []
+
+    def _line(self, ln):
+        if ln == "":
+            if self.saw:
+                self.out.append((self.lid, "\n".join(self.data)))
+            self.data, self.saw = [], False
+            return
+        if ln.startswith(":"):
+            return
+        f, _, v = ln.partition(":")
+        if v.startswith(" "):
+            v = v[1:]
+        if f == "data":
+            self.data.append(v)
+            self.saw = True
+        elif f == "id":
+            self.lid = v
+
+    def push(self, t):
+        self.buf += t
+        start, i, n = 0, 0, len(self.buf)
+        while i < n:
+            ch = self.buf[i]
+            if ch == "\n":
+                self._line(self.buf[start:i])
+                start = i + 1
+            elif ch == "\r":
+                if i + 1 >= n:
+                    break
+                self._line(self.buf[start:i])
+                if self.buf[i + 1] == "\n":
+                    i += 1
+                start = i + 1
+            i += 1
+        self.buf = self.buf[start:]
+
+    def end(self):
+        if self.buf:
+            self._line(self.buf.rstrip("\r"))
+            self.buf = ""
+        self._line("")
+        return self.out
+
+
+# 1) 分段 SSE：用真實伺服器的原始輸出，切成各種大小（含 1 位元組、切在 UTF-8 中間、\r\n 行尾）
+with httpx.Client(timeout=60, headers=PH) as hc:
+    _r = hc.post(f"http://127.0.0.1:{PW_PORT}/api/chat", json=pbody('[[tool:calculator {"expression": "6*7"}]]'))
+    raw_bytes = _r.content
+raw_text = raw_bytes.decode("utf-8")
+ref = [(str(i), json.dumps(e, ensure_ascii=False)) for i, e in sse_frames(raw_text)]
+check("SSE 每個事件都有遞增的 id", [int(i) for i, _ in ref] == list(range(1, len(ref) + 1)) and len(ref) > 5, [i for i, _ in ref][:10])
+check("SSE 標頭：不送 Connection 逐跳標頭（HTTP/2 代理相容）、no-transform、不壓縮",
+      "no-transform" in _r.headers.get("cache-control", "") and not _r.headers.get("content-encoding")
+      and _r.headers.get("x-accel-buffering") == "no", dict(_r.headers))
+check("SSE 標頭（ASGI 層）不含 Connection", "Connection" not in web.SSE_HEADERS and "connection" not in {k.lower() for k in web.SSE_HEADERS})
+
+
+def old_parser(chunks):
+    """v2.1 前端的解析方式（只認 \\n\\n）：回歸對照用。"""
+    buf, out = "", []
+    for ch in chunks:
+        buf += ch
+        while "\n\n" in buf:
+            raw, buf = buf.split("\n\n", 1)
+            line = "\n".join(l_[5:].strip() for l_ in raw.split("\n") if l_.startswith("data:"))
+            if line:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    return out
+
+
+check("回歸對照：舊解析器遇到 CRLF 行尾會漏掉全部事件（新解析器不會）",
+      len(old_parser([raw_text.replace("\n", "\r\n")])) == 0 and len(ref) > 5)
+
+
+def inc_parse(chunks_bytes):
+    import codecs
+    dec = codecs.getincrementaldecoder("utf-8")()
+    p = IncSSE()
+    for ch in chunks_bytes:
+        p.push(dec.decode(ch))
+    p.push(dec.decode(b"", final=True))
+    return [(i, json.dumps(json.loads(d), ensure_ascii=False)) for i, d in p.end()]
+
+
+def splits(b, mode, rnd):
+    if mode == "byte":
+        return [b[i:i + 1] for i in range(len(b))]
+    if mode == "random":
+        out, i = [], 0
+        while i < len(b):
+            k = rnd.randint(1, 37)
+            out.append(b[i:i + k])
+            i += k
+        return out
+    return [b]
+
+
+rnd = random.Random(7)
+crlf = raw_text.replace("\n", "\r\n").encode("utf-8")
+cr = raw_text.replace("\n", "\r").encode("utf-8")
+ok_all = True
+for label, src in (("LF", raw_bytes), ("CRLF", crlf), ("CR", cr)):
+    for mode in ("byte", "random", "whole"):
+        got = inc_parse(splits(src, mode, rnd))
+        if got != ref:
+            ok_all = False
+            print("   mismatch", label, mode, len(got), len(ref))
+check("逐塊解析：任意切塊（1 位元組 / 隨機 / 整段）× 行尾（LF / CRLF / CR）結果一致", ok_all)
+
+# 同一組測資跑真正的前端解析器（static/index.html 的 createSSEParser + TextDecoder{stream:true}）
+html_src = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+m = _re.search(r"function createSSEParser\(onMessage\) \{.*?\n\}\n", html_src, _re.S)
+check("前端有 createSSEParser", m is not None)
+node = _shutil.which("node")
+if node and m:
+    cases = {}
+    for label, src in (("LF", raw_bytes), ("CRLF", crlf), ("CR", cr)):
+        for mode in ("byte", "random"):
+            cases[f"{label}-{mode}"] = [list(c) for c in splits(src, mode, rnd)]
+    js = m.group(0) + r"""
+const cases = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const out = {};
+for (const [k, chunks] of Object.entries(cases)) {
+  const evs = [];
+  const p = createSSEParser((mm) => evs.push([mm.id, JSON.stringify(JSON.parse(mm.data))]));
+  const dec = new TextDecoder();
+  for (const c of chunks) p.push(dec.decode(Uint8Array.from(c), { stream: true }));
+  p.push(dec.decode()); p.end();
+  out[k] = evs;
+}
+process.stdout.write(JSON.stringify(out));
+"""
+    pr = subprocess.run([node, "-e", js], input=json.dumps(cases), capture_output=True, text=True, timeout=60)
+    res = json.loads(pr.stdout or "{}")
+    ref_js = [[i, json.dumps(json.loads(d), separators=(",", ":"), ensure_ascii=False)] for i, d in ref]
+    bad = [k for k, v in res.items() if v != ref_js]
+    check("前端 createSSEParser（node）任意切塊 × 行尾都解析一致", pr.returncode == 0 and len(res) == len(cases) and not bad,
+          (pr.stderr[:300], bad))
+else:
+    check("前端 createSSEParser（node 不在 PATH，略過 JS 執行）", True)
+
+# 前端串流迴圈（static/index.html 的 runStream / readSSE / pollJSON）以 node 實際跑一次：
+# 第一條連線在中途被「代理」切斷 → SSE 續傳兩次都被整段緩衝（收不到東西就斷）→ 自動改 JSON 長輪詢 → 完成
+_seg = _re.search(r"/\* =+ SSE 解析器 =+ \*/(.*?)async function streamInto\(", html_src, _re.S)
+check("前端有串流 / 續傳程式碼", _seg is not None)
+if node and _seg:
+    harness = r"""
+const [BASE, AUTH, BODY] = process.argv.slice(-3);
+const state = { mode: "browser", abort: new AbortController() };
+const KV = { set: async () => {}, del: async () => {} };
+const location = { href: "" };
+const document = { createElement: () => ({ remove() {}, set className(v) {}, set textContent(v) {} }) };
+function autoScroll() {}
+const log = [];
+async function handleEvent(ev, ctx) {
+  log.push([ctx.lastSeq, ev.type, ev.content || ""]);
+  if (ev.type === "run_started") { ctx.gotStart = true; ctx.runId = ev.run_id; }
+  if (ev.type === "stream_end") ctx.ended = true;
+}
+const realFetch = fetch;
+const calls = [];
+function cutAfter(resp, limit) {           // 讀到 limit 位元組後模擬連線被切斷
+  const rd = resp.body.getReader(); let n = 0;
+  return new Response(new ReadableStream({
+    async pull(c) {
+      if (n >= limit) { rd.cancel().catch(() => {}); c.error(new TypeError("network error (simulated proxy drop)")); return; }
+      const { done, value } = await rd.read();
+      if (done) { c.close(); return; }
+      n += value.length; c.enqueue(value);
+    } }), { status: resp.status, headers: resp.headers });
+}
+function bufferedDrop(resp) {              // 代理整段緩衝：什麼都沒送出就斷線
+  resp.body.cancel().catch(() => {});
+  return new Response(new ReadableStream({ start(c) { setTimeout(() => c.error(new TypeError("proxy timeout (simulated)")), 150); } }),
+    { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+let sseGets = 0;
+globalThis.fetch = async (path, opts = {}) => {
+  opts = { ...opts, headers: { ...(opts.headers || {}), Authorization: AUTH } };
+  calls.push(path.replace(/run_[0-9a-f]+/, "RID"));
+  const r = await realFetch(BASE + path, opts);
+  if (calls.length === 1) return cutAfter(r, 2600);
+  if (path.includes("/events") && !path.includes("format=json") && sseGets++ < 2) return bufferedDrop(r);
+  return r;
+};
+""" + _seg.group(1) + r"""
+(async () => {
+  const body = JSON.parse(BODY);
+  const ctx = newStreamCtx({ querySelector: () => null, appendChild() {}, children: [] }, body.session_id, body.run_id, 0);
+  await runStream(ctx, () => fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body), signal: state.abort.signal }));
+  process.stdout.write(JSON.stringify({ log, calls, ended: ctx.ended, lost: ctx.lost, lastSeq: ctx.lastSeq }));
+})().catch((e) => { process.stdout.write(JSON.stringify({ error: String(e && e.stack || e) })); });
+"""
+    rid = "run_" + os.urandom(8).hex()
+    nb = pbody("[[chunky]]", run_id=rid, session_id="se_node_" + os.urandom(4).hex())
+    if os.environ.get("KITE_DUMP_HARNESS"):
+        open(os.environ["KITE_DUMP_HARNESS"], "w").write(harness)
+    pr = subprocess.run([node, "-e", harness, f"http://127.0.0.1:{PW_PORT}", PH["Authorization"], json.dumps(nb)],
+                        capture_output=True, text=True, timeout=90)
+    res = json.loads(pr.stdout or "{}")
+    lgx = res.get("log") or []
+    seqs = [x[0] for x in lgx]
+    check("前端串流迴圈：中途斷線 → SSE 被緩衝 → 改長輪詢，最後完整收到", res.get("ended") is True and not res.get("lost")
+          and any("format=json" in u for u in res.get("calls", [])), (res.get("error") or pr.stderr[-800:], res.get("calls")))
+    check("前端串流迴圈：每個事件恰好處理一次（seq 連續）", seqs == list(range(1, len(seqs) + 1)) and len(seqs) > 60
+          and [x[1] for x in lgx].count("stream_end") == 1, seqs[:10])
+    check("前端串流迴圈：拼回的文字完整", "".join(x[2] for x in lgx if x[1] == "delta") == "流" * 60)
+else:
+    check("前端串流迴圈（node 不在 PATH，略過）", True)
+
+# 2) 首則訊息競態：事件在用戶端訂閱前就產生，晚訂閱也一個不漏
+rid = "run_" + os.urandom(8).hex()
+with httpx.Client(timeout=30, headers=PH) as hc:
+    with hc.stream("POST", f"http://127.0.0.1:{PW_PORT}/api/chat", json=pbody("你好", run_id=rid)) as resp:
+        st = resp.status_code          # 只拿到標頭就斷線，一個事件都沒讀
+    for _ in range(100):
+        if rid not in RUNS_.active():
+            break
+        time.sleep(0.05)
+    rr = hc.get(f"http://127.0.0.1:{PW_PORT}/api/runs/{rid}/events?after=0")
+fr = sse_frames(rr.text)
+evs = [e for _, e in fr]
+check("首則訊息：只收到標頭就斷線，執行照樣完成（不會被取消）", st == 200 and "cancelled" not in types_of(evs)
+      and any(e["type"] == "done" and e["content"] == "你好，我是假模型。" for e in evs), types_of(evs))
+check("首則訊息：晚訂閱從 seq 1 開始收到全部事件（run_started … stream_end）",
+      [i for i, _ in fr] == list(range(1, len(fr) + 1)) and evs[0]["type"] == "run_started" and evs[0]["run_id"] == rid
+      and evs[-1]["type"] == "stream_end" and [m_["message"]["role"] for m_ in evs if m_["type"] == "message"] == ["user", "assistant"])
+with httpx.Client(timeout=30, headers=PH) as hc:
+    r1 = hc.post(f"http://127.0.0.1:{PW_PORT}/api/chat", json=pbody("hi", run_id="run_BAD"))
+    r2 = hc.post(f"http://127.0.0.1:{PW_PORT}/api/chat", json=pbody("hi", run_id=rid))
+    r3 = hc.get(f"http://127.0.0.1:{PW_PORT}/api/runs/run_{'0' * 16}/events")
+check("用戶端 run_id：格式錯 400、重複 409、不存在的 run 續傳 404",
+      r1.status_code == 400 and r2.status_code == 409 and r3.status_code == 404, (r1.status_code, r2.status_code, r3.status_code))
+
+# RunLog 單元：先產生事件、後訂閱
+from runctl import RunLog  # noqa: E402
+lg = RunLog("run_unit", "se_unit")
+for k in range(5):
+    lg.append({"type": "delta", "content": str(k)})
+items, done = lg.since(2)
+check("RunLog.since：只回 seq > after、順序正確", [q for q, _ in items] == [3, 4, 5] and not done)
+lg.finish()
+check("RunLog：結束後不再接受事件", lg.append({"type": "x"}) == 5 and lg.since(0)[1] is True)
+
+# 3) 串流中途斷線 → 續傳：SSE（after=）→ SSE（Last-Event-ID）→ JSON 長輪詢；每個事件恰好一次
+rid = "run_" + os.urandom(8).hex()
+SID_R = "se_resume_" + os.urandom(4).hex()
+got_frames = []
+
+
+def read_some(resp, n_deltas):
+    """讀到 n_deltas 個 delta（或串流結束）就回傳。"""
+    p, dec, seen = IncSSE(), None, 0
+    import codecs
+    dec = codecs.getincrementaldecoder("utf-8")()
+    for chunk in resp.iter_bytes():
+        p.push(dec.decode(chunk))
+        while p.out:
+            i, d = p.out.pop(0)
+            ev = json.loads(d)
+            got_frames.append((int(i), ev))
+            if ev["type"] == "delta":
+                seen += 1
+            if seen >= n_deltas or ev["type"] == "stream_end":
+                return
+    p.end()
+    for i, d in p.out:
+        got_frames.append((int(i), json.loads(d)))
+
+
+with httpx.Client(timeout=30, headers=PH) as hc:
+    with hc.stream("POST", f"http://127.0.0.1:{PW_PORT}/api/chat",
+                   json=pbody("[[chunky]]", run_id=rid, session_id=SID_R)) as resp:
+        read_some(resp, 5)
+    busy = hc.post(f"http://127.0.0.1:{PW_PORT}/api/chat", json=pbody("hi", session_id=SID_R))
+    time.sleep(0.2)
+    still = rid in RUNS_.active()
+    with hc.stream("GET", f"http://127.0.0.1:{PW_PORT}/api/runs/{rid}/events?after={got_frames[-1][0]}") as resp:
+        read_some(resp, 10)
+    with hc.stream("GET", f"http://127.0.0.1:{PW_PORT}/api/runs/{rid}/events",
+                   headers={"Last-Event-ID": str(got_frames[-1][0])}) as resp:
+        read_some(resp, 10)
+    polls = 0
+    while True:
+        polls += 1
+        j = hc.get(f"http://127.0.0.1:{PW_PORT}/api/runs/{rid}/events",
+                   params={"after": got_frames[-1][0], "format": "json", "wait": 2}).json()
+        got_frames.extend((it["seq"], it["event"]) for it in j["events"])
+        if j["done"] and (not j["events"] or j["events"][-1]["event"]["type"] == "stream_end") or polls > 200:
+            break
+    again = hc.get(f"http://127.0.0.1:{PW_PORT}/api/runs/{rid}/events",
+                   params={"after": got_frames[-1][0], "format": "json", "wait": 1}).json()
+seqs = [q for q, _ in got_frames]
+evs = [e for _, e in got_frames]
+check("續傳：斷線後執行繼續（沒被取消）", still and "cancelled" not in types_of(evs), types_of(evs))
+check("續傳：同一對話執行中再送訊息 → 409", busy.status_code == 409, busy.status_code)
+check("續傳：四段連線合起來 seq 連續、沒有重複也沒有遺漏", seqs == list(range(1, len(seqs) + 1)) and len(seqs) > 60, seqs[:8])
+check("續傳：每個事件恰好一次（run_started / stream_end 各一）",
+      types_of(evs).count("run_started") == 1 and types_of(evs).count("stream_end") == 1 and evs[-1]["type"] == "stream_end")
+check("續傳：拼回的串流文字完整", "".join(e["content"] for e in evs if e["type"] == "delta") == "流" * 60)
+check("續傳：最終訊息事件含完整回覆（瀏覽器模式據此保存）",
+      [e["message"]["content"] for e in evs if e["type"] == "message" and e["message"]["role"] == "assistant"] == ["流" * 60])
+check("續傳：結束後再輪詢 → 沒有新事件、done=true", again["events"] == [] and again["done"] is True)
+
+# KITE_CANCEL_ON_DISCONNECT：舊行為（斷線即停止）仍可選
+web.CANCEL_ON_DISCONNECT = True
+rid = "run_" + os.urandom(8).hex()
+with httpx.Client(timeout=30, headers=PH) as hc:
+    with hc.stream("POST", f"http://127.0.0.1:{PW_PORT}/api/chat", json=pbody("[[slow]]", run_id=rid)) as resp:
+        got_frames = []
+        read_some(resp, 3)
+for _ in range(100):
+    if rid not in RUNS_.active():
+        break
+    time.sleep(0.05)
+web.CANCEL_ON_DISCONNECT = False
+check("KITE_CANCEL_ON_DISCONNECT=1：最後一個連線中斷即停止", rid not in RUNS_.active()
+      and any(e.get("type") == "cancelled" for _, e in RUNS_.log(rid).since(0)[0]))
+
+# 4) 模型選單：請求帶的 model 覆寫預設，子代理沿用
+evs, _ = stream_chat(PW_PORT, pbody("[[model]]", model="o3-mini"), headers=PH)
+check("模型覆寫：請求的 model 送到 LLM", done_text(evs) == "MODEL:o3-mini" and evs[0].get("model") == "o3-mini", done_text(evs))
+evs, _ = stream_chat(PW_PORT, pbody('[[tool:spawn_subagent {"task": "[[model]]"}]]', model="deepseek-chat"), headers=PH)
+check("模型覆寫：子代理沿用同一個模型", "MODEL:deepseek-chat" in (tool_outs(evs) or [""])[0], tool_outs(evs))
+
 os.environ.pop("KITE_ALLOW_PRIVATE_URLS")
 
 os.environ.pop("KITE_PASSWORD")
@@ -1240,6 +1644,55 @@ evs, _ = stream_chat(SRV_PORT, {"agent_id": "builtin", "message": f'[[tool:run_s
 check("伺服器：「都允許」只限該對話（新對話仍詢問）", "approval_request" in types_of(evs))
 c.patch(f"/api/sessions/{sid2}", json={"clear_permission_allow": True})
 check("伺服器：可清除本對話的允許清單", web.db.get_session_permission(sid2)["allow"] == [])
+# ---- 伺服器模式：首則訊息（建立 session）競態 + 續傳 + 每個對話的模型 ----
+rid = "run_" + os.urandom(8).hex()
+with httpx.Client(timeout=30, headers=SH) as hc:
+    with hc.stream("POST", f"http://127.0.0.1:{SRV_PORT}/api/chat",
+                   json={"agent_id": "builtin", "message": "[[chunky]]", "run_id": rid}) as resp:
+        st = resp.status_code
+    time.sleep(0.2)
+    lg = RUNS_.log(rid)
+    sid_r = lg.session_id
+    hist = hc.get(f"http://127.0.0.1:{SRV_PORT}/api/sessions/{sid_r}/history").json()
+    rr = hc.get(f"http://127.0.0.1:{SRV_PORT}/api/runs/{rid}/events?after=0")
+fr = sse_frames(rr.text)
+evs = [e for _, e in fr]
+check("伺服器：首則訊息（新建對話）只收到標頭就斷線也能從 seq 1 續傳",
+      st == 200 and evs[0]["type"] == "run_started" and evs[0]["session_id"] == sid_r
+      and [i for i, _ in fr] == list(range(1, len(fr) + 1)) and evs[-1]["type"] == "stream_end"
+      and "".join(e["content"] for e in evs if e["type"] == "delta") == "流" * 60, types_of(evs)[:5])
+check("伺服器：history 回報執行中的任務（供重新整理後接回）",
+      (hist.get("active_run") or {}).get("run_id") == rid and hist["active_run"]["resume_after"] >= 1, hist.get("active_run"))
+check("伺服器：最終回覆已存進資料庫（重新整理看得到完整內容）",
+      any(m["role"] == "assistant" and m["content"] == "流" * 60 for m in web.db.list_messages(sid_r)))
+check("伺服器：結束後 history 不再有 active_run",
+      c.get(f"/api/sessions/{sid_r}/history").json()["active_run"] is None)
+
+evs, _ = stream_chat(SRV_PORT, {"agent_id": "builtin", "message": "[[model]]"}, headers=SH)
+sid_m = evs[0]["session_id"]
+check("伺服器模型：未選時用全域預設", done_text(evs) == "MODEL:gpt-4o" and evs[0]["model_selected"] == "", done_text(evs))
+evs, _ = stream_chat(SRV_PORT, {"agent_id": "builtin", "session_id": sid_m, "message": "[[model]]",
+                                "model": "qwen2.5-72b-instruct", "provider_id": pv["id"]}, headers=SH)
+check("伺服器模型：請求的 model 覆寫預設並記在對話上", done_text(evs) == "MODEL:qwen2.5-72b-instruct"
+      and web.db.get_session_model(sid_m) == {"provider_id": pv["id"], "model": "qwen2.5-72b-instruct"}, done_text(evs))
+evs, _ = stream_chat(SRV_PORT, {"agent_id": "builtin", "session_id": sid_m, "message": "[[model]]"}, headers=SH)
+check("伺服器模型：同一對話下次沿用（不送 model）", done_text(evs) == "MODEL:qwen2.5-72b-instruct"
+      and evs[0]["model_selected"] == "qwen2.5-72b-instruct")
+evs, _ = stream_chat(SRV_PORT, {"agent_id": "builtin", "session_id": sid_m,
+                                "message": '[[tool:spawn_subagent {"task": "[[model]]"}]]'}, headers=SH)
+check("伺服器模型：子代理沿用對話選的模型", "MODEL:qwen2.5-72b-instruct" in (tool_outs(evs) or [""])[0], tool_outs(evs))
+check("伺服器模型：session 列表 / history 帶出模型",
+      any(s["id"] == sid_m and s["model"] == "qwen2.5-72b-instruct" for s in c.get("/api/sessions").json()["sessions"])
+      and c.get(f"/api/sessions/{sid_m}/history").json()["model"]["model"] == "qwen2.5-72b-instruct")
+r = c.patch(f"/api/sessions/{sid_m}", json={"model": "o3-mini", "provider_id": pv["id"]})
+evs, _ = stream_chat(SRV_PORT, {"agent_id": "builtin", "session_id": sid_m, "message": "[[model]]"}, headers=SH)
+check("伺服器模型：PATCH 改對話模型", r.status_code == 200 and r.json()["model"]["model"] == "o3-mini" and done_text(evs) == "MODEL:o3-mini")
+r = c.patch(f"/api/sessions/{sid_m}", json={"model": ""})
+evs, _ = stream_chat(SRV_PORT, {"agent_id": "builtin", "session_id": sid_m, "message": "[[model]]"}, headers=SH)
+check("伺服器模型：清除後回到全域預設", r.json()["model"] == {"provider_id": "", "model": ""} and done_text(evs) == "MODEL:gpt-4o")
+check("伺服器模型：不存在的供應商 → 404",
+      c.post("/api/chat", json={"agent_id": "builtin", "message": "x", "model": "m", "provider_id": "pv_nope"}).status_code == 404
+      and c.patch(f"/api/sessions/{sid_m}", json={"model": "m", "provider_id": "pv_nope"}).status_code == 404)
 c.delete(f"/api/agents/{ro_ag['id']}")
 check("刪除 MCP", c.delete(f"/api/mcp/{ms['id']}").json()["ok"])
 check("刪除 agent（連同對話）", c.delete(f"/api/agents/{ag['id']}").json()["ok"])

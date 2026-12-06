@@ -53,7 +53,29 @@
 - `memory_delete`
 - MCP 工具：`destructiveHint: true`；沒有 annotations 時，名稱含 delete / remove / drop 等字樣者
 
-被拒絕時，工具結果會告訴模型「使用者拒絕了這個操作」，模型會改用其他做法或詢問你。等待核准**不設逾時**，SSE keepalive 照常送出；按 ■ 停止或關閉頁面（用戶端斷線）都視為拒絕。「本對話都允許此類操作」以類別記住（例如 `shell:rm`、`shell:sudo`、`http:POST`、`mcp:<工具>`），只對該對話有效：伺服器模式存在 `sessions.permission_allow`，瀏覽器模式存在 IndexedDB 並在下次 `/api/chat` 以 `approved_categories` 帶上。子代理一律**繼承**父代理的權限模式（不能提權），它的核准卡片也會出現在主對話中。
+被拒絕時，工具結果會告訴模型「使用者拒絕了這個操作」，模型會改用其他做法或詢問你。等待核准**不設逾時**，SSE keepalive 照常送出；按 ■ 停止視為拒絕。v2.2 起關閉頁面 / 連線中斷**不會**立刻拒絕（任務可續傳，重新打開對話會接回核准卡片）；但若卡在等待核准、且超過 `KITE_ORPHAN_APPROVAL_SEC`（預設 600 秒）都沒有任何用戶端連著，就視為拒絕並停止。「本對話都允許此類操作」以類別記住（例如 `shell:rm`、`shell:sudo`、`http:POST`、`mcp:<工具>`），只對該對話有效：伺服器模式存在 `sessions.permission_allow`，瀏覽器模式存在 IndexedDB 並在下次 `/api/chat` 以 `approved_categories` 帶上。子代理一律**繼承**父代理的權限模式（不能提權），它的核准卡片也會出現在主對話中。
+
+## 模型選單（每個對話）
+
+輸入框旁、權限模式左邊有**模型選單**：列出所有已設定供應商的模型（用各供應商的 `/models` 拉取，快取 6 小時存在 IndexedDB；選單最後一項「⟳ 重新拉取模型列表」可強制更新；拉取失敗時仍會列出預設模型與目前選的模型）。
+
+- 「預設：…」＝跟隨設定裡的全域預設模型；選了其他模型就只影響**這個對話**，對話會記住自己的選擇。
+- 伺服器模式：記在 `sessions.model` / `sessions.model_provider_id`（舊資料庫啟動時自動補欄位，舊對話＝跟隨預設）；瀏覽器模式：記在 IndexedDB 的對話資料。
+- 送出時以 `model`（伺服器模式另帶 `provider_id`）放進 `/api/chat`，覆寫 agent / 全域預設；**子代理沿用同一個模型**。實際使用的模型會出現在 `run_started.model`。
+
+## 串流與斷線續傳（v2.2）
+
+部署在反向代理 / PaaS 後面時，SSE 連線可能被代理逾時、緩衝、切斷或改寫。v2.2 起**執行與連線脫鉤**：
+
+- `POST /api/chat` 開始一次執行（run），事件寫進伺服器記憶體中的事件紀錄，依序編號，SSE 以 `id: <seq>` 送出。連線只是「訂閱者」。
+- 連線在 `stream_end` 之前中斷 → 前端自動用 `GET /api/runs/{run_id}/events?after=<最後 seq>`（或 `Last-Event-ID` 標頭）接續，**每個事件恰好處理一次**；連續兩次 SSE 重連都收不到事件（代理整段緩衝）→ 自動改用 JSON 長輪詢（`?format=json&wait=25`）。
+- 前端在送出前就產生 `run_id`（`run_` + 16 個十六進位字元），連 `run_started` 都沒收到也能續傳。
+- **只有明確按 ■ 停止才會停止執行**；關閉分頁不會。重新打開對話會自動接回執行中的任務（伺服器模式由 `/api/sessions/{id}/history` 的 `active_run` 告知；瀏覽器模式在 IndexedDB 記住續傳點）。同一對話有任務在跑時再送訊息會回 `409`。
+- 最終回覆照常保存：伺服器模式寫進資料庫；瀏覽器模式依 `message` 事件寫進 IndexedDB。續傳過的對話結束後會依已保存的內容重畫，保證完整。
+- 想要舊行為（最後一個連線中斷就停止）：`KITE_CANCEL_ON_DISCONNECT=1`。
+- 其他修正：前端 SSE 解析器依規範逐塊緩衝（`\r\n` / `\n` / `\r` 行尾、空白行才是事件邊界、跨 chunk 的半行與多位元組字元）；不再送 `Connection: keep-alive`（HTTP/2 禁止逐跳標頭）；`Cache-Control: no-cache, no-store, no-transform`；密碼驗證改為純 ASGI 中介層（不經 `BaseHTTPMiddleware`，串流不經記憶體佇列）；`/api/chat` 改在執行緒池處理，資料庫呼叫不會卡住其他串流。
+
+限制：事件紀錄只在**單一行程**的記憶體中（執行結束後保留 15 分鐘），多個 worker / 多個實例時續傳請求必須回到同一個行程（請用單一 worker，或在代理設定黏著連線）；伺服器重新啟動後執行中的任務會消失（伺服器模式重新整理頁面仍可看到已寫入資料庫的內容）。
 
 ## 功能
 
@@ -61,7 +83,7 @@
 
 | 功能 | 說明 |
 |---|---|
-| 💬 串流對話 | OpenAI 相容 API（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive，回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache` 避免代理緩衝 |
+| 💬 串流對話 | OpenAI 相容 API（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive（`KITE_SSE_KEEPALIVE_SEC`），回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform` 避免代理緩衝；**連線中斷自動續傳**（見上方「串流與斷線續傳」） |
 | ⏱ 不設逾時 | LLM 對話請求 `timeout=None`、agent 迴圈沒有總時間上限、`run_shell` / `run_python` / MCP 呼叫預設不設逾時；用 **■ 停止按鈕**中斷（會真的殺掉子行程、關閉連線） |
 | 🔁 Agent 迴圈 | 預設最多 30 輪（可調到 500）、同一輪多個工具呼叫**平行執行**、LLM 錯誤自動重試（網路錯誤 / 429 / 5xx，指數退避）、對話過長自動摘要較早的內容 |
 | 🔧 內建工具 | 見下表 |
@@ -149,6 +171,9 @@ python test_smoke.py
 | `KITE_TOOL_OUTPUT_CHARS` | `20000` | 工具結果字數上限 |
 | `KITE_UPLOAD_MAX_MB` | `50` | 上傳大小上限 |
 | `KITE_WORKSPACE_TTL_HOURS` | `24` | 瀏覽器模式暫存工作區保留時數 |
+| `KITE_SSE_KEEPALIVE_SEC` | `15` | SSE 閒置時送 keepalive 註解的間隔（秒）；代理閒置逾時很短時可調小 |
+| `KITE_ORPHAN_APPROVAL_SEC` | `600` | 卡在等待核准、且這麼多秒沒有任何用戶端連著 → 視為拒絕並停止 |
+| `KITE_CANCEL_ON_DISCONNECT` | 空 | `1` = 舊行為：最後一個 SSE 連線中斷就停止執行（不建議，會讓續傳失效） |
 | `DATA_DIR` | `./data` | 伺服器模式工作區、`data/skills` 資料夾 |
 | `CORS_ORIGIN` | 空 | 跨來源 CORS（通常不需要） |
 
@@ -161,12 +186,13 @@ python test_smoke.py
 | GET | `/api/tools` | 兩者 | 內建工具清單與可用狀態 |
 | POST | `/api/chat` | 兩者 | 發訊息 → **SSE 串流**（見下） |
 | POST | `/api/runs/{run_id}/cancel` | 兩者 | 停止執行（中斷 LLM、殺掉子行程、中斷 MCP；等待中的核准視為拒絕） |
+| GET | `/api/runs/{run_id}/events` | 兩者 | 續傳：`?after=<seq>` 或 `Last-Event-ID` 之後的事件。預設 SSE 直到結束；`?format=json&wait=秒` = 長輪詢，回 `{"events": [{"seq", "event"}], "next", "done"}`；紀錄不存在 / 已過期 → `404` |
 | POST | `/api/runs/{run_id}/approve` | 兩者 | 回覆智能模式的核准卡片（見下） |
 | POST | `/api/llm/models`、`/api/llm/test` | 兩者 | 用請求帶來的 base_url / api_key 拉取模型、測試連線 |
 | GET/POST | `/api/agents`、PATCH/DELETE `/api/agents/{id}` | 伺服器 | Agents（含 `enabled_tools`，`null`＝全部；`default_permission_mode`：`readonly` / `smart` / `root`） |
 | GET/POST | `/api/sessions`、DELETE `/api/sessions/{id}` | 伺服器 | 對話（列表含 `permission_mode`） |
-| PATCH | `/api/sessions/{id}` | 伺服器 | 改標題、`permission_mode`；`clear_permission_allow: true` 清除「本對話都允許」清單 |
-| GET | `/api/sessions/{id}/history`、`/state`、`/messages` | 伺服器 | OpenAI 格式歷史、待辦與摘要、舊版顯示格式 |
+| PATCH | `/api/sessions/{id}` | 伺服器 | 改標題、`permission_mode`、`model` + `provider_id`（`model: ""` = 改回跟隨預設）；`clear_permission_allow: true` 清除「本對話都允許」清單 |
+| GET | `/api/sessions/{id}/history`、`/state`、`/messages` | 伺服器 | OpenAI 格式歷史（另含 `model` 與執行中任務 `active_run: {run_id, resume_after}`）、待辦與摘要、舊版顯示格式 |
 | GET/POST | `/api/providers`、PATCH/DELETE `/api/providers/{id}` | 伺服器 | 供應商（金鑰一律遮罩；PATCH 金鑰留空＝保留，`clear_api_key`＝清除） |
 | POST | `/api/providers/{id}/models`、`/test` | 伺服器 | 拉取模型、測試連線 |
 | GET/PUT | `/api/default` | 伺服器 | 預設供應商 + 模型 |
@@ -182,11 +208,13 @@ python test_smoke.py
 | GET/DELETE | `/api/files/{path}` | 需工作區 | 下載 / 刪除 |
 
 `/api/chat` 請求：
-- 伺服器模式：`{"agent_id": "...", "session_id": "可選", "message": "...", "permission_mode": "可選"}`
+- 伺服器模式：`{"agent_id": "...", "session_id": "可選", "message": "...", "permission_mode": "可選", "model": "可選", "provider_id": "可選", "run_id": "可選"}`
+- `model`（伺服器模式）：本對話的模型，覆寫全域預設並記在對話上；`""` = 改回預設；不送 = 沿用對話記住的或全域預設。`provider_id` 不送時用預設供應商。
+- `run_id`（兩種模式，可選）：用戶端自訂的執行 id（`run_` + 16–32 個小寫十六進位字元），格式錯 `400`、重複 `409`。
 - 瀏覽器模式：`{"message", "session_id", "client_id", "agent", "agents", "provider": {"base_url", "api_key"}, "model", "history", "history_offset", "summary", "todos", "memories", "skills", "builtin_skills_off", "mcp_servers", "permission_mode", "approved_categories"}`
 - `permission_mode`：`"readonly"` | `"smart"` | `"root"`。不送或無效值時依序沿用：對話記住的模式（伺服器模式）→ agent 的 `default_permission_mode` → `"smart"`。實際使用的模式會出現在 `run_started.permission_mode`。
 
-SSE 事件：`run_started`（含 `run_id`、`session_id`、`permission_mode`）→ `message`（要保存的訊息）／`delta`（逐 token）／`tool_call`／`tool_result`／`subagent_event`／`todos`／`memory_saved`／`memory_deleted`／`context_summary`／`retry`／`notice`／`approval_request`／`approval_result`／`approval_remembered` →（可能多輪）→ `done`／`error`／`cancelled` → `stream_end`。閒置時（含等待核准時）送 `: keepalive` 註解。
+SSE 事件（每個都有 `id: <seq>`，從 1 起連續編號）：`run_started`（含 `run_id`、`session_id`、`permission_mode`、`model`）→ `message`（要保存的訊息）／`delta`（逐 token）／`tool_call`／`tool_result`／`subagent_event`／`todos`／`memory_saved`／`memory_deleted`／`context_summary`／`retry`／`notice`／`approval_request`／`approval_result`／`approval_remembered` →（可能多輪）→ `done`／`error`／`cancelled` → `stream_end`。閒置時（含等待核准時）送 `: keepalive` 註解。
 
 ### 核准 API（智能模式）
 
@@ -208,7 +236,7 @@ POST /api/runs/{run_id}/approve
 - `allow`：`true` 允許、`false` 拒絕（模型會收到「使用者拒絕了這個操作」）
 - `remember`：只在 `allow=true` 時有效；本對話之後同一 `category` 不再詢問（同回合正在等待的同類呼叫也一併允許），並送出 `{"type": "approval_remembered", "category": "shell:rm"}`
 - 回應：`200 {"ok": true, "run_id", "call_id", "allow", "remember"}`；run 不存在或已結束 → `404`；`call_id` 不存在或已處理 → `409`
-- 每個核准都會有一則 `{"type": "approval_result", "call_id", "allow", "remember", "by": "user" | "cancel"}`；`/api/runs/{run_id}/cancel` 或用戶端斷線會以 `by: "cancel"`、`allow: false` 結束所有等待中的核准
+- 每個核准都會有一則 `{"type": "approval_result", "call_id", "allow", "remember", "by": "user" | "cancel"}`；`/api/runs/{run_id}/cancel`（或無人接回超過 `KITE_ORPHAN_APPROVAL_SEC`）會以 `by: "cancel"`、`allow: false` 結束所有等待中的核准
 
 ## 檔案結構
 
@@ -221,7 +249,7 @@ permissions.py    權限模式（只讀 / 智能 / root）：工具篩選、高�
 mcp_client.py     遠端 MCP 用戶端（Streamable HTTP / SSE，純 Python 實作 JSON-RPC）
 skills.py         SKILL.md / .zip 解析、資料夾匯入
 netguard.py       SSRF 防護
-runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）與執行中任務登記
+runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）、執行中任務登記與可續傳的事件紀錄（RunLog）
 db.py             Turso（HTTP API）資料層 + schema（舊資料庫自動補欄位）
 static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
 skills/           隨專案附帶的範例 skill（啟動時自動載入）
