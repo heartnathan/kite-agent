@@ -1045,10 +1045,24 @@ def _pdf_text(data: bytes) -> str:
     try:
         import io
         import pypdf  # type: ignore
-        r = pypdf.PdfReader(io.BytesIO(data))
-        return "\n\n".join(f"## 第 {i} 頁\n" + (p.extract_text() or "") for i, p in enumerate(r.pages, 1))
     except ImportError:
-        pass
+        pypdf = None
+    if pypdf is not None:
+        try:
+            r = pypdf.PdfReader(io.BytesIO(data))
+            if r.is_encrypted:
+                try:
+                    r.decrypt("")
+                except Exception:
+                    raise ValueError("PDF 有密碼保護，無法讀取")
+            text = "\n\n".join(f"## 第 {i} 頁\n" + (pg.extract_text() or "") for i, pg in enumerate(r.pages, 1))
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"PDF 損毀或格式不支援：{type(exc).__name__}")
+        if not re.sub(r"## 第 \d+ 頁|\s", "", text):
+            return text + "\n\n（這份 PDF 沒有可擷取的文字，可能是掃描圖片）"
+        return text
     exe = shutil.which("pdftotext")
     if exe:
         p = subprocess.run([exe, "-layout", "-", "-"], input=data, capture_output=True, timeout=60)

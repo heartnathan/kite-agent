@@ -2078,6 +2078,29 @@ check("刪除 agent（連同對話）", c.delete(f"/api/agents/{ag['id']}").json
 check("刪除 session", c.delete(f"/api/sessions/{sid}").json()["ok"] and not web.db.list_messages(sid))
 check("回應中從未出現完整金鑰", FULL_KEY not in c.get("/api/providers").text + c.get("/api/health").text)
 
+
+# ---- PDF 文字擷取（pypdf） ----
+def _mk_pdf(txt):
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"]
+    stream = f"BT /F1 18 Tf 20 100 Td ({txt}) Tj ET"
+    objs.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    objs.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out, offs = "%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out)); out += f"{i} 0 obj\n{o}\nendobj\n"
+    x = len(out)
+    out += f"xref\n0 {len(objs)+1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offs)
+    out += f"trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n"
+    return out.encode()
+import tools as _t
+check("PDF：pypdf 擷取文字", "Hello Kite PDF" in _t.extract_document_text(_mk_pdf("Hello Kite PDF"), "pdf"))
+try:
+    _t.extract_document_text(b"%PDF-1.4 garbage", "pdf"); _bad = False
+except ValueError:
+    _bad = True
+check("PDF：損毀檔回報 ValueError", _bad)
+
 db_mod.TursoConnection = _real_turso
 for k in ("DATABASE_URL", "TURSO_AUTH_TOKEN", "KITE_PASSWORD"):
     os.environ.pop(k, None)

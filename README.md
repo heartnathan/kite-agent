@@ -132,7 +132,7 @@
 | `delete_file` / `move_file` / `copy_file` | 刪除 / 移動、重新命名 / 複製檔案或資料夾（`copy_file` v2.4，符號連結照連結複製） |
 | `make_dir` | 建立資料夾（v2.4） |
 | `file_info` | 大小、修改時間、MIME、行數、SHA-256；資料夾的檔案數與總大小（v2.4，只讀模式可用） |
-| `read_document` | 擷取 `.docx` / `.xlsx` / `.pptx` / `.odt` / `.ods` / `.odp` 的純文字（只用 Python 標準函式庫）；`.pdf` 需伺服器有 `pypdf` 或 `pdftotext`，沒有時回報不支援（v2.4，只讀模式可用） |
+| `read_document` | 擷取 `.docx` / `.xlsx` / `.pptx` / `.odt` / `.ods` / `.odp` 的純文字（只用 Python 標準函式庫）；`.pdf` 用 `pypdf`（v2.4.1 起列入 requirements；掃描圖檔 PDF 沒有文字、有密碼的 PDF 無法讀取）（v2.4，只讀模式可用） |
 | `download_file` | 網址 → 工作區（預設存到對話資料夾），每次重新導向都做 SSRF 檢查，超過 `KITE_DOWNLOAD_MAX_MB` 即中止且不留檔（v2.4） |
 | `glob_files` / `grep_files` | 萬用字元找檔、正規表示式搜尋內容 |
 | `run_shell` / `run_python` | 在工作區執行（cwd = 目前對話資料夾），輸出頭尾截斷，預設不設逾時（可選 `timeout` 參數），停止按鈕會殺掉整個行程群組 |
