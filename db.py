@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     transport TEXT DEFAULT 'auto',
     headers TEXT DEFAULT '{}',
     enabled INTEGER DEFAULT 1,
+    trust_readonly_hints INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -410,7 +411,9 @@ class DB:
                      "ALTER TABLE sessions ADD COLUMN permission_allow TEXT",
                      # 每個對話選的模型（v2.2，聊天框模型選單）；NULL = 跟隨全域預設
                      "ALTER TABLE sessions ADD COLUMN model TEXT",
-                     "ALTER TABLE sessions ADD COLUMN model_provider_id TEXT"):
+                     "ALTER TABLE sessions ADD COLUMN model_provider_id TEXT",
+                     # MCP「信任唯讀標註」（v2.4.4）：預設不信任伺服器的 readOnlyHint
+                     "ALTER TABLE mcp_servers ADD COLUMN trust_readonly_hints INTEGER DEFAULT 0"):
             try:
                 cur.execute(stmt)
             except Exception:  # noqa: BLE001
@@ -823,6 +826,7 @@ class DB:
         except ValueError:
             r["headers"] = {}
         r["enabled"] = bool(r.get("enabled"))
+        r["trust_readonly_hints"] = bool(r.get("trust_readonly_hints"))
         return r
 
     def list_mcp(self) -> list[dict]:
@@ -836,11 +840,12 @@ class DB:
     def create_mcp(self, sid: str, cfg: dict) -> dict:
         now = _now()
         self.execute(
-            "INSERT INTO mcp_servers (id, name, url, transport, headers, enabled, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO mcp_servers (id, name, url, transport, headers, enabled, trust_readonly_hints, "
+            "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (sid, cfg["name"], cfg["url"], cfg.get("transport") or "auto",
              json.dumps(cfg.get("headers") or {}, ensure_ascii=False),
-             1 if cfg.get("enabled", True) else 0, now, now))
+             1 if cfg.get("enabled", True) else 0,
+             1 if cfg.get("trust_readonly_hints") else 0, now, now))
         return self.get_mcp(sid)
 
     def update_mcp(self, sid: str, cfg: dict) -> dict | None:
@@ -855,6 +860,9 @@ class DB:
         if cfg.get("enabled") is not None:
             fields.append("enabled = ?")
             params.append(1 if cfg["enabled"] else 0)
+        if cfg.get("trust_readonly_hints") is not None:
+            fields.append("trust_readonly_hints = ?")
+            params.append(1 if cfg["trust_readonly_hints"] else 0)
         if fields:
             fields.append("updated_at = ?")
             params += [_now(), sid]

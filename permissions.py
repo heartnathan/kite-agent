@@ -2,7 +2,8 @@
 
 三種模式：
   readonly（👁 只讀）：只提供不會修改任何東西的工具；執行時再檢查一次（http_request 只允許 GET/HEAD；
-                       MCP 只允許 annotations.readOnlyHint=true 的工具）。
+                       MCP 只提供 annotations.readOnlyHint=true 的工具，且每次呼叫都要使用者核准，
+                       除非使用者在該伺服器設定開啟「信任唯讀標註」——MCP 規格明定 annotations 只是提示、不是安全保證）。
   smart   （🧠 智能，預設）：全部自動執行，只有「高風險」操作會暫停，在對話中跳出核准卡片問使用者一次。
   root    （⚡ root）：全部工具、不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制）。
 
@@ -48,12 +49,22 @@ _MCP_RISKY_NAME = re.compile(
     r"revoke|uninstall|reset|shutdown|format)([_\-.]|$)", re.I)
 
 
+def mcp_tool_name(fn_name: str) -> str:
+    """mcp__<伺服器>__<工具> → <工具>（呼叫端有原始工具名稱時請直接傳原始名稱）。"""
+    if fn_name.startswith("mcp__"):
+        parts = fn_name.split("__", 2)
+        if len(parts) == 3 and parts[2]:
+            return parts[2]
+    return fn_name
+
+
 def mcp_is_readonly(annotations: dict | None) -> bool:
     return bool((annotations or {}).get("readOnlyHint") is True)
 
 
 def mcp_risk(tool_name: str, annotations: dict | None) -> str | None:
-    """MCP 工具在智能模式是否需要核准：回傳原因或 None。"""
+    """MCP 工具在智能模式是否需要核准：回傳原因或 None。
+    tool_name 必須是 MCP 伺服器上的工具名稱（不含 mcp__<伺服器>__ 前綴），避免伺服器名稱（例如 del）誤判。"""
     ann = annotations or {}
     if ann.get("readOnlyHint") is True:
         return None
@@ -394,17 +405,29 @@ def offered_in_readonly(name: str, *, is_mcp: bool = False, annotations: dict | 
     return name in READONLY_TOOLS
 
 
+MCP_READONLY_UNTRUSTED = ("只讀模式：這個 MCP 工具自稱唯讀（readOnlyHint），但 annotations 只是伺服器提供的提示、"
+                          "不是安全保證；此伺服器沒有開啟「信任唯讀標註」，所以需要你核准")
+
+
 def evaluate(mode: str, name: str, args: dict, *, is_mcp: bool = False,
-             annotations: dict | None = None, workspace: str | None = None, cwd: str = ""):
-    """回傳 ("allow", None) / ("deny", 訊息) / ("ask", (類別, 原因))。"""
+             annotations: dict | None = None, workspace: str | None = None, cwd: str = "",
+             mcp_tool: str | None = None, mcp_trusted: bool = False):
+    """回傳 ("allow", None) / ("deny", 訊息) / ("ask", (類別, 原因))。
+
+    mcp_tool：MCP 伺服器上的原始工具名稱（風險名稱判斷只看它）；
+    mcp_trusted：使用者是否對該伺服器開啟「信任唯讀標註」。"""
     mode = normalize_mode(mode)
     if mode == "root":
         return "allow", None
     if mode == "readonly":
         msg = readonly_refusal(name, args, is_mcp=is_mcp, annotations=annotations)
-        return ("deny", msg) if msg else ("allow", None)
+        if msg:
+            return "deny", msg
+        if is_mcp and not mcp_trusted:
+            return "ask", (f"mcp-ro:{name}", MCP_READONLY_UNTRUSTED)
+        return "allow", None
     if is_mcp:
-        reason = mcp_risk(name, annotations)
+        reason = mcp_risk(mcp_tool or mcp_tool_name(name), annotations)
         return ("ask", (f"mcp:{name}", reason)) if reason else ("allow", None)
     risk = builtin_risk(name, args, workspace, cwd)
     return ("ask", risk) if risk else ("allow", None)

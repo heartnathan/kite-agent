@@ -431,6 +431,9 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         for name, err in mcp.errors.items():
             emit({"type": "notice", "level": "warn",
                   "text": f"MCP 伺服器「{name}」無法使用：{err}"})
+        for name, warn in mcp.warnings.items():
+            emit({"type": "notice", "level": "warn",
+                  "text": f"MCP 伺服器「{name}」：{warn}"})
         mcp_specs = []
         for s in mcp.specs:
             fn = s["function"]["name"]
@@ -580,7 +583,9 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         decision, info = perm_mod.evaluate(
             mode, name, args, is_mcp=is_mcp,
             annotations=mcp.annotations.get(name) if is_mcp else None, workspace=workspace,
-            cwd=workspace_cwd)
+            cwd=workspace_cwd,
+            mcp_tool=mcp.tool_name(name) if is_mcp else None,
+            mcp_trusted=mcp.trusted_readonly(name) if is_mcp else False)
         if decision == "allow":
             return None
         if decision == "deny":

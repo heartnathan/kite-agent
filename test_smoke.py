@@ -499,6 +499,268 @@ check("403 HTML 錯誤頁轉成純文字、含方法與網址",
       msg.startswith("SSE HTTP 403（GET http://127.0.0.1") and "Your client does not have permission" in msg
       and "<" not in msg and "認證" in msg, msg)
 
+# ---- 2.4.4：MCP 連線安全與穩定性（逐項回歸測試）----
+section("遠端 MCP 2.4.4")
+import netguard as _ng  # noqa: E402
+import ipaddress as _ipa  # noqa: E402
+import httpx  # noqa: E402
+from runctl import Cancelled, run_cancellable  # noqa: E402
+
+
+def _mcp_err(fn):
+    try:
+        fn()
+        return None
+    except Exception as e:  # noqa: BLE001
+        return e
+
+
+# 對齊官方 SDK 的標頭：initialize 不送 session / 協定版本；之後送協商出的 MCP-Protocol-Version；DELETE 不帶 Content-Type
+mock_mcp.LOG.clear()
+mock_mcp.INIT_PARAMS.clear()
+r = mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": MCP_HDR})
+_posts = [e for e in mock_mcp.LOG if e["method"] == "POST"]
+_init_h = _posts[0]["h"]
+check("initialize 提出 2025-11-25、不送 Mcp-Session-Id / MCP-Protocol-Version",
+      mock_mcp.INIT_PARAMS[-1]["protocolVersion"] == "2025-11-25" and "mcp-session-id" not in _init_h
+      and "mcp-protocol-version" not in _init_h and _init_h["accept"] == "application/json, text/event-stream"
+      and _init_h["content-type"] == "application/json", _init_h)
+check("初始化後送協商出的 MCP-Protocol-Version 與 session",
+      all(e["h"].get("mcp-protocol-version") == "2025-11-25" and e["h"].get("mcp-session-id") for e in _posts[1:])
+      and r["protocol"] == "2025-11-25", [e["h"] for e in _posts[1:]])
+_dels = [e for e in mock_mcp.LOG if e["method"] == "DELETE"]
+check("關閉時 DELETE 不帶 Content-Type", _dels and "content-type" not in _dels[0]["h"], _dels)
+
+# 協定版本驗證（7）
+for _v, _ok in (("2025-06-18", True), ("2025-03-26", True), ("2024-11-05", True), ("1999-01-01", False), ("bogus", False)):
+    _e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_URL + f"?ver={_v}", "headers": MCP_HDR}))
+    check(f"協定版本 {_v} → {'接受' if _ok else '拒絕並中斷'}",
+          (_e is None) if _ok else (isinstance(_e, mcp_client.MCPProtocolError) and "協定版本" in str(_e)), _e)
+
+# JSON-RPC id 以字串回傳（3）
+r = mcp_client.test_server({"name": "m", "url": MCP_URL + "?strid=1", "headers": MCP_HDR})
+check("JSON-RPC 回應 id 是字串（\"1\"）也能對上", r["ok"] and len(r["tools"]) == len(mock_mcp.TOOLS), r.get("tools"))
+check("id 比對：數字 / 字串互通、None / bool 不誤配",
+      mcp_client._id_eq("3", 3) and mcp_client._id_eq(3, 3) and not mcp_client._id_eq(None, 1)
+      and not mcp_client._id_eq(True, 1) and not mcp_client._id_eq("4", 3))
+
+# 跨來源轉址（1）：127.0.0.1 → localhost
+mock_mcp.LOG.clear()
+_e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_BASE + "/xo/mcp",
+                                               "headers": {**MCP_HDR, "X-Api-Key": "sekrit"}}))
+check("跨來源轉址預設拒絕（清楚的錯誤）", isinstance(_e, mcp_client.MCPRedirectError) and "不同來源" in str(_e), _e)
+check("跨來源轉址被拒時，新來源完全沒收到請求", not any(e["host"].startswith("localhost") for e in mock_mcp.LOG),
+      [(e["host"], e["path"]) for e in mock_mcp.LOG])
+os.environ["KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT"] = "1"
+mock_mcp.LOG.clear()
+_e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_BASE + "/xo/mcp",
+                                               "headers": {**MCP_HDR, "X-Api-Key": "sekrit"}}))
+_lh = [e for e in mock_mcp.LOG if e["host"].startswith("localhost")]
+check("允許跨來源轉址時：新來源收不到 Authorization 與任何自訂標頭（X-Api-Key）",
+      _lh and all(not e["auth"] and "x-api-key" not in e["h"] for e in _lh) and _e is not None and "401" in str(_e),
+      ([e["h"] for e in _lh], _e))
+os.environ.pop("KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT", None)
+check("同來源判斷：scheme + host + port；只允許同主機 http→https 升級",
+      mcp_client.same_origin("http://127.0.0.1:80/a", "http://127.0.0.1/b")
+      and not mcp_client.same_origin("http://127.0.0.1:8000/mcp", "http://localhost:8000/mcp")
+      and not mcp_client.same_origin("https://a.com/mcp", "https://a.com:8443/mcp")
+      and not mcp_client.same_origin("https://a.com/mcp", "http://a.com/mcp")
+      and mcp_client.same_origin("http://a.com/mcp", "https://a.com/mcp"))
+
+# 轉址到 200 HTML（13）：不採用最終網址
+_c = mcp_client.MCPClient({"name": "m", "url": MCP_BASE + "/html200/mcp", "transport": "streamable_http",
+                           "headers": MCP_HDR})
+_e = _mcp_err(_c.connect)
+check("轉址後拿到 200 HTML：回報格式錯誤、不採用轉址後的網址",
+      isinstance(_e, mcp_client.MCPProtocolError) and "text/html" in str(_e) and _c.url == MCP_BASE + "/html200/mcp", (_e, _c.url))
+_c.close()
+
+# 總時間上限（2）：SSE 只送 keep-alive / id 永遠對不上 / 舊版 SSE 不送 endpoint
+os.environ["KITE_MCP_REQUEST_TIMEOUT_SEC"] = "1.5"
+for _q in ("hang", "wrongid"):
+    _c = mcp_client.MCPClient({"name": "m", "url": MCP_URL + f"?{_q}=1", "headers": MCP_HDR})
+    _c.connect()
+    _t0 = time.time()
+    _e = _mcp_err(_c.list_tools)
+    check(f"SSE {_q}：超過 KITE_MCP_REQUEST_TIMEOUT_SEC 就逾時（不會永遠卡住）",
+          isinstance(_e, mcp_client.MCPTimeout) and time.time() - _t0 < 4 and "逾時" in str(_e), (_e, time.time() - _t0))
+    _c.close()
+os.environ.pop("KITE_MCP_REQUEST_TIMEOUT_SEC", None)
+check("KITE_MCP_REQUEST_TIMEOUT_SEC 預設 60 秒、0 = 不限", mcp_client.request_timeout_default() == 60.0)
+os.environ["KITE_MCP_REQUEST_TIMEOUT_SEC"] = "0"
+check("KITE_MCP_REQUEST_TIMEOUT_SEC=0 → 不限", mcp_client.request_timeout_default() is None)
+os.environ.pop("KITE_MCP_REQUEST_TIMEOUT_SEC", None)
+_t0 = time.time()
+_e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_URL + "?hang=1", "headers": MCP_HDR}, timeout=2))
+check("測試連線有總時間上限（keep-alive 不會讓它卡住）", isinstance(_e, mcp_client.MCPTimeout) and time.time() - _t0 < 5
+      and _e.diagnostics and _e.diagnostics["attempts"], (_e, time.time() - _t0))
+_c = mcp_client.MCPClient({"name": "m", "url": MCP_BASE + "/hangsse", "transport": "sse"}, overall_timeout=1.5)
+_t0 = time.time()
+_e = _mcp_err(_c.connect)
+_c.close()
+check("舊版 SSE 一直不送 endpoint：逾時、讀取執行緒結束",
+      isinstance(_e, mcp_client.MCPTimeout) and time.time() - _t0 < 5 and not _c._sse_thread.is_alive(),
+      (_e, time.time() - _t0, _c._sse_thread and _c._sse_thread.is_alive()))
+
+# 伺服器端 ping（8）
+mock_mcp.CLIENT_REPLIES.clear()
+r = mcp_client.test_server({"name": "m", "url": MCP_URL + "?ping=1", "headers": MCP_HDR}, timeout=10)
+check("回覆伺服器在 SSE 串流中送來的 ping（空 result），之後正常收到結果",
+      r["ok"] and any(str(x.get("id", "")).startswith("srv-") and x.get("result") == {} for x in mock_mcp.CLIENT_REPLIES),
+      mock_mcp.CLIENT_REPLIES)
+# SSE 續傳（8）
+mock_mcp.LAST_EVENT_IDS.clear()
+with mcp_client.MCPClient({"name": "m", "url": MCP_URL + "?resume=1", "headers": MCP_HDR}) as _c:
+    _out = mcp_client.tool_result_text(_c.call_tool("add", {"a": 4, "b": 5}))
+check("SSE 串流在回應前斷線：用 GET + Last-Event-ID 續傳取得結果",
+      _out["content"] == "9" and mock_mcp.LAST_EVENT_IDS and mock_mcp.LAST_EVENT_IDS[0].startswith("ev-"),
+      (_out, mock_mcp.LAST_EVENT_IDS))
+# 停止時送 notifications/cancelled（8）
+mock_mcp.NOTIFS.clear()
+_tok = CancelToken()
+_c = mcp_client.MCPClient({"name": "m", "url": MCP_URL, "headers": MCP_HDR}, cancel=_tok)
+_c.connect()
+threading.Timer(0.4, _tok.cancel).start()
+_e = _mcp_err(lambda: run_cancellable(lambda: _c.call_tool("sleep", {"seconds": 20}), _tok))
+for _ in range(50):
+    if any(n.get("method") == "notifications/cancelled" for n in mock_mcp.NOTIFS):
+        break
+    time.sleep(0.05)
+_cn = [n for n in mock_mcp.NOTIFS if n.get("method") == "notifications/cancelled"]
+check("按停止時送 notifications/cancelled（requestId 是進行中的請求）",
+      isinstance(_e, Cancelled) and _cn and isinstance(_cn[0]["params"]["requestId"], int), (_e, mock_mcp.NOTIFS))
+_c.close()
+
+# close() 的 DELETE 走 _send（轉址處理 + 逾時）（9）
+_c = mcp_client.MCPClient({"name": "m", "url": MCP_URL, "headers": MCP_HDR})
+_c.connect()
+_c.url = MCP_BASE + "/r307/mcp"
+mock_mcp.LOG.clear()
+_c.close()
+check("close() 的 DELETE 經過轉址處理（不是直接 httpx.delete）",
+      [(e["method"], e["path"]) for e in mock_mcp.LOG] == [("DELETE", "/r307/mcp"), ("DELETE", "/mcp")]
+      and mock_mcp.LOG[-1]["h"].get("mcp-session-id"), [(e["method"], e["path"]) for e in mock_mcp.LOG])
+
+# 工具清單分頁上限 / 快取 LRU（10）
+for _p in ("inf", "same"):
+    r = mcp_client.test_server({"name": "m", "url": MCP_URL + f"?pages={_p}", "headers": MCP_HDR}, timeout=20)
+    check(f"tools/list 分頁（{_p}）超過上限時回報「已截斷」而不是默默停止",
+          r["ok"] and r.get("truncated") is True and "截斷" in r.get("warning", ""), {k: r.get(k) for k in ("truncated", "warning")})
+_mgr = mcp_client.MCPManager([{"name": "pg", "url": MCP_URL + "?pages=same", "headers": MCP_HDR}], CancelToken())
+_mgr.discover()
+check("MCPManager 把截斷記在 warnings（agent 會顯示提示）", "截斷" in _mgr.warnings.get("pg", ""), _mgr.warnings)
+_mgr.close()
+_old_max = mcp_client._TOOL_CACHE_MAX
+mcp_client._TOOL_CACHE_MAX = 5
+for _i in range(12):
+    mcp_client._cache_put(f"k{_i}", [], "")
+mcp_client._cache_get("k8")
+mcp_client._cache_put("k12", [], "")
+check("工具快取有上限（LRU 淘汰最舊、最近用過的保留）",
+      len(mcp_client._TOOL_CACHE) == 5 and "k8" in mcp_client._TOOL_CACHE and "k7" not in mcp_client._TOOL_CACHE,
+      list(mcp_client._TOOL_CACHE))
+mcp_client._TOOL_CACHE_MAX = _old_max
+mcp_client._TOOL_CACHE.clear()
+
+# 重試依例外類型（11）
+_R = mcp_client.is_retryable
+check("重試判斷：401 / 403 / JSON-RPC 錯誤 / 逾時不重試；連不上 / session 過期（404）才重試",
+      not _R(mcp_client.MCPHTTPError("x", status=401)) and not _R(mcp_client.MCPHTTPError("MCP 錯誤 x", status=403))
+      and _R(mcp_client.MCPHTTPError("x", status=404)) and not _R(mcp_client.MCPRemoteError("連線失敗"))
+      and not _R(mcp_client.MCPTimeout("x")) and _R(mcp_client.MCPConnectionError("x", retryable=True))
+      and not _R(mcp_client.MCPConnectionError("x")))
+_mgr = mcp_client.MCPManager([{"name": "m", "url": MCP_URL, "headers": MCP_HDR}], CancelToken())
+_mgr.discover()
+_mgr.call("mcp__m__echo", {"text": "1"})
+mock_mcp.SESSIONS.clear()          # 伺服器重啟：舊 session 失效 → 404
+mock_mcp.LOG.clear()
+_r = _mgr.call("mcp__m__echo", {"text": "again"})
+check("session 過期（404）自動重新初始化後成功", _r.get("content") == "echo:again", _r)
+_mgr._clients["m"].cfg["headers"] = {}          # 之後的請求會 401
+mock_mcp.SESSIONS.clear()
+mock_mcp.LOG.clear()
+_r = _mgr.call("mcp__m__echo", {"text": "x"})
+check("401 不重試（只送一次請求）", not _r["ok"] and "401" in _r["error"]
+      and [e["method"] for e in mock_mcp.LOG if e["path"] == "/mcp"].count("POST") == 1,
+      (_r, [(e["method"], e["path"]) for e in mock_mcp.LOG]))
+_mgr.close()
+
+# MCPManager 連線失敗時關閉用戶端、取消登記（6）
+_tok = CancelToken()
+_mgr = mcp_client.MCPManager([{"name": "dead", "url": "http://127.0.0.1:1/mcp"},
+                              {"name": "v", "url": MCP_URL + "?ver=1999-01-01", "headers": MCP_HDR},
+                              {"name": "lg", "url": MCP_BASE + "/hangsse", "transport": "sse"}], _tok)
+_th0 = threading.active_count()
+os.environ["KITE_MCP_REQUEST_TIMEOUT_SEC"] = "1"
+_mgr.discover()
+os.environ.pop("KITE_MCP_REQUEST_TIMEOUT_SEC", None)
+time.sleep(0.3)
+check("MCPManager 連線失敗：用戶端關閉、停止按鈕的關閉函式已取消登記、沒有殘留用戶端",
+      set(_mgr.errors) == {"dead", "v", "lg"} and not _tok._closers and not _mgr._clients, (_mgr.errors, _tok._closers))
+_mgr.close()
+
+# 環境 proxy（Part A）：預設不使用；KITE_MCP_USE_ENV_PROXY=1 才使用
+_saved = {k: os.environ.get(k) for k in mcp_client.PROXY_ENV_VARS}
+for k in mcp_client.PROXY_ENV_VARS:
+    os.environ.pop(k, None)
+os.environ["HTTP_PROXY"] = "http://127.0.0.1:9"
+os.environ["HTTPS_PROXY"] = "http://127.0.0.1:9"
+r = mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": MCP_HDR})
+check("環境有 HTTP(S)_PROXY 時預設仍直連（不經 proxy），診斷列出偵測到的變數名稱",
+      r["ok"] and r["diagnostics"]["proxy_used"] is False and "HTTP_PROXY" in r["diagnostics"]["env_proxy_vars"]
+      and r["diagnostics"]["env_proxy_enabled"] is False, r.get("diagnostics"))
+os.environ["KITE_MCP_USE_ENV_PROXY"] = "1"
+_e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": MCP_HDR}, timeout=5))
+check("KITE_MCP_USE_ENV_PROXY=1 才走環境 proxy（假 proxy → 連線失敗）",
+      isinstance(_e, mcp_client.MCPError) and "連線失敗" in str(_e) and _e.diagnostics["env_proxy_enabled"] is True, _e)
+os.environ.pop("KITE_MCP_USE_ENV_PROXY", None)
+for k, v in _saved.items():
+    if v is None:
+        os.environ.pop(k, None)
+    else:
+        os.environ[k] = v
+
+# DNS rebinding：連線層檢查並固定「實際要連的 IP」（5）
+_calls = []
+
+
+def _fake_resolver(ip):
+    def res(host):
+        _calls.append(host)
+        return [_ipa.ip_address(ip)]
+    return res
+
+
+_ht = httpx.Client(transport=_ng.pinned_transport(ip_check=lambda ip: _ng.check_ip(ip, allow_private=False),
+                                                  resolver=_fake_resolver("127.0.0.1")), trust_env=False)
+_e = _mcp_err(lambda: _ht.post(f"http://rebind.example:{MCP_PORT}/mcp", json={}))
+check("連線層：主機名稱解析成私有 IP → 擋下（不靠事前檢查）", isinstance(_e, _ng.BlockedURL), _e)
+_ht.close()
+_calls.clear()
+mock_mcp.LOG.clear()
+_ht = httpx.Client(transport=_ng.pinned_transport(ip_check=lambda ip: _ng.check_ip(ip, allow_private=True),
+                                                  resolver=_fake_resolver("127.0.0.1")), trust_env=False)
+_rr = _ht.post(f"http://rebind.example:{MCP_PORT}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+               headers=MCP_HDR)
+check("連線層：連到檢查過的 IP，但 Host 標頭仍是原主機名稱、DNS 只解析一次",
+      _rr.status_code == 200 and mock_mcp.LOG[-1]["host"] == f"rebind.example:{MCP_PORT}" and _calls == ["rebind.example"],
+      (_rr.status_code, mock_mcp.LOG[-1]["host"] if mock_mcp.LOG else None, _calls))
+_ht.close()
+_orig_resolve = _ng.resolve_ips
+_seq = iter([[_ipa.ip_address("93.184.216.34")]] + [[_ipa.ip_address("127.0.0.1")]] * 10)
+_ng.resolve_ips = lambda host: next(_seq)
+
+
+def _public_only(u):
+    _ng.check_url(u, allow_private=False)
+
+
+_public_only.ip_check = lambda ip: _ng.check_ip(ip, allow_private=False)
+_e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": f"http://rebind.example:{MCP_PORT}/mcp",
+                                               "headers": MCP_HDR}, url_check=_public_only, timeout=5))
+_ng.resolve_ips = _orig_resolve
+check("DNS rebinding：檢查時是公網 IP、連線時變 127.0.0.1 → MCP 連線被擋", _e is not None and "封鎖" in str(_e), _e)
+
 import shutil, subprocess  # noqa: E401,E402
 if shutil.which("node"):
     _html = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
@@ -828,9 +1090,17 @@ check("只讀：write_file 拒絕", E("readonly", "write_file", {})[0] == "deny"
 check("只讀：http_request GET / HEAD 允許", E("readonly", "http_request", {"method": "GET"})[0] == "allow"
       and E("readonly", "http_request", {"method": "head"})[0] == "allow")
 check("只讀：http_request POST 拒絕", E("readonly", "http_request", {"method": "POST"})[0] == "deny")
-check("只讀：MCP readOnlyHint=true 允許、其他拒絕",
-      E("readonly", "mcp__a__x", {}, is_mcp=True, annotations={"readOnlyHint": True})[0] == "allow"
-      and E("readonly", "mcp__a__y", {}, is_mcp=True, annotations={})[0] == "deny")
+check("只讀：MCP readOnlyHint=true 預設需核准（標註不是安全保證）、信任唯讀標註才免核准、其他拒絕",
+      E("readonly", "mcp__a__x", {}, is_mcp=True, annotations={"readOnlyHint": True})[0] == "ask"
+      and E("readonly", "mcp__a__x", {}, is_mcp=True, annotations={"readOnlyHint": True})[1][0] == "mcp-ro:mcp__a__x"
+      and E("readonly", "mcp__a__x", {}, is_mcp=True, annotations={"readOnlyHint": True}, mcp_trusted=True)[0] == "allow"
+      and E("readonly", "mcp__a__y", {}, is_mcp=True, annotations={})[0] == "deny"
+      and E("readonly", "mcp__a__y", {}, is_mcp=True, annotations={}, mcp_trusted=True)[0] == "deny")
+check("智能：MCP 風險名稱只看工具名稱（伺服器叫 del / remove 不會誤判）",
+      E("smart", "mcp__del__echo", {}, is_mcp=True, annotations={}, mcp_tool="echo")[0] == "allow"
+      and E("smart", "mcp__remove__echo", {}, is_mcp=True, annotations={})[0] == "allow"
+      and E("smart", "mcp__safe__delete_x", {}, is_mcp=True, annotations={}, mcp_tool="delete_x")[0] == "ask"
+      and perm.mcp_tool_name("mcp__srv__drop_table") == "drop_table")
 check("智能：一般 shell 自動、sudo 詢問", E("smart", "run_shell", {"command": "ls"})[0] == "allow"
       and E("smart", "run_shell", {"command": "sudo ls"})[0] == "ask")
 check("智能：http POST / memory_delete / 遞迴刪除 詢問", E("smart", "http_request", {"method": "post"})[0] == "ask"
@@ -1021,6 +1291,14 @@ r, evs = chat(c, "[[count]]", history=[{"role": "user", "content": "a"}, {"role"
 check("history_offset / summary 被使用", "共 4 則訊息" in [e for e in evs if e["type"] == "done"][0]["content"])
 r = c.post("/api/mcp/test", json=mcp_cfg)
 check("MCP 測試連線 API", r.json().get("ok") and len(r.json()["tools"]) == len(mock_mcp.TOOLS) and r.json()["tools"][0]["annotations"] == {"readOnlyHint": True}, r.text[:200])
+_dg = r.json().get("diagnostics") or {}
+check("MCP 測試連線 API 附「診斷」（方法 / 網址 / HTTP 版本 / 狀態 / 環境 proxy）",
+      _dg.get("attempts") and _dg["attempts"][0]["method"] == "POST" and _dg["attempts"][0]["http_version"] == "HTTP/1.1"
+      and _dg["attempts"][0]["status"] == 200 and "env_proxy_vars" in _dg and _dg.get("proxy_used") is False
+      and "t0k" not in json.dumps(_dg), _dg)
+r = c.post("/api/mcp/test", json={"name": "mock", "url": MCP_URL})
+check("MCP 測試連線 API 失敗時也附「診斷」", r.json().get("ok") is False and
+      (r.json().get("diagnostics") or {}).get("attempts", [{}])[0].get("status") == 401, r.text[:300])
 r = c.post("/api/mcp/test", json={"name": "mock", "url": MCP_URL, "auth": True, "auth_token": "Bearer t0k"})
 check("MCP 測試連線 API：認證開關 + token（瀏覽器模式）", r.json().get("ok") is True, r.text[:300])
 r = c.post("/api/mcp/test", json={"name": "mock", "url": MCP_URL, "auth": False, "headers": MCP_HDR})
@@ -1385,8 +1663,20 @@ check("只讀：MCP 只提供 readOnlyHint=true 的工具", {"mcp__mock__echo", 
     "mcp__mock__sleep", "mcp__mock__delete_item", "mcp__mock__remove_thing", "mcp__mock__update_note"}, offered)
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__delete_item {"id": "1"}]]', permission_mode="readonly", mcp_servers=[mcp_p]), headers=PH)
 check("只讀：呼叫非唯讀 MCP 工具被拒", "只讀" in tool_outs(evs)[0] and "delete_item:" not in tool_outs(evs)[0], tool_outs(evs))
-evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__echo {"text": "ro"}]]', permission_mode="readonly", mcp_servers=[mcp_p]), headers=PH)
-check("只讀：唯讀 MCP 工具可執行", "echo:ro" in tool_outs(evs)[0])
+ro_seen = []
+evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__echo {"text": "ro"}]]', permission_mode="readonly", mcp_servers=[mcp_p]),
+                     lambda ev, hc, rid: (ro_seen.append(ev), (True, False))[1], headers=PH)
+check("只讀：唯讀 MCP 工具（未信任標註）先詢問、核准後執行",
+      ro_seen and ro_seen[0]["category"] == "mcp-ro:mcp__mock__echo" and "信任唯讀標註" in ro_seen[0]["reason"]
+      and "echo:ro" in tool_outs(evs)[0], (ro_seen, tool_outs(evs)))
+evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__echo {"text": "ro"}]]', permission_mode="readonly", mcp_servers=[mcp_p]),
+                     lambda ev, hc, rid: (False, False), headers=PH)
+check("只讀：未信任標註、拒絕核准就不執行", "echo:ro" not in tool_outs(evs)[0] and "拒絕" in tool_outs(evs)[0], tool_outs(evs))
+ro_seen.clear()
+evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__echo {"text": "ro"}]]', permission_mode="readonly",
+                                    mcp_servers=[{**mcp_p, "trust_readonly_hints": True}]),
+                     lambda ev, hc, rid: (ro_seen.append(ev), (False, False))[1], headers=PH)
+check("只讀：開啟「信任唯讀標註」的伺服器，唯讀 MCP 工具直接執行", not ro_seen and "echo:ro" in tool_outs(evs)[0], tool_outs(evs))
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:spawn_subagent {"task": "[[tools]]"}]]', permission_mode="readonly"), headers=PH)
 check("子代理繼承只讀（不提供修改類工具）", "TOOLS:" in tool_outs(evs)[0] and "write_file" not in tool_outs(evs)[0]
       and "read_file" in tool_outs(evs)[0], tool_outs(evs))
@@ -2113,6 +2403,13 @@ ms = r.json()["server"]
 check("新增 MCP（標頭遮罩）", r.status_code == 201 and "t0k" not in r.text and ms["headers"]["Authorization"], r.text)
 check("MCP 拒絕 stdio（伺服器模式）", c.post("/api/mcp", json={"name": "s", "url": "http://a", "transport": "stdio"}).status_code == 400)
 check("MCP 列表不含完整標頭", "t0k" not in c.get("/api/mcp").text)
+check("MCP「信任唯讀標註」預設關閉", ms.get("trust_readonly_hints") is False, ms)
+r = c.patch(f"/api/mcp/{ms['id']}", json={"trust_readonly_hints": True})
+check("MCP「信任唯讀標註」可開啟並存入資料庫", r.json()["server"]["trust_readonly_hints"] is True
+      and web.db.get_mcp(ms["id"])["trust_readonly_hints"] is True, r.text[:300])
+r = c.patch(f"/api/mcp/{ms['id']}", json={"name": "mock"})
+check("MCP 其他欄位更新不會動到「信任唯讀標註」", r.json()["server"]["trust_readonly_hints"] is True, r.text[:200])
+c.patch(f"/api/mcp/{ms['id']}", json={"trust_readonly_hints": False})
 r = c.patch(f"/api/mcp/{ms['id']}", json={"transport": "streamable_http", "headers": ""})
 check("編輯 MCP 標頭留空＝保留", web.db.get_mcp(ms["id"])["headers"] == {"Authorization": "Bearer t0k"} and r.json()["server"]["transport"] == "streamable_http")
 check("測試已存的 MCP", c.post(f"/api/mcp/{ms['id']}/test").json()["ok"] is True)

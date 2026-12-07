@@ -1,4 +1,4 @@
-"""對外連線防護（SSRF）：擋下私有網段、迴路位址、雲端中繼資料位址。
+"""對外連線防護（SSRF）：擋下私有網段、迴路位址、雲端中繼資料位址；MCP 另用 PinnedBackend 固定連線 IP（防 DNS rebinding）。
 
 - web_fetch / http_request：兩種模式一律檢查（含每一次重新導向）。
 - LLM 供應商 / MCP 伺服器網址：一律擋雲端中繼資料位址；
@@ -77,3 +77,67 @@ def check_url(url: str, allow_private: bool = False) -> str:
 def env_allow_private() -> bool:
     return os.environ.get("KITE_ALLOW_PRIVATE_URLS", "").strip().lower() in (
         "1", "true", "yes", "on")
+
+
+def check_ip(ip, allow_private: bool = False):
+    """檢查單一 IP；不合格就 raise BlockedURL。"""
+    if isinstance(ip, str):
+        ip = ipaddress.ip_address(ip.split("%")[0])
+    plain = ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip
+    if _is_metadata(plain):
+        raise BlockedURL("禁止連線到雲端中繼資料 / link-local 位址")
+    if not allow_private and _is_private(ip):
+        raise BlockedURL(f"禁止連線到私有 / 迴路網段（{ip}）")
+
+
+# ---------------------------------------------------------------- 固定 IP 連線（防 DNS rebinding）
+
+import httpcore  # noqa: E402
+
+
+class PinnedBackend(httpcore.SyncBackend):
+    """httpcore 網路層：主機名稱只解析一次，檢查「這次解析到的 IP」後直接連那個 IP。
+
+    TLS 的 SNI 與 HTTP 的 Host 標頭仍是原本的主機名稱（由 httpcore 依網址決定，這裡只換掉 TCP 連線的目標），
+    所以憑證驗證、Google 前端 / CDN 的虛擬主機判斷都不受影響。
+    檢查與連線用同一次 DNS 結果，DNS rebinding（檢查時是公網 IP、連線時變私有 IP）無法繞過。
+    每個新連線（包含每次轉址到新主機）都會經過這裡。"""
+
+    def __init__(self, ip_check=None, resolver=None, on_connect=None):
+        super().__init__()
+        self.ip_check = ip_check          # callable(ip) -> None / raise BlockedURL
+        self.resolver = resolver or resolve_ips
+        self.on_connect = on_connect      # callable(host, ip) — 診斷用
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        try:
+            ips = self.resolver(host)
+        except BlockedURL as exc:          # DNS 失敗 → 當成連線錯誤
+            raise httpcore.ConnectError(str(exc)) from None
+        if self.ip_check:
+            for ip in ips:
+                self.ip_check(ip)
+        last = None
+        for ip in ips:
+            try:
+                stream = super().connect_tcp(str(ip), port, timeout=timeout,
+                                             local_address=local_address,
+                                             socket_options=socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last = exc
+                continue
+            if self.on_connect:
+                try:
+                    self.on_connect(host, str(ip))
+                except Exception:  # noqa: BLE001
+                    pass
+            return stream
+        raise last or httpcore.ConnectError(f"無法連線：{host}")
+
+
+def pinned_transport(ip_check=None, resolver=None, on_connect=None, **kwargs):
+    """回傳使用 PinnedBackend 的 httpx.HTTPTransport（SSL 憑證設定仍讀 SSL_CERT_FILE 等環境變數）。"""
+    import httpx
+    t = httpx.HTTPTransport(**kwargs)
+    t._pool._network_backend = PinnedBackend(ip_check, resolver, on_connect)
+    return t

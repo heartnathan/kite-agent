@@ -767,6 +767,9 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
           <div class="field inline hidden" id="mClearHdrRow" style="margin-top:4px"><input type="checkbox" id="mClearHeaders"><label for="mClearHeaders">清除已存的自訂標頭</label></div>
         </details>
         <div class="field inline"><input type="checkbox" id="mEnabled" checked><label for="mEnabled">啟用</label></div>
+        <div class="field inline"><input type="checkbox" id="mTrustRo"><label for="mTrustRo">信任唯讀標註</label></div>
+        <div class="spHint" style="margin:-4px 0 8px">預設關閉：「👁 只讀」模式下，這個伺服器標示 <code>readOnlyHint</code> 的工具每次都要你核准。
+          MCP 規格明定 annotations 只是伺服器提供的提示、不是安全保證；只有在你信任這個伺服器時才開啟（開啟後只讀模式直接執行這些工具）。</div>
         <div class="actions">
           <button class="btn" id="mCancel">取消</button>
           <button class="btn" id="mTest">🧪 測試連線</button>
@@ -3392,6 +3395,7 @@ async function loadMcp() {
         <span class="nm">🔗 ${esc(s.name)}</span><span class="tag">${esc(s.transport || "auto")}</span>
         <span class="tag ${s.enabled ? "on" : ""}">${s.enabled ? "啟用" : "停用"}</span>
         ${s.has_auth ? '<span class="tag">🔒 認證</span>' : ""}
+        ${s.trust_readonly_hints ? '<span class="tag" title="只讀模式下 readOnlyHint 工具免核准">信任唯讀標註</span>' : ""}
         <span class="acts"><button class="btn sm" data-test="${esc(s.id)}">🧪</button>
           <button class="btn sm" data-edit="${esc(s.id)}">✏️</button>
           <button class="btn sm danger" data-del="${esc(s.id)}">🗑</button></span></div>
@@ -3411,6 +3415,7 @@ async function loadMcp() {
       $("#mcpEditTitle").textContent = `編輯 MCP：${s.name}`;
       $("#mName").value = s.name; $("#mUrl").value = s.url; $("#mTransport").value = s.transport || "auto";
       $("#mHeaders").value = ""; $("#mEnabled").checked = !!s.enabled; $("#mToken").value = "";
+      $("#mTrustRo").checked = !!s.trust_readonly_hints;
       $("#mAuth").checked = !!s.has_auth; syncAuthField();
       $("#mToken").placeholder = s.has_auth ? `已儲存：${s.auth_masked}（留空＝保留原 token）` : TOKEN_PH;
       $("#mHeadersHint").textContent = hasCustom ? `目前自訂標頭：${Object.keys(custom).join("、")}（留空＝保留原標頭）` : HDR_HINT;
@@ -3425,17 +3430,42 @@ async function loadMcp() {
       el.textContent = "⏳ 測試中…"; el.className = "spMsg warn";
       try {
         const r = await S.testMcp({ name: s.name, url: s.url, transport: s.transport, headers: {} }, s.id);
-        el.textContent = r.ok ? `✓ ${r.transport}：${r.tools.length} 個工具（${r.tools.map((t) => t.name).join("、")}）` : "✗ " + r.error;
-        el.className = "spMsg " + (r.ok ? "ok" : "err");
+        showMcpTest(el, r);
       } catch (e) { el.textContent = "✗ " + e.message; el.className = "spMsg err"; }
     });
   } catch (e) { $("#mcpList").innerHTML = `<div class="spEmpty">${esc(e.message)}</div>`; }
+}
+// 測試連線結果＋「診斷」（每次 HTTP 往返的方法、網址、HTTP 版本、狀態、連線位址、是否經過環境 proxy、重點回應標頭）
+function mcpDiagHtml(d) {
+  if (!d) return "";
+  const yes = (b) => (b ? "是" : "否");
+  const lines = [
+    `Kite ${esc(d.kite_version || "")} · 傳輸：${esc(d.transport || "")} · 最終網址：${esc(d.final_url || "")}`,
+    `協定版本：提出 ${esc(d.protocol_offered || "")}${d.protocol_negotiated ? "，協商 " + esc(d.protocol_negotiated) : ""}`,
+    `環境 proxy 變數：${d.env_proxy_vars && d.env_proxy_vars.length ? esc(d.env_proxy_vars.join("、")) : "（無）"}` +
+      ` · 使用環境 proxy（KITE_MCP_USE_ENV_PROXY）：${yes(d.env_proxy_enabled)} · 這次實際經過 proxy：${yes(d.proxy_used)}` +
+      ` · 固定 IP 直連：${yes(d.ip_pinned)}`,
+  ];
+  for (const a of d.attempts || []) {
+    const rh = Object.entries(a.response_headers || {}).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("；");
+    lines.push(`${esc(a.method)} ${esc(a.url)} → <b>${esc(String(a.status))}</b>（${esc(a.http_version || "")}，連線位址 ${esc(a.server_addr || "?")}` +
+      `${a.via_proxy ? "，經過 proxy" : ""}）${rh ? "<br>　回應標頭：" + rh : ""}` +
+      `<br>　送出標頭：${esc(Object.keys(a.request_headers || {}).join("、"))}`);
+  }
+  return `<details style="margin-top:6px"><summary style="cursor:pointer">診斷</summary><div class="spHint" style="white-space:normal;line-height:1.6">${lines.join("<br>")}</div></details>`;
+}
+function showMcpTest(el, r) {
+  const head = r.ok ? `✓ ${r.transport}：${r.tools.length} 個工具（${r.tools.map((t) => t.name).join("、")}）` +
+    (r.warning ? `　⚠ ${r.warning}` : "") : "✗ " + r.error;
+  el.innerHTML = esc(head) + mcpDiagHtml(r.diagnostics);
+  el.className = "spMsg " + (r.ok ? (r.warning ? "warn" : "ok") : "err");
 }
 $("#mcpNewBtn").onclick = () => {
   state.editingMcp = null;
   $("#mcpEditTitle").textContent = "新增 MCP 伺服器";
   ["mName", "mUrl", "mHeaders", "mToken"].forEach((i) => ($("#" + i).value = ""));
   $("#mTransport").value = "auto"; $("#mEnabled").checked = true; $("#mMsg").textContent = "";
+  $("#mTrustRo").checked = false;
   $("#mAuth").checked = false; syncAuthField(); $("#mAdv").open = false;
   $("#mToken").placeholder = TOKEN_PH; $("#mHeadersHint").textContent = HDR_HINT;
   $("#mClearHeaders").checked = false; $("#mClearHdrRow").classList.add("hidden");
@@ -3446,7 +3476,7 @@ function mcpForm() {
   const auth = $("#mAuth").checked;
   const cfg = { name: $("#mName").value.trim(), url: cleanVal($("#mUrl").value), transport: $("#mTransport").value,
     headers: parseHeaders($("#mHeaders").value), auth, enabled: $("#mEnabled").checked,
-    clear_headers: $("#mClearHeaders").checked };
+    trust_readonly_hints: $("#mTrustRo").checked, clear_headers: $("#mClearHeaders").checked };
   const tok = auth ? cleanVal($("#mToken").value) : "";
   if (tok) cfg.auth_token = tok;
   return cfg;
@@ -3466,8 +3496,7 @@ $("#mTest").onclick = async () => {
   el.textContent = "⏳ 測試中…"; el.className = "spMsg warn";
   try {
     const r = await S.testMcp(mcpForm(), state.editingMcp);
-    el.textContent = r.ok ? `✓ ${r.transport}：${r.tools.length} 個工具（${r.tools.map((t) => t.name).join("、")}）` : "✗ " + r.error;
-    el.className = "spMsg " + (r.ok ? "ok" : "err");
+    showMcpTest(el, r);
   } catch (e) { el.textContent = "✗ " + e.message; el.className = "spMsg err"; }
 };
 

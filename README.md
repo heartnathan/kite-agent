@@ -32,7 +32,7 @@
 - 智能模式的高風險判斷是**盡力而為的啟發式規則**，不是沙箱；不信任的任務請用「只讀」，`run_shell` 仍應視為「完全信任」的功能。
 - 子行程的環境變數會移除看起來像密鑰的變數（`*TOKEN*`、`*PASSWORD*`、`DATABASE_URL`…），但同一容器內仍無法做到真正隔離，請把 shell 視為「完全信任」的功能。
 - API 回應**永遠不回傳完整的供應商金鑰**（只顯示 `sk-…abcd`），MCP 標頭值同樣遮罩。編輯供應商時金鑰欄留空＝保留原金鑰；要清除請勾「清除已儲存的金鑰」。
-- SSRF 防護：`web_fetch` / `http_request` 一律禁止私有、迴路、link-local、雲端中繼資料位址（每次重新導向都檢查）。瀏覽器模式且未設密碼時，LLM 供應商與 MCP 網址也禁止私有網段（`KITE_ALLOW_PRIVATE_URLS=1` 可放行，中繼資料位址仍封鎖）。
+- SSRF 防護：`web_fetch` / `http_request` 一律禁止私有、迴路、link-local、雲端中繼資料位址（每次重新導向都檢查）。瀏覽器模式且未設密碼時，LLM 供應商與 MCP 網址也禁止私有網段（`KITE_ALLOW_PRIVATE_URLS=1` 可放行，中繼資料位址仍封鎖）。MCP 連線另在連線層檢查「實際要連的 IP」並固定連到該 IP（防 DNS rebinding，見「遠端 MCP 設定 → 連線安全」）。
 
 ## 權限模式
 
@@ -40,7 +40,7 @@
 
 | 模式 | 提供給模型的工具 | 執行時 |
 |---|---|---|
-| 👁 只讀 `readonly` | 只有 `search_web`、`web_fetch`、`calculator`、`list_files`、`read_file`、`file_info`、`read_document`、`glob_files`、`grep_files`、`load_skill`、`memory_search`、`todo_write`（只更新 UI 計畫）、`spawn_subagent`（子代理同樣只讀）、`http_request`（只允許 GET / HEAD）；MCP 只提供 annotations 標示 `readOnlyHint: true` 的工具 | 執行時再檢查一次：就算模型硬叫被隱藏的工具，也會收到清楚的拒絕訊息 |
+| 👁 只讀 `readonly` | 只有 `search_web`、`web_fetch`、`calculator`、`list_files`、`read_file`、`file_info`、`read_document`、`glob_files`、`grep_files`、`load_skill`、`memory_search`、`todo_write`（只更新 UI 計畫）、`spawn_subagent`（子代理同樣只讀）、`http_request`（只允許 GET / HEAD）；MCP 只提供 annotations 標示 `readOnlyHint: true` 的工具 | 執行時再檢查一次：就算模型硬叫被隱藏的工具，也會收到清楚的拒絕訊息。**MCP 工具每次呼叫都要你核准**（v2.4.4）：MCP 規格明定 annotations 只是伺服器提供的提示、不是安全保證，惡意或有 bug 的伺服器可以把會修改資料的工具標成唯讀；只有在該伺服器設定開啟「信任唯讀標註」時，`readOnlyHint: true` 的工具才直接執行 |
 | 🧠 智能 `smart`（預設） | 全部 | 一般操作**自動執行、不詢問**；高風險操作暫停，在對話中跳出核准卡片（允許 / 拒絕，可勾「本對話都允許此類操作」） |
 | ⚡ root `root` | 全部 | 不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制） |
 
@@ -51,9 +51,9 @@
 - `delete_file`：刪除資料夾、`recursive=true` 或多個檔案
 - `http_request`：`POST` / `PUT` / `PATCH` / `DELETE`
 - `memory_delete`
-- MCP 工具：`destructiveHint: true`；沒有 annotations 時，名稱含 delete / remove / drop 等字樣者
+- MCP 工具：`destructiveHint: true`；沒有 annotations 時，**工具名稱**（不含 `mcp__<伺服器>__` 前綴，伺服器叫 `del` 不會誤判）含 delete / remove / drop 等字樣者
 
-被拒絕時，工具結果會告訴模型「使用者拒絕了這個操作」，模型會改用其他做法或詢問你。等待核准**不設逾時**，SSE keepalive 照常送出；按 ■ 停止視為拒絕。v2.2 起關閉頁面 / 連線中斷**不會**立刻拒絕（任務可續傳，重新打開對話會接回核准卡片）；但若卡在等待核准、且超過 `KITE_ORPHAN_APPROVAL_SEC`（預設 600 秒）都沒有任何用戶端連著，就視為拒絕並停止。「本對話都允許此類操作」以類別記住（例如 `shell:rm`、`shell:sudo`、`http:POST`、`mcp:<工具>`），只對該對話有效：伺服器模式存在 `sessions.permission_allow`，瀏覽器模式存在 IndexedDB 並在下次 `/api/chat` 以 `approved_categories` 帶上。子代理一律**繼承**父代理的權限模式（不能提權），它的核准卡片也會出現在主對話中。
+被拒絕時，工具結果會告訴模型「使用者拒絕了這個操作」，模型會改用其他做法或詢問你。等待核准**不設逾時**，SSE keepalive 照常送出；按 ■ 停止視為拒絕。v2.2 起關閉頁面 / 連線中斷**不會**立刻拒絕（任務可續傳，重新打開對話會接回核准卡片）；但若卡在等待核准、且超過 `KITE_ORPHAN_APPROVAL_SEC`（預設 600 秒）都沒有任何用戶端連著，就視為拒絕並停止。「本對話都允許此類操作」以類別記住（例如 `shell:rm`、`shell:sudo`、`http:POST`、`mcp:<工具>`、只讀模式的 `mcp-ro:<工具>`），只對該對話有效：伺服器模式存在 `sessions.permission_allow`，瀏覽器模式存在 IndexedDB 並在下次 `/api/chat` 以 `approved_categories` 帶上。子代理一律**繼承**父代理的權限模式（不能提權），它的核准卡片也會出現在主對話中。
 
 ## 模型選單（每個對話）
 
@@ -106,7 +106,7 @@
 | 功能 | 說明 |
 |---|---|
 | 💬 串流對話 | OpenAI 相容 API（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive（`KITE_SSE_KEEPALIVE_SEC`），回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform` 避免代理緩衝；**連線中斷自動續傳**（見上方「串流與斷線續傳」） |
-| ⏱ 不設逾時 | LLM 對話請求 `timeout=None`、agent 迴圈沒有總時間上限、`run_shell` / `run_python` / MCP 呼叫預設不設逾時；用 **■ 停止按鈕**中斷（會真的殺掉子行程、關閉連線） |
+| ⏱ 不設逾時 | LLM 對話請求 `timeout=None`、agent 迴圈沒有總時間上限、`run_shell` / `run_python` 預設不設逾時；用 **■ 停止按鈕**中斷（會真的殺掉子行程、關閉連線）。MCP 請求例外：每個請求預設最多 60 秒（`KITE_MCP_REQUEST_TIMEOUT_SEC`，設 0 = 不限），避免伺服器只送 keep-alive 時永遠卡住 |
 | 🔁 Agent 迴圈 | 預設最多 30 輪（可調到 500）、同一輪多個工具呼叫**平行執行**、LLM 錯誤自動重試（網路錯誤 / 429 / 5xx，指數退避）、對話過長自動摘要較早的內容 |
 | 🔧 內建工具 | 見下表；對話中的每個工具呼叫是一張可收合的卡片：圖示、正體中文名稱、一行參數摘要（網址 / 路徑 / 指令）、狀態（執行中轉圈 / 完成 / 失敗）與耗時；展開後顯示完整參數與結果（語法上色、長內容截斷可「顯示全部」、複製按鈕、shell 輸出用終端機樣式），產生的檔案可直接在預覽面板開啟；連續的工具呼叫自動分成一組 |
 | 🧩 Skills | `SKILL.md` 格式（front matter `name` / `description` + 本文），系統提示只放名稱與描述，agent 用 `load_skill` 取全文；可上傳 `.md` 或 `.zip`（含 SKILL.md 的資料夾，附帶文字檔一起收錄）；啟動時自動匯入 `data/skills/` 與 `skills/` 資料夾 |
@@ -171,7 +171,7 @@
 - 權限模式（只讀 / 智能 / root）只限制 agent 的工具；你在檢視器中的手動編輯不受對話權限模式影響。
 - 限制：HTML 預覽在獨立的不透明來源中執行，相對路徑的圖片 / CSS / JS 不會載入（外部網址可以）；PDF 為了讓 Chrome 內建檢視器能顯示，沒有加 CSP sandbox。
 
-## 遠端 MCP 設定（v2.4.2）
+## 遠端 MCP 設定（v2.4.4）
 
 設定 → 🔗 MCP → ＋ 新增，欄位和其他 agent 一樣：
 
@@ -181,14 +181,24 @@
 | URL | 例如 `https://example.com/mcp`；前後空白、零寬字元會自動去掉，結尾斜線照你輸入的保留 |
 | 類型 | 自動（預設）/ Streamable HTTP / SSE（舊版） |
 | 需要認證 + Token | 勾選後貼上 token，Kite 自動送 `Authorization: Bearer <token>`；貼成 `Bearer xxx` 或整行 `Authorization: Bearer xxx` 也只會送一個 Bearer。編輯時 Token 留空＝保留原本的 token；取消勾選＝移除 |
-| 自訂標頭（選填） | 收在進階區，一般不用填。每行一個 `Key: Value`（也接受全形冒號）或 JSON；名稱不分大小寫去重，空值不送，引號 / BOM / 換行會清掉。可用 `User-Agent` 覆寫預設 UA |
+| 自訂標頭（選填） | 收在進階區，一般不用填。每行一個 `Key: Value`（也接受全形冒號）或 JSON；名稱不分大小寫去重，空值不送，引號 / BOM / 換行會清掉。可用 `User-Agent` 覆寫預設 UA（`Content-Type` / `Accept` 由 Kite 固定，與官方 SDK 相同） |
+| 信任唯讀標註 | 預設關閉。關閉時「👁 只讀」模式下這個伺服器的 `readOnlyHint` 工具每次都要你核准；只有信任這個伺服器時才開啟（v2.4.4） |
 
 連線行為：
 
-- **User-Agent**：送 `Kite-Agent/<版本> (MCP client)`，不再用 httpx 預設的 `python-httpx/x`（部分主機的 WAF 會直接回 403）。
-- **轉址**：自行處理。307 / 308 照原方法重送；MCP 的 POST 遇到 301 / 302 / 303 也**重新 POST** 到新位置，不會被偷偷改成 GET；跨網域轉址不帶 `Authorization`；每個轉址目標都過 SSRF 檢查；之後的請求直接用最終網址。
+- **請求格式**：與官方 MCP TypeScript SDK 相同——HTTP/1.1 `POST`、`Content-Type: application/json`、`Accept: application/json, text/event-stream`、有 `Content-Length`（不用 chunked）；`initialize` 提出協定版本 `2025-11-25`，**不送** `Mcp-Session-Id` / `MCP-Protocol-Version`，之後的請求才送 session 與協商出的版本。User-Agent 送 `Kite-Agent/<版本> (MCP client)`（不用 httpx 預設的 `python-httpx/x`）。
+- **協定版本**：接受伺服器回覆 `2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`；其他版本會中斷連線並顯示清楚的錯誤。
+- **轉址**：自行處理。307 / 308 照原方法重送；MCP 的 POST 遇到 301 / 302 / 303 也**重新 POST** 到新位置，不會被偷偷改成 GET；每個轉址目標都過 SSRF 檢查。只有收到合法的 MCP 回應（JSON-RPC 或 SSE）後，之後的請求才改用最終網址；轉址到 200 的 HTML 頁面會回報錯誤、不採用。
+- **連線安全**（v2.4.4）：
+  - **跨來源轉址預設拒絕**：來源 = scheme + 主機 + 埠（`127.0.0.1` → `localhost` 也算不同來源；唯一例外是同一主機 `http:80` → `https:443` 升級）。Token 與所有自訂標頭只送給原本的來源，舊版 SSE 伺服器指定的訊息端點也必須同來源。設 `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT=1` 會跟隨跨來源轉址，但對新來源**一律不送** `Authorization` 與任何自訂標頭（例如 `X-Api-Key`）。
+  - **不使用環境 proxy**：預設忽略 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（Python httpx 預設會讀這些變數，Node 版 MCP 用戶端預設不讀；部署平台若設了這些變數，Kite 的 MCP 請求會被送進平台的 proxy）。真的需要經過 proxy 時設 `KITE_MCP_USE_ENV_PROXY=1`。
+  - **固定 IP（防 DNS rebinding）**：每個連線只解析一次 DNS，先檢查解析到的 IP（雲端中繼資料一律禁止；開放式瀏覽器模式另禁私有網段），再直接連那個 IP；TLS 的 SNI 與 `Host` 標頭仍是原主機名稱，所以憑證驗證與 Google 前端 / CDN 的虛擬主機判斷不受影響。每次轉址到新主機同樣適用。（啟用 `KITE_MCP_USE_ENV_PROXY=1` 時由 proxy 解析主機名稱，無法固定 IP。）
+- **時間上限**：每個請求最多 `KITE_MCP_REQUEST_TIMEOUT_SEC` 秒（預設 60；0 = 不限，只能用停止按鈕），SSE 只送 keep-alive 或回應 id 一直對不上時也會逾時；「測試連線」整體最多 30 秒，不會卡住伺服器執行緒。
+- **串流**：回覆伺服器在 SSE 中送來的 `ping`；按停止或逾時時送 `notifications/cancelled`；SSE 在收到回應前斷線且有事件 id 時，用 `GET` + `Last-Event-ID` 續傳（最多 5 次）。JSON-RPC id 以字串回傳（`"1"`）也能對上。
+- **重試**：只在連不上 / 連線被關閉，或 session 過期（404）時重新連線再試一次；401 / 403、伺服器回 JSON-RPC 錯誤、逾時都不重試。
+- **工具清單**：分頁最多 50 頁，超過（或伺服器重複回傳同一個 cursor）時會提示「工具清單已截斷」；工具快取 5 分鐘、最多 64 組設定（LRU）。
 - **自動類型**：先 POST（Streamable HTTP）初始化；只有回 400 / 404 / 405 / 406 才改試舊版 SSE（GET）。401 / 403 等不會退回。兩種都失敗時，錯誤訊息同時列出兩次嘗試。
-- **錯誤訊息**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字，例如 `MCP HTTP 403（POST https://host/mcp）：403 Forbidden Error: Forbidden …（請確認是否需要認證、Token 是否正確）`。
+- **錯誤訊息與「診斷」**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字。測試連線的結果下方有可展開的「診斷」：每一次 HTTP 往返的方法、網址、HTTP 版本、狀態碼、實際連線的位址、是否經過 proxy、偵測到哪些 proxy 環境變數（只顯示名稱）、重點回應標頭（`via`、`server`、`www-authenticate`…）與送出的標頭名稱（值遮罩）。看到 Google 前端的 `403 … Your client does not have permission to get URL /mcp` 時，代表請求在前端就被擋下、沒有到達 MCP 伺服器程式，先看診斷裡「這次實際經過 proxy」與連線位址。
 - **相容性**：舊版存在 `headers` 裡的 `Authorization` 照常使用，編輯時會顯示為「需要認證」已勾選、token 遮罩。伺服器模式（資料庫）與瀏覽器模式（IndexedDB）規則相同。
 
 ## 快速開始（本機）
@@ -240,6 +250,9 @@ python test_smoke.py
 | `KITE_DISABLE_SHELL` | 空 | `1` = 停用 `run_shell`、`run_python` |
 | `KITE_DISABLE_TOOLS` | 空 | 逗號分隔的工具名稱（可用萬用字元）全部停用 |
 | `KITE_ALLOW_PRIVATE_URLS` | 空 | `1` = 開放式瀏覽器模式也允許 LLM / MCP 連私有網段 |
+| `KITE_MCP_REQUEST_TIMEOUT_SEC` | `60` | 每個 MCP 請求的總時間上限（秒）；`0` = 不限 |
+| `KITE_MCP_USE_ENV_PROXY` | 空 | `1` = MCP 連線使用 `HTTP(S)_PROXY` / `ALL_PROXY` 環境變數（預設直連） |
+| `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT` | 空 | `1` = 跟隨跨來源轉址，但不對新來源送 Token / 自訂標頭（預設拒絕） |
 | `KITE_CONTEXT_CHARS` | `120000` | 上下文字元預算，超過就摘要 |
 | `KITE_LLM_RETRIES` / `KITE_LLM_RETRY_DELAY` | `3` / `1` | LLM 重試次數 / 起始等待秒數 |
 | `KITE_SUBAGENT_DEPTH` | `2` | 子代理最大層數 |
@@ -281,8 +294,8 @@ python test_smoke.py
 | POST | `/api/skills`、`/api/skills/upload`、`/api/skills/parse` | 兩者 | 新增 / 上傳 .md、.zip / 只解析（瀏覽器模式只解析回傳，不保存） |
 | GET/PATCH/DELETE | `/api/skills/{name}` | 伺服器 | 讀取、編輯（可改名）、啟用 / 停用、刪除 |
 | GET | `/api/skills/builtin/{name}` | 兩者 | 讀取資料夾內建 skill |
-| GET/POST | `/api/mcp`、PATCH/DELETE `/api/mcp/{id}` | 伺服器 | 遠端 MCP 伺服器（`name` / `url` / `transport` / `auth` / `auth_token` / `headers` / `clear_headers`；標頭與 token 遮罩；PATCH 的 token、標頭留空＝保留） |
-| POST | `/api/mcp/test`、`/api/mcp/{id}/test` | 兩者 / 伺服器 | 測試連線並列出工具（`/api/mcp/test` 帶 `id` 時，留空的 token / 標頭沿用已存的值） |
+| GET/POST | `/api/mcp`、PATCH/DELETE `/api/mcp/{id}` | 伺服器 | 遠端 MCP 伺服器（`name` / `url` / `transport` / `auth` / `auth_token` / `headers` / `clear_headers` / `trust_readonly_hints`；標頭與 token 遮罩；PATCH 的 token、標頭留空＝保留） |
+| POST | `/api/mcp/test`、`/api/mcp/{id}/test` | 兩者 / 伺服器 | 測試連線並列出工具（`/api/mcp/test` 帶 `id` 時，留空的 token / 標頭沿用已存的值）；成功或失敗都附 `diagnostics`，工具清單被截斷時有 `truncated` / `warning` |
 | GET/POST | `/api/memories`、DELETE `/api/memories/{id}` | 伺服器 | 長期記憶（`?q=` 搜尋） |
 | GET | `/api/files?dir=<資料夾>` | 需工作區 | 只列出一層：`dirs`、`files`；`dir=`（空字串）＝根目錄，另回傳 `root_files`（根目錄舊檔）。不帶 `dir` 則回傳全部檔案的扁平清單（相容舊版）。瀏覽器模式加 `client_id` |
 | POST | `/api/files/upload` | 需工作區 | 上傳（multipart：`files`、`client_id`、`session_id` + `session_title`＝存到該對話資料夾，或 `dir`）；目的地是根目錄 → `400` |

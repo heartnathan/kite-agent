@@ -44,7 +44,7 @@ import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.4.3"
+VERSION = "2.4.4"
 mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定
@@ -235,15 +235,33 @@ def need_db():
     return db
 
 
+def _outbound_allow_private() -> bool:
+    return MODE == "server" or HAS_PASSWORD or netguard.env_allow_private()
+
+
 def outbound_check(url: str):
     """LLM / MCP 對外網址檢查：一律擋中繼資料位址；開放式瀏覽器模式另擋私有網段。"""
-    allow_private = MODE == "server" or HAS_PASSWORD or netguard.env_allow_private()
+    allow_private = _outbound_allow_private()
     try:
         netguard.check_url(url, allow_private=allow_private)
     except netguard.BlockedURL as exc:
         raise netguard.BlockedURL(
             f"{exc}（瀏覽器模式未設密碼時不允許連線私有網段；可設定 KITE_ALLOW_PRIVATE_URLS=1）"
             if not allow_private else str(exc)) from None
+
+
+def _outbound_ip_check(ip):
+    """MCP 連線層使用：檢查「實際要連的 IP」（與 outbound_check 同一套規則），防 DNS rebinding。"""
+    allow_private = _outbound_allow_private()
+    try:
+        netguard.check_ip(ip, allow_private=allow_private)
+    except netguard.BlockedURL as exc:
+        raise netguard.BlockedURL(
+            f"{exc}（瀏覽器模式未設密碼時不允許連線私有網段；可設定 KITE_ALLOW_PRIVATE_URLS=1）"
+            if not allow_private else str(exc)) from None
+
+
+outbound_check.ip_check = _outbound_ip_check   # MCPClient / MCPManager 會自動取用
 
 
 _CID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -1180,6 +1198,7 @@ class MCPIn(BaseModel):
     auth_token: str | None = Field(None, max_length=8000)  # Kite 自動加上 Authorization: Bearer <token>
     clear_headers: bool = False         # 編輯時清除已存的自訂標頭
     enabled: bool = True
+    trust_readonly_hints: bool = False  # 「信任唯讀標註」：只讀模式下 readOnlyHint 工具免核准
     command: str | None = None    # 只為了明確拒絕 stdio
     args: list | None = None
 
@@ -1193,6 +1212,7 @@ class MCPPatch(BaseModel):
     auth_token: str | None = Field(None, max_length=8000)  # 留空 = 保留原本的 token
     clear_headers: bool = False
     enabled: bool | None = None
+    trust_readonly_hints: bool | None = None
 
 
 def _public_mcp(s: dict) -> dict:
@@ -1260,7 +1280,8 @@ def update_mcp(sid: str, body: MCPPatch):
     merged = {**cur, **data, **({"headers": hdrs} if hdrs is not None else {})}
     cfg = _validate_mcp(merged)
     try:
-        s = d.update_mcp(sid, {k: cfg[k] for k in ("name", "url", "transport", "enabled")} |
+        s = d.update_mcp(sid, {k: cfg[k] for k in ("name", "url", "transport", "enabled",
+                                                    "trust_readonly_hints")} |
                          ({"headers": cfg["headers"]} if hdrs is not None else {}))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"更新失敗：{exc}")
@@ -1275,14 +1296,20 @@ def delete_mcp(sid: str):
 
 
 def _run_mcp_test(cfg: dict) -> dict:
+    """測試連線（總時間上限 30 秒，不會讓 API 執行緒卡住）；成功或失敗都附上「診斷」。"""
+    err = None
     try:
-        return mcp_client.test_server(cfg, url_check=outbound_check)
+        return mcp_client.test_server(cfg, url_check=outbound_check, timeout=30.0)
     except netguard.BlockedURL as exc:
-        return {"ok": False, "error": f"網址被封鎖：{exc}"}
+        err, out = exc, {"ok": False, "error": f"網址被封鎖：{exc}"}
     except mcp_client.MCPError as exc:
-        return {"ok": False, "error": str(exc)}
+        err, out = exc, {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": f"連線失敗：{exc}"}
+        err, out = exc, {"ok": False, "error": f"連線失敗：{exc}"}
+    diag = getattr(err, "diagnostics", None)
+    if diag:
+        out["diagnostics"] = diag
+    return out
 
 
 @app.post("/api/mcp/{sid}/test")
