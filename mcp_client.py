@@ -19,7 +19,7 @@ import httpx
 
 from runctl import Cancelled, CancelToken, run_cancellable
 
-PROTOCOL_VERSION = "2025-03-26"
+PROTOCOL_VERSION = "2025-06-18"
 CLIENT_VERSION = "2.4.2"          # web.py 啟動時會以 VERSION 覆寫，保持一致
 CLIENT_INFO = {"name": "kite-agent", "version": CLIENT_VERSION}
 MAX_REDIRECTS = 5

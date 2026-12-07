@@ -48,7 +48,7 @@ async def handle(msg: dict):
     if rid is None:
         return None  # notification
     if method == "initialize":
-        result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+        result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
                   "serverInfo": {"name": "mock-mcp", "version": "1.0"}}
     elif method == "tools/list":
         result = {"tools": TOOLS}
