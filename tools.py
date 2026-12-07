@@ -301,6 +301,38 @@ def root_file_error(ctx: "ToolContext | None", full: str) -> dict:
     return {"ok": False, "error": f"工作區根目錄只能放資料夾，不能直接放檔案「{name}」。{hint}"}
 
 
+def not_found(ctx: "ToolContext | None", ws: str, rel: str, full: str, what: str = "檔案") -> dict:
+    """「不存在」錯誤：附上實際解析到的工作區路徑與路徑規則提示；根目錄 / 專案資料夾有同名路徑時建議它。"""
+    rel = str(rel or "")
+    shown = "/" + _rel(ws, full) if full != os.path.realpath(ws) else "/"
+    cwd = (ctx.cwd if ctx else "") or ""
+    msg = f"{what}不存在：{rel}（實際解析為工作區路徑 {shown}）。"
+    out = {"ok": False, "resolved_path": shown}
+    if cwd:
+        msg += (f"相對路徑以目前對話資料夾 /{cwd} 為準；要指工作區根目錄請以 / 開頭，"
+                f"例如 /{PROJ_DIR}/<名稱>/檔案。")
+    cands = []
+    r = rel.replace("\\", "/").lstrip("/")
+    if r and not r.startswith(".."):
+        tries = [r] if not rel.startswith("/") else []
+        if not r.startswith(PROJ_DIR + "/") and not r.startswith(CONV_DIR + "/"):
+            tries.append(f"{PROJ_DIR}/{r}")
+        for t in tries:
+            try:
+                p = safe_path(ws, t)
+            except PermissionError:
+                continue
+            if p != full and os.path.exists(p):
+                cands.append("/" + _rel(ws, p))
+    if cands:
+        msg += "找到同名路徑：" + "、".join(cands) + "，是不是要用這個？"
+        out["did_you_mean"] = cands
+    else:
+        msg += "可先用 list_files 或 glob_files 確認實際位置。"
+    out["error"] = msg
+    return out
+
+
 _BAD_NAME = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 
 
@@ -539,7 +571,7 @@ def list_files(ctx: ToolContext, path: str = ".") -> dict:
     ws = _ws(ctx)
     base = _p(ctx, ws, path)
     if not os.path.exists(base):
-        return {"ok": False, "error": f"路徑不存在：{path}"}
+        return not_found(ctx, ws, path, base, "路徑")
     if os.path.isfile(base):
         st = os.stat(base)
         return {"ok": True, "files": [{"name": os.path.basename(base),
@@ -561,7 +593,9 @@ def read_file(ctx: ToolContext, path: str, start_line: int = 1,
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
     if not os.path.isfile(full):
-        return {"ok": False, "error": f"檔案不存在：{path}"}
+        if os.path.isdir(full):
+            return {"ok": False, "error": f"{path} 是資料夾，不是檔案（可用 list_files 查看內容）"}
+        return not_found(ctx, ws, path, full)
     size = os.path.getsize(full)
     if size > MAX_FILE_BYTES * 5:
         return {"ok": False, "error": f"檔案過大（{size} bytes）"}
@@ -642,7 +676,9 @@ def edit_file(ctx: ToolContext, path: str, old_string: str, new_string: str,
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
     if not os.path.isfile(full):
-        return {"ok": False, "error": f"檔案不存在：{path}"}
+        if os.path.isdir(full):
+            return {"ok": False, "error": f"{path} 是資料夾，不是檔案（可用 list_files 查看內容）"}
+        return not_found(ctx, ws, path, full)
     try:
         text = _read_text_for_edit(full)
     except ValueError as exc:
@@ -661,7 +697,9 @@ def multi_edit(ctx: ToolContext, path: str, edits: list) -> dict:
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
     if not os.path.isfile(full):
-        return {"ok": False, "error": f"檔案不存在：{path}"}
+        if os.path.isdir(full):
+            return {"ok": False, "error": f"{path} 是資料夾，不是檔案（可用 list_files 查看內容）"}
+        return not_found(ctx, ws, path, full)
     if not isinstance(edits, list) or not edits:
         return {"ok": False, "error": "edits 必須是非空陣列：[{old_string, new_string, replace_all?}]"}
     if len(edits) > 100:
@@ -691,7 +729,9 @@ def insert_lines(ctx: ToolContext, path: str, line: int, text: str) -> dict:
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
     if not os.path.isfile(full):
-        return {"ok": False, "error": f"檔案不存在：{path}"}
+        if os.path.isdir(full):
+            return {"ok": False, "error": f"{path} 是資料夾，不是檔案（可用 list_files 查看內容）"}
+        return not_found(ctx, ws, path, full)
     try:
         cur = _read_text_for_edit(full)
     except ValueError as exc:
@@ -725,7 +765,7 @@ def delete_file(ctx: ToolContext, path: str, recursive: bool = False) -> dict:
     if ctx.cwd and full == safe_path(ws, ctx.cwd):
         return {"ok": False, "error": "不能刪除目前對話的資料夾本身（可以刪除裡面的檔案）"}
     if not os.path.lexists(full):
-        return {"ok": False, "error": f"不存在：{path}"}
+        return not_found(ctx, ws, path, full, "路徑")
     if os.path.isdir(full) and not os.path.islink(full):
         if not recursive and os.listdir(full):
             return {"ok": False, "error": "資料夾不是空的，要刪除請設 recursive=true"}
@@ -759,7 +799,7 @@ def move_file(ctx: ToolContext, source: str, destination: str,
     ws = _ws(ctx)
     src, dst = _p(ctx, ws, source), _p(ctx, ws, destination)
     if not os.path.exists(src):
-        return {"ok": False, "error": f"來源不存在：{source}"}
+        return not_found(ctx, ws, source, src, "來源")
     dst, err = _check_dest(ctx, ws, src, dst, overwrite)
     if err:
         return err
@@ -777,7 +817,7 @@ def copy_file(ctx: ToolContext, source: str, destination: str,
     ws = _ws(ctx)
     src, dst = _p(ctx, ws, source), _p(ctx, ws, destination)
     if not os.path.exists(src):
-        return {"ok": False, "error": f"來源不存在：{source}"}
+        return not_found(ctx, ws, source, src, "來源")
     dst, err = _check_dest(ctx, ws, src, dst, overwrite)
     if err:
         return err
@@ -826,7 +866,7 @@ def file_info(ctx: ToolContext, path: str = ".") -> dict:
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
     if not os.path.lexists(full):
-        return {"ok": False, "error": f"不存在：{path}"}
+        return not_found(ctx, ws, path, full, "路徑")
     st = os.stat(full)
     out = {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
            "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))}
@@ -881,6 +921,8 @@ def glob_files(ctx: ToolContext, pattern: str, path: str = ".",
                max_results: int = 200) -> dict:
     ws = _ws(ctx)
     base = _p(ctx, ws, path)
+    if not os.path.exists(base):
+        return not_found(ctx, ws, path, base, "路徑")
     max_results = max(1, min(int(max_results or 200), 2000))
     pat = pattern or "*"
     out = []
@@ -898,6 +940,8 @@ def grep_files(ctx: ToolContext, pattern: str, path: str = ".", glob: str = "",
                ignore_case: bool = False, max_results: int = 100) -> dict:
     ws = _ws(ctx)
     base = _p(ctx, ws, path)
+    if not os.path.exists(base):
+        return not_found(ctx, ws, path, base, "路徑")
     try:
         rx = re.compile(pattern, re.I if ignore_case else 0)
     except re.error as exc:
@@ -924,6 +968,253 @@ def grep_files(ctx: ToolContext, pattern: str, path: str = ".", glob: str = "",
                 if len(hits) >= max_results:
                     return {"ok": True, "matches": hits, "truncated": True}
     return {"ok": True, "matches": hits, "count": len(hits)}
+
+
+# ---------------------------------------------------------------- 壓縮 / 解壓縮（純 Python zipfile，不需要系統的 zip 指令）
+
+ZIP_MAX_BYTES = int(float(os.environ.get("KITE_ZIP_MAX_MB", "200") or 200) * 1024 * 1024)
+ZIP_MAX_FILES = _env_int("KITE_ZIP_MAX_FILES", 20000)
+_ZIP_SKIP_DIRS = {".kite_tmp", "__pycache__"}
+
+
+def _zip_skip_name(name: str) -> bool:
+    return name in HIDDEN_NAMES or name.startswith(".kite_save_")
+
+
+def collect_zip_entries(ws: str, sources: list[str], skip: set[str] | None = None,
+                        cancel=None) -> tuple[list[tuple[str, str]], list[str], int]:
+    """把來源（絕對路徑，檔案或資料夾）展開成 [(絕對路徑, 壓縮檔內名稱)]。
+
+    資料夾保留結構（以資料夾名稱為最上層）；指向工作區外的符號連結一律略過；
+    skip 內的路徑（例如輸出檔本身）略過。超過數量或大小上限時丟 ValueError。"""
+    root = os.path.realpath(ws)
+    skip = {os.path.realpath(p) for p in (skip or set())}
+    entries: list[tuple[str, str]] = []
+    dir_entries: list[str] = []
+    used: set[str] = set()
+    total = 0
+
+    def inside(p: str) -> bool:
+        rp = os.path.realpath(p)
+        return rp == root or rp.startswith(root + os.sep)
+
+    def add(full: str, arc: str):
+        nonlocal total
+        if cancel is not None:
+            cancel.raise_if()
+        if os.path.realpath(full) in skip or not inside(full) or not os.path.isfile(full):
+            return
+        base, n = arc, 2
+        while arc in used:
+            stem, ext = os.path.splitext(base)
+            arc, n = f"{stem} ({n}){ext}", n + 1
+        used.add(arc)
+        total += os.path.getsize(full)
+        if len(entries) + 1 > ZIP_MAX_FILES:
+            raise ValueError(f"檔案數量超過上限 {ZIP_MAX_FILES} 個（KITE_ZIP_MAX_FILES）")
+        if total > ZIP_MAX_BYTES:
+            raise ValueError(f"內容總大小超過上限 {ZIP_MAX_BYTES // 1024 // 1024}MB（KITE_ZIP_MAX_MB）")
+        entries.append((full, arc))
+
+    for src in sources:
+        name = os.path.basename(src.rstrip(os.sep)) or "workspace"
+        if os.path.isdir(src):
+            top = name if os.path.realpath(src) != root else ""
+            for dp, dns, fns in os.walk(src):
+                dns[:] = sorted(d for d in dns if d not in _ZIP_SKIP_DIRS and not _zip_skip_name(d)
+                                and not (os.path.islink(os.path.join(dp, d))))
+                relp = os.path.relpath(dp, src).replace(os.sep, "/")
+                prefix = "/".join(x for x in (top, "" if relp == "." else relp) if x)
+                if prefix and not fns and not dns:
+                    dir_entries.append(prefix + "/")
+                for fn in sorted(fns):
+                    if _zip_skip_name(fn):
+                        continue
+                    add(os.path.join(dp, fn), f"{prefix}/{fn}" if prefix else fn)
+        else:
+            add(src, name)
+    return entries, dir_entries, total
+
+
+def write_zip(target, entries, dir_entries=(), cancel=None):
+    """寫出 zip（target 可為路徑或可寫入的檔案物件）。檔名一律 UTF-8。"""
+    import zipfile
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for d in dir_entries:
+            z.writestr(zipfile.ZipInfo(d), b"")
+        for full, arc in entries:
+            if cancel is not None:
+                cancel.raise_if()
+            z.write(full, arc)
+
+
+def zip_files(ctx: ToolContext, paths, output: str = "", overwrite: bool = False) -> dict:
+    """把檔案 / 資料夾打包成 .zip（保留資料夾結構、UTF-8 檔名）。預設輸出到目前對話資料夾。"""
+    ws = _ws(ctx)
+    root = os.path.realpath(ws)
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, list) or not paths:
+        return {"ok": False, "error": "paths 必須是非空陣列，例如 [\"/專案/網站\"] 或 [\"報告.md\", \"圖片\"]"}
+    sources = []
+    for p in paths:
+        full = _p(ctx, ws, str(p))
+        if not os.path.exists(full):
+            return not_found(ctx, ws, str(p), full, "要打包的路徑")
+        sources.append(full)
+    # 輸出位置：預設 = 目前對話資料夾；沒有對話資料夾時放在第一個來源旁邊
+    if len(sources) == 1:
+        nm = os.path.basename(sources[0].rstrip(os.sep)) if sources[0] != root else "workspace"
+        default_name = (os.path.splitext(nm)[0] if os.path.isfile(sources[0]) else nm) + ".zip"
+    else:
+        default_name = "打包.zip"
+    if output:
+        out = _p(ctx, ws, str(output))
+        if os.path.isdir(out):
+            out = os.path.join(out, default_name)
+        elif not out.lower().endswith(".zip"):
+            out += ".zip"
+    else:
+        base = _cwd_abs(ctx, ws) if ctx.cwd else os.path.dirname(sources[0].rstrip(os.sep))
+        out = os.path.join(base, default_name)
+    out = safe_path(ws, _rel(ws, out))
+    if out == root:
+        return {"ok": False, "error": "請指定輸出檔名"}
+    if is_root_file_target(ws, out):
+        return root_file_error(ctx, out)
+    if os.path.isdir(out):
+        return {"ok": False, "error": f"輸出位置是資料夾：{_disp(ctx, ws, out)}"}
+    if os.path.lexists(out) and not overwrite:
+        return {"ok": False, "error": f"輸出檔已存在：{_disp(ctx, ws, out)}，要覆蓋請設 overwrite=true，或換個 output 檔名"}
+    try:
+        entries, dirs, total = collect_zip_entries(ws, sources, skip={out}, cancel=ctx.cancel)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not entries and not dirs:
+        return {"ok": False, "error": "沒有可打包的檔案（來源是空的，或只有被略過的暫存檔 / 工作區外的連結）"}
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(out), f".kite_save_{os.urandom(4).hex()}")
+    try:
+        write_zip(tmp, entries, dirs, cancel=ctx.cancel)
+        os.replace(tmp, out)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    rel = _rel(ws, out)
+    return {"ok": True, "path": _disp(ctx, ws, out), "ws_path": rel, "files": len(entries),
+            "folders_only": len(dirs), "original_bytes": total, "zip_bytes": os.path.getsize(out),
+            "sample": [a for _, a in entries[:20]], "download_url": ctx.file_url(rel)}
+
+
+def _zip_member_name(info) -> str:
+    """修正非 UTF-8 標記的檔名（Windows 中文壓縮檔常見 Big5 / GBK）。"""
+    name = info.filename
+    if info.flag_bits & 0x800 or name.isascii():
+        return name
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    for enc in ("utf-8", "cp950", "gbk"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return name
+
+
+def unzip_file(ctx: ToolContext, path: str, destination: str = "", overwrite: bool = False) -> dict:
+    """解壓縮 .zip 到資料夾（預設 = 壓縮檔旁邊、同名的資料夾）。擋 zip-slip、符號連結與壓縮炸彈。"""
+    import stat as _stat
+    import zipfile
+    ws = _ws(ctx)
+    root = os.path.realpath(ws)
+    src = _p(ctx, ws, path)
+    if not os.path.isfile(src):
+        return not_found(ctx, ws, path, src, "壓縮檔")
+    if destination:
+        dest = _p(ctx, ws, str(destination))
+    else:
+        dest = os.path.join(os.path.dirname(src), os.path.splitext(os.path.basename(src))[0] or "解壓縮")
+        dest = safe_path(ws, _rel(ws, dest))
+    if dest == root:
+        return {"ok": False, "error": f"不能直接解壓到工作區根目錄（根目錄只能放資料夾），請指定資料夾，例如 /{PROJ_DIR}/<名稱>"}
+    if os.path.exists(dest) and not os.path.isdir(dest):
+        return {"ok": False, "error": f"目的地是檔案：{_disp(ctx, ws, dest)}"}
+    try:
+        z = zipfile.ZipFile(src)
+    except (zipfile.BadZipFile, OSError) as exc:
+        return {"ok": False, "error": f"不是有效的 zip 檔：{exc}"}
+    plan, skipped, total = [], [], 0
+    with z:
+        infos = z.infolist()
+        if len(infos) > ZIP_MAX_FILES:
+            return {"ok": False, "error": f"壓縮檔內檔案數量 {len(infos)} 超過上限 {ZIP_MAX_FILES}（KITE_ZIP_MAX_FILES）"}
+        for info in infos:
+            name = _zip_member_name(info).replace("\\", "/")
+            parts = [x for x in name.split("/") if x not in ("", ".")]
+            if name.startswith("/") or ".." in parts or (parts and re.match(r"^[A-Za-z]:", parts[0])):
+                return {"ok": False, "error": f"壓縮檔含有不安全的路徑「{name}」（企圖寫到目的地外），已拒絕整個解壓縮"}
+            if not parts:
+                continue
+            mode = info.external_attr >> 16
+            if _stat.S_ISLNK(mode):
+                skipped.append(name)
+                continue
+            target = os.path.realpath(os.path.join(dest, *parts))
+            if target != os.path.realpath(dest) and not target.startswith(os.path.realpath(dest) + os.sep):
+                return {"ok": False, "error": f"壓縮檔含有不安全的路徑「{name}」（企圖寫到目的地外），已拒絕整個解壓縮"}
+            if not (target == root or target.startswith(root + os.sep)):
+                return {"ok": False, "error": "路徑超出工作區範圍"}
+            if info.flag_bits & 0x1:
+                return {"ok": False, "error": "壓縮檔有密碼保護，無法解壓縮"}
+            is_dir = info.is_dir()
+            if not is_dir:
+                total += info.file_size
+                if total > ZIP_MAX_BYTES:
+                    return {"ok": False, "error": f"解壓後總大小超過上限 {ZIP_MAX_BYTES // 1024 // 1024}MB（KITE_ZIP_MAX_MB）"}
+            plan.append((info, target, is_dir))
+        conflicts = [t for _, t, d in plan if not d and os.path.lexists(t)]
+        if conflicts and not overwrite:
+            return {"ok": False, "error": f"目的地已有 {len(conflicts)} 個同名檔案（例如 {_disp(ctx, ws, conflicts[0])}），"
+                                          "要覆蓋請設 overwrite=true，或換個 destination"}
+        written, count = 0, 0
+        for info, target, is_dir in plan:
+            ctx.cancel.raise_if()
+            if is_dir:
+                if os.path.exists(target) and not os.path.isdir(target):
+                    return {"ok": False, "error": f"資料夾與既有檔案同名：{_disp(ctx, ws, target)}"}
+                os.makedirs(target, exist_ok=True)
+                continue
+            if os.path.isdir(target):
+                return {"ok": False, "error": f"檔案與既有資料夾同名：{_disp(ctx, ws, target)}"}
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.islink(target):
+                os.remove(target)
+            tmp = os.path.join(os.path.dirname(target), f".kite_save_{os.urandom(4).hex()}")
+            try:
+                with z.open(info) as fi, open(tmp, "wb") as fo:
+                    while True:
+                        chunk = fi.read(1024 * 256)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > ZIP_MAX_BYTES:    # 標頭謊報大小的壓縮炸彈
+                            raise ValueError(f"解壓後總大小超過上限 {ZIP_MAX_BYTES // 1024 // 1024}MB（KITE_ZIP_MAX_MB）")
+                        fo.write(chunk)
+                os.replace(tmp, target)
+                count += 1
+            except (ValueError, zipfile.BadZipFile, RuntimeError) as exc:
+                return {"ok": False, "error": f"解壓縮中止：{exc}", "extracted_files": count}
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+    rel = _rel(ws, dest)
+    out = {"ok": True, "path": _disp(ctx, ws, dest), "ws_path": rel, "files": count, "bytes": written,
+           "sample": [_disp(ctx, ws, t) for _, t, d in plan if not d][:20]}
+    if skipped:
+        out["skipped_symlinks"] = skipped[:20]
+    return out
 
 
 # ---------------------------------------------------------------- 文件（純文字擷取，只用標準函式庫）
@@ -1100,7 +1391,9 @@ def read_document(ctx: ToolContext, path: str, max_chars: int = 20000, start_cha
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
     if not os.path.isfile(full):
-        return {"ok": False, "error": f"檔案不存在：{path}"}
+        if os.path.isdir(full):
+            return {"ok": False, "error": f"{path} 是資料夾，不是檔案（可用 list_files 查看內容）"}
+        return not_found(ctx, ws, path, full)
     ext = _ext_of(full)
     if ext not in DOC_EXTS:
         return {"ok": False, "error": f"read_document 只支援 {', '.join(sorted(DOC_EXTS))}；一般文字檔請用 read_file"}
@@ -1281,13 +1574,43 @@ def _run_process(ctx: ToolContext, cmd, shell: bool, timeout=None) -> dict:
     return res
 
 
+_CMD_NOT_FOUND = re.compile(r"(?:^|\n)(?:[^\n]*?: )?(?:line \d+: )?([\w.+-]+): (?:command )?not found", re.I)
+_ARCHIVE_CMDS = {"zip", "unzip", "7z", "7za", "rar", "unrar"}
+
+
+def _explain_failure(ctx: ToolContext, res: dict, kind: str) -> dict:
+    """程式結束碼非 0 時補上清楚的 error：區分「找不到指令」與「找不到檔案」，避免被誤讀。"""
+    if res.get("ok") or res.get("error"):
+        return res
+    code = res.get("exit_code")
+    err = res.get("stderr") or ""
+    msg = f"{kind}執行失敗（exit code {code}），詳細原因見 stderr。"
+    m = _CMD_NOT_FOUND.search(err)
+    if code == 127 and m:
+        name = m.group(1)
+        msg = f"找不到指令「{name}」（這個執行環境沒有安裝它，不是檔案不存在）。"
+        if name in _ARCHIVE_CMDS:
+            msg += "打包請改用內建工具 zip_files，解壓縮請用 unzip_file。"
+        else:
+            msg += "可改用 run_python 或其他內建工具完成。"
+        res["missing_command"] = name
+    elif "No such file or directory" in err or "FileNotFoundError" in err:
+        where = f"/{ctx.cwd}" if ctx.cwd else "工作區根目錄"
+        msg += (f"stderr 提到找不到檔案：工作目錄是 {where}，相對路徑以它為準；"
+                "工作區根目錄的路徑可用 $KITE_WORKSPACE/… 取得（例如 \"$KITE_WORKSPACE/專案/xxx\"）。")
+    res["error"] = msg
+    return res
+
+
 def run_shell(ctx: ToolContext, command: str, timeout: float | None = None) -> dict:
     if not (command or "").strip():
         return {"ok": False, "error": "command 不能為空"}
     if os.name == "posix":
-        return _run_process(ctx, ["/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh",
-                                  "-c", command], shell=False, timeout=timeout)
-    return _run_process(ctx, command, shell=True, timeout=timeout)
+        res = _run_process(ctx, ["/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh",
+                                 "-c", command], shell=False, timeout=timeout)
+    else:
+        res = _run_process(ctx, command, shell=True, timeout=timeout)
+    return _explain_failure(ctx, res, "指令")
 
 
 def run_python(ctx: ToolContext, code: str, timeout: float | None = None) -> dict:
@@ -1298,7 +1621,8 @@ def run_python(ctx: ToolContext, code: str, timeout: float | None = None) -> dic
     with open(fn, "w", encoding="utf-8") as f:
         f.write(code or "")
     try:
-        return _run_process(ctx, [sys.executable, fn], shell=False, timeout=timeout)
+        return _explain_failure(ctx, _run_process(ctx, [sys.executable, fn], shell=False,
+                                                  timeout=timeout), "Python 程式")
     finally:
         try:
             os.remove(fn)
@@ -1505,6 +1829,19 @@ CATALOG: list[dict] = [
                  {"url": {**_S, "description": "http(s) 網址"},
                   "path": {**_S, "description": "選填：存檔路徑或資料夾"},
                   "overwrite": _B}, ["url"])},
+    {"group": "file", "dangerous": True, "impl": zip_files,
+     "spec": _fn("zip_files", "把檔案或資料夾打包成 .zip（純 Python，不需要 shell 的 zip 指令；保留資料夾結構、中文檔名）。"
+                 "要打包、壓縮、匯出整個專案時用這個，不要用 run_shell 的 zip。"
+                 "預設輸出到目前對話資料夾，回傳下載連結。路徑規則同其他檔案工具（/ 開頭 = 工作區根目錄，例如 /專案/<名稱>）。",
+                 {"paths": {"type": "array", "items": _S,
+                            "description": "要打包的檔案 / 資料夾路徑，例如 [\"/專案/網站\"]"},
+                  "output": {**_S, "description": "選填：輸出的 .zip 路徑；預設 = 目前對話資料夾/<名稱>.zip"},
+                  "overwrite": _B}, ["paths"])},
+    {"group": "file", "dangerous": True, "impl": unzip_file,
+     "spec": _fn("unzip_file", "解壓縮 .zip 到資料夾（預設 = 壓縮檔旁、同名資料夾）。會擋下企圖寫到目的地外的路徑，並有大小 / 數量上限。",
+                 {"path": {**_S, "description": ".zip 檔路徑"},
+                  "destination": {**_S, "description": "選填：解壓到哪個資料夾"},
+                  "overwrite": _B}, ["path"])},
     {"group": "file", "dangerous": False, "impl": glob_files,
      "spec": _fn("glob_files", "用萬用字元找檔案，例如 **/*.py、*.md。",
                  {"pattern": _S, "path": _S, "max_results": _I}, ["pattern"])},

@@ -1117,6 +1117,11 @@ out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
 check("run_shell 在該瀏覽器的工作區執行", "來自shell" in out, out)
 check("run_shell 工作目錄 = 對話資料夾", CONV in out, out)
 check("產生的檔案可下載（在對話資料夾）", c.get(f"/api/files/{CONV}/out.txt?client_id={CID_A}").status_code == 200)
+_rz = c.get(f"/api/files/{CONV}?zip=1&client_id={CID_A}")
+check("瀏覽器模式：資料夾下載為 ZIP", _rz.status_code == 200 and _rz.headers["content-type"] == "application/zip"
+      and "out.txt" in [n.split("/")[-1] for n in zipfile.ZipFile(io.BytesIO(_rz.content)).namelist()]
+      and _rz.headers.get("x-content-type-options") == "nosniff", _rz.status_code)
+check("瀏覽器模式：ZIP 下載也隔離（其他瀏覽器 404）", c.get(f"/api/files/{CONV}?zip=1&client_id={CID_B}").status_code == 404)
 r, evs = chat(c, '[[tool:write_file {"path": "w.txt", "content": "寫入"}]]', **CS)
 wr = json.loads([e for e in evs if e["type"] == "tool_result"][0]["output"])
 check("write_file 回傳帶 client_id 的下載連結", "client_id=" + CID_A in wr["download_url"])
@@ -2244,6 +2249,107 @@ try:
 except ValueError:
     _bad = True
 check("PDF：損毀檔回報 ValueError", _bad)
+
+# ---- 2.4.3：打包 / 解壓縮工具、找不到檔案的提示、資料夾下載為 ZIP ----
+import permissions as _perm243
+_ZW = tempfile.mkdtemp(prefix="kite_zip_")
+_zc = _t.conversation_dir(_ZW, "se_zip0000aaaa1111", "打包測試")
+_ZC = _t.ToolContext(workspace=_ZW, cwd=_zc)
+R("write_file", {"path": "/專案/網站/首頁.html", "content": "<h1>你好</h1>"}, _ZC)
+R("write_file", {"path": "/專案/網站/資源/圖示/說明.txt", "content": "中文內容"}, _ZC)
+R("write_file", {"path": "/專案/網站/a/b/c/深層.md", "content": "# 深"}, _ZC)
+os.makedirs(os.path.join(_ZW, "專案/網站/空資料夾"))
+_z = R("zip_files", {"paths": ["/專案/網站"]}, _ZC)
+_zf = os.path.join(_ZW, _zc, "網站.zip")
+_names = zipfile.ZipFile(_zf).namelist() if os.path.isfile(_zf) else []
+check("zip_files：打包資料夾（巢狀、中文檔名）輸出到對話資料夾", _z["ok"] and _z["path"] == "網站.zip"
+      and _z["ws_path"] == _zc + "/網站.zip" and _z["files"] == 3
+      and {"網站/首頁.html", "網站/資源/圖示/說明.txt", "網站/a/b/c/深層.md", "網站/空資料夾/"} <= set(_names), (_z, _names))
+check("zip_files：檔名為 UTF-8 且內容正確",
+      all(i.flag_bits & 0x800 for i in zipfile.ZipFile(_zf).infolist() if not i.filename.isascii())
+      and zipfile.ZipFile(_zf).read("網站/資源/圖示/說明.txt").decode() == "中文內容")
+check("zip_files：已存在不覆蓋", "已存在" in R("zip_files", {"paths": ["/專案/網站"]}, _ZC)["error"])
+_z2 = R("zip_files", {"paths": ["."], "output": "全部"}, _ZC)
+check("zip_files：略過輸出檔本身、自動補 .zip",
+      _z2["ok"] and _z2["path"] == "全部.zip" and not any(n.endswith("全部.zip") for n in zipfile.ZipFile(os.path.join(_ZW, _zc, "全部.zip")).namelist()), _z2)
+_zr = R("zip_files", {"paths": ["/專案/網站"], "output": "/根.zip"}, _ZC)
+check("zip_files：拒絕輸出到工作區根目錄", not _zr["ok"] and "根目錄" in _zr["error"] and not os.path.exists(os.path.join(_ZW, "根.zip")), _zr)
+check("zip_files / unzip_file：只讀模式拒絕", _perm243.evaluate("readonly", "zip_files", {"paths": ["."]})[0] == "deny"
+      and _perm243.evaluate("readonly", "unzip_file", {"path": "x.zip"})[0] == "deny"
+      and not _perm243.offered_in_readonly("zip_files"))
+check("zip_files / unzip_file：智能與 root 模式直接執行", all(_perm243.evaluate(m, n, {"paths": ["."], "path": "x.zip"})[0] == "allow"
+      for m in ("smart", "root") for n in ("zip_files", "unzip_file")))
+_u = R("unzip_file", {"path": "網站.zip", "destination": "/專案/還原"}, _ZC)
+check("unzip_file：解壓縮保留結構", _u["ok"] and _u["files"] == 3
+      and open(os.path.join(_ZW, "專案/還原/網站/資源/圖示/說明.txt"), encoding="utf-8").read() == "中文內容"
+      and os.path.isdir(os.path.join(_ZW, "專案/還原/網站/空資料夾")), _u)
+check("unzip_file：同名檔案不覆蓋", "overwrite" in R("unzip_file", {"path": "網站.zip", "destination": "/專案/還原"}, _ZC)["error"])
+check("unzip_file：拒絕解壓到根目錄", not R("unzip_file", {"path": "網站.zip", "destination": "/"}, _ZC)["ok"])
+for _evil in ("../../逃出.txt", "/etc/逃出.txt", "a/../../逃出.txt", "..\\逃出.txt", "C:/逃出.txt"):
+    _ep = os.path.join(_ZW, _zc, "evil.zip")
+    with zipfile.ZipFile(_ep, "w") as _ez:
+        _ez.writestr("正常.txt", "ok")
+        _ez.writestr(_evil, "壞")
+    _eu = R("unzip_file", {"path": "evil.zip", "destination": "/專案/惡意", "overwrite": True}, _ZC)
+    check(f"unzip_file：擋下 zip-slip（{_evil}）", not _eu["ok"] and "不安全" in _eu["error"]
+          and not os.path.exists(os.path.join(_ZW, "逃出.txt")) and not os.path.exists(os.path.join(_ZW, "專案/逃出.txt"))
+          and not os.path.exists(os.path.join(_ZW, "專案/惡意/正常.txt")), _eu)
+_lp = os.path.join(_ZW, _zc, "link.zip")
+with zipfile.ZipFile(_lp, "w") as _lz:
+    _li = zipfile.ZipInfo("連結")
+    _li.external_attr = (0o120777 << 16)
+    _lz.writestr(_li, "/etc/passwd")
+    _lz.writestr("一般.txt", "x")
+_lu = R("unzip_file", {"path": "link.zip"}, _ZC)
+check("unzip_file：符號連結被略過", _lu["ok"] and _lu["files"] == 1 and _lu.get("skipped_symlinks") == ["連結"]
+      and not os.path.lexists(os.path.join(_ZW, _zc, "link", "連結")), _lu)
+_old_max = _t.ZIP_MAX_BYTES
+_t.ZIP_MAX_BYTES = 1000
+_bp = os.path.join(_ZW, _zc, "bomb.zip")
+with zipfile.ZipFile(_bp, "w", zipfile.ZIP_DEFLATED) as _bz:
+    _bz.writestr("大.txt", "0" * 5000)
+check("unzip_file：解壓大小上限", "上限" in R("unzip_file", {"path": "bomb.zip"}, _ZC)["error"])
+open(os.path.join(_ZW, _zc, "大檔.txt"), "w").write("x" * 3000)
+check("zip_files：超過 KITE_ZIP_MAX_MB 拒絕", "上限" in R("zip_files", {"paths": ["大檔.txt"]}, _ZC)["error"])
+_t.ZIP_MAX_BYTES = _old_max
+_nf = R("read_file", {"path": "專案/網站/首頁.html"}, _ZC)
+check("找不到檔案：附實際解析路徑與 / 開頭提示、建議根目錄同名路徑",
+      not _nf["ok"] and f"/{_zc}/專案/網站/首頁.html" in _nf["error"] and "以 / 開頭" in _nf["error"]
+      and _nf.get("did_you_mean") == ["/專案/網站/首頁.html"], _nf)
+_nf2 = R("zip_files", {"paths": ["網站"]}, _ZC)
+check("找不到檔案：自動建議 /專案/<名稱>", not _nf2["ok"] and "/專案/網站" in (_nf2.get("did_you_mean") or []), _nf2)
+check("找不到檔案：list / glob / grep / delete / move 也有提示",
+      all("實際解析為" in R(n, a, _ZC)["error"] for n, a in (
+          ("list_files", {"path": "沒有"}), ("glob_files", {"pattern": "*", "path": "沒有"}),
+          ("grep_files", {"pattern": "x", "path": "沒有"}), ("delete_file", {"path": "沒有"}),
+          ("move_file", {"source": "沒有", "destination": "x"}), ("file_info", {"path": "沒有"}))))
+_sh = R("run_shell", {"command": "definitely_not_a_cmd_kite -r a.zip ."}, _ZC)
+check("run_shell：找不到指令不會被誤報成檔案不存在", not _sh["ok"] and _sh.get("missing_command") == "definitely_not_a_cmd_kite"
+      and "不是檔案不存在" in _sh["error"], _sh)
+_sh2 = R("run_shell", {"command": "zip_not_here() { echo 'bash: zip: command not found' >&2; return 127; }; zip_not_here"}, _ZC)
+check("run_shell：zip 未安裝時提示改用 zip_files", "zip_files" in _sh2.get("error", ""), _sh2)
+_py = R("run_python", {"code": "open('沒有.txt')"}, _ZC)
+check("run_python：找不到檔案時說明工作目錄", not _py["ok"] and f"/{_zc}" in _py["error"], _py)
+check("run_shell：成功時不加 error", "error" not in R("run_shell", {"command": "true"}, _ZC))
+check("工具卡片有 zip 標籤", all(x in open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+                                for x in ('zip_files: ["file", "打包成 ZIP"', 'unzip_file: ["file", "解壓縮"', 'data-a="zip"', "zip=1")))
+
+# 伺服器模式：資料夾下載為 ZIP
+_sws = web.workspace_for(None)
+os.makedirs(os.path.join(_sws, "專案", "下載測試", "子資料夾"), exist_ok=True)
+open(os.path.join(_sws, "專案", "下載測試", "子資料夾", "檔案.txt"), "w", encoding="utf-8").write("內容")
+_rz = c.get("/api/files/專案/下載測試?zip=1")
+_zn = zipfile.ZipFile(io.BytesIO(_rz.content)).namelist() if _rz.status_code == 200 else []
+check("伺服器模式：資料夾下載為 ZIP", _rz.status_code == 200 and _zn == ["下載測試/子資料夾/檔案.txt"]
+      and _rz.headers.get("x-content-type-options") == "nosniff" and "attachment" in _rz.headers.get("content-disposition", ""), (_rz.status_code, _zn))
+check("ZIP 下載：需要登入", TestClient(web.app).get("/api/files/專案/下載測試?zip=1").status_code == 401)
+check("ZIP 下載：越界 / 不存在", c.get("/api/files/../../etc?zip=1").status_code in (403, 404)
+      and c.get("/api/files/專案/沒有?zip=1").status_code == 404)
+_old_max = _t.ZIP_MAX_BYTES
+_t.ZIP_MAX_BYTES = 1
+check("ZIP 下載：超過上限 413", c.get("/api/files/專案/下載測試?zip=1").status_code == 413)
+_t.ZIP_MAX_BYTES = _old_max
+check("系統提示：打包請用 zip_files", "zip_files" in open(os.path.join(ROOT, "agent.py"), encoding="utf-8").read())
 
 db_mod.TursoConnection = _real_turso
 for k in ("DATABASE_URL", "TURSO_AUTH_TOKEN", "KITE_PASSWORD"):

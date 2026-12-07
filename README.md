@@ -96,7 +96,8 @@
 - **根目錄規則**：在根目錄直接建立、上傳、移入一般檔案會被拒絕（工具回傳清楚的錯誤並建議放到對話資料夾；API 回 `400`）。根目錄可以建立資料夾。`run_shell` / `run_python` 不受此規則檢查（shell 指令本來就能寫到任何工作區位置）。
 - **2.4.0 之前留在根目錄的舊檔**不會被自動刪除或搬移：檔案面板把它們放在虛擬群組「根目錄舊檔」，可以單檔「📦 移到資料夾」或「全部移走」；在移走之前仍可預覽、編輯、下載。
 - **專案**：Kite 沒有獨立的「專案」資料模型；`專案/<名稱>/` 就是跨對話共用的資料夾，在檔案面板「專案」旁按 ＋ 或請 agent 用 `make_dir` 建立。
-- **檔案面板**：預設只列出資料夾（收合），點資料夾才載入裡面的檔案；目前對話的資料夾會標示「目前對話」。檔案可預覽 / 編輯、下載、重新命名 / 移動、刪除；資料夾可新增子資料夾、重新命名、刪除。
+- **檔案面板**：預設只列出資料夾（收合），點資料夾才載入裡面的檔案；目前對話的資料夾會標示「目前對話」。檔案可預覽 / 編輯、下載、重新命名 / 移動、刪除；資料夾可新增子資料夾、重新命名、刪除，以及按 🗜「下載為 ZIP」整個打包下載（v2.4.3，伺服器模式與瀏覽器模式皆可）。
+- **找不到檔案時的提示（v2.4.3）**：所有檔案工具回報「不存在」時，會附上實際解析到的工作區路徑（`resolved_path`）與路徑規則；若工作區根目錄或 `/專案/` 下有同名路徑，會在 `did_you_mean` 建議它（例如在對話中寫 `專案/網站` 其實要的是 `/專案/網站`）。`run_shell` / `run_python` 失敗時會補上 `error`：找不到指令（exit code 127，例如映像檔沒有 `zip`）會明講「不是檔案不存在」並建議改用內建工具。
 
 ## 功能
 
@@ -135,6 +136,8 @@
 | `read_document` | 擷取 `.docx` / `.xlsx` / `.pptx` / `.odt` / `.ods` / `.odp` 的純文字（只用 Python 標準函式庫）；`.pdf` 用 `pypdf`（v2.4.1 起列入 requirements；掃描圖檔 PDF 沒有文字、有密碼的 PDF 無法讀取）（v2.4，只讀模式可用） |
 | `download_file` | 網址 → 工作區（預設存到對話資料夾），每次重新導向都做 SSRF 檢查，超過 `KITE_DOWNLOAD_MAX_MB` 即中止且不留檔（v2.4） |
 | `glob_files` / `grep_files` | 萬用字元找檔、正規表示式搜尋內容 |
+| `zip_files` | 把檔案 / 資料夾打包成 `.zip`（純 Python `zipfile`，**不需要系統的 `zip` 指令**）；保留資料夾結構、檔名一律 UTF-8、自動略過輸出檔本身與暫存檔、指向工作區外的符號連結不收；預設輸出到目前對話資料夾，不能輸出到工作區根目錄；總大小上限 `KITE_ZIP_MAX_MB`（v2.4.3） |
+| `unzip_file` | 解壓縮 `.zip`（預設解到壓縮檔旁的同名資料夾）；含 `..`、絕對路徑、磁碟代號的項目（zip-slip）整個拒絕，符號連結略過，有大小 / 數量上限，同名檔案需 `overwrite=true`；Windows 中文壓縮檔（Big5 / GBK 檔名）會自動辨識（v2.4.3） |
 | `run_shell` / `run_python` | 在工作區執行（cwd = 目前對話資料夾），輸出頭尾截斷，預設不設逾時（可選 `timeout` 參數），停止按鈕會殺掉整個行程群組 |
 | `todo_write` | 待辦清單 |
 | `memory_save` / `memory_search` / `memory_delete` | 長期記憶 |
@@ -244,6 +247,8 @@ python test_smoke.py
 | `KITE_TOOL_OUTPUT_CHARS` | `20000` | 工具結果字數上限 |
 | `KITE_UPLOAD_MAX_MB` | `50` | 上傳大小上限 |
 | `KITE_DOWNLOAD_MAX_MB` | `50` | `download_file` 下載大小上限 |
+| `KITE_ZIP_MAX_MB` | `200` | `zip_files` / `unzip_file` / 資料夾「下載為 ZIP」的內容總大小上限（解壓縮以實際解出的位元組計算） |
+| `KITE_ZIP_MAX_FILES` | `20000` | 同上，檔案數量上限 |
 | `KITE_PREVIEW_MAX_MB` | `2` | 線上預覽讀取的文字上限（超過只顯示前段並提示，不能線上編輯） |
 | `KITE_EDIT_MAX_MB` | `2` | 線上編輯 / 儲存的檔案大小上限 |
 | `KITE_WORKSPACE_TTL_HOURS` | `24` | 瀏覽器模式暫存工作區保留時數 |
@@ -284,6 +289,7 @@ python test_smoke.py
 | POST | `/api/files/mkdir` | 需工作區 | 建立資料夾：`{"path", "client_id"}` |
 | POST | `/api/files/conversation-dir` | 需工作區 | 取得（必要時建立）對話資料夾：`{"session_id", "title", "client_id"}` → `{"path"}` |
 | GET/DELETE | `/api/files/{path}` | 需工作區 | 下載（一律 `attachment`）/ 刪除 |
+| GET | `/api/files/{path}?zip=1` | 需工作區 | 把資料夾（或檔案）打包成 `.zip` 下載（`attachment`、`nosniff`），超過 `KITE_ZIP_MAX_MB` / `KITE_ZIP_MAX_FILES` → `413`。瀏覽器模式加 `client_id`（v2.4.3） |
 | GET | `/api/files/{path}?view=1` | 需工作區 | 預覽 / 編輯用 JSON：`kind`、`text`、`etag`、`editable`、`truncated`、`eol`、`bom`、`inline_url` |
 | GET | `/api/files/{path}?inline=1` | 需工作區 | 安全的內嵌預覽（圖片 / PDF / 音訊 / 視訊用原 MIME，其他文字一律 `text/plain`，支援 Range） |
 | PUT | `/api/files/{path}` | 需工作區 | 儲存文字檔：`{"content", "etag", "overwrite", "eol", "bom", "client_id"}`；`etag` 不符 → `409`（回傳目前 `etag`），`etag` 留空＝建立新檔（已存在 → `409`；在根目錄建立新檔 → `400`，根目錄舊檔仍可儲存），也接受 `If-Match` |

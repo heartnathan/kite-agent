@@ -459,6 +459,9 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             else:
                 env.append("你有一個工作區資料夾，檔案工具與 run_shell / run_python 都以它為根目錄；"
                            f"根目錄只能放資料夾，檔案請放在資料夾內（例如 /{tools_mod.PROJ_DIR}/<名稱>/）。")
+            if "zip_files" in allowed:
+                env.append("打包 / 壓縮檔案或資料夾用 zip_files，解壓縮用 unzip_file；不要用 shell 的 zip / unzip"
+                           "（執行環境不一定有安裝）。工具回報「不存在」時，請看錯誤裡的實際解析路徑與建議路徑再重試。")
             env.append("使用者可從下載連結取得檔案，格式："
                        f"{(file_url or (lambda r: '/api/files/' + r))('工作區路徑')}")
         env.append(perm_mod.prompt_note(mode))

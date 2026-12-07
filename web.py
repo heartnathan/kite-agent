@@ -44,7 +44,7 @@ import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.4.2"
+VERSION = "2.4.3"
 mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定
@@ -1660,9 +1660,41 @@ def _file_view(root: str, full: str, client_id: str | None) -> dict:
     return out
 
 
+def _zip_download(root: str, full: str) -> FileResponse:
+    """把資料夾（或單一檔案）打包成 zip 下載。先寫到系統暫存檔再串流送出，送完即刪除。"""
+    from starlette.background import BackgroundTask
+    try:
+        entries, dirs, _total = tools_mod.collect_zip_entries(root, [full])
+    except ValueError as exc:
+        raise HTTPException(413, str(exc))
+    fd, tmp = tempfile.mkstemp(prefix="kite_zip_", suffix=".zip")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            tools_mod.write_zip(fh, entries, dirs)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    base = os.path.basename(full.rstrip(os.sep)) or "workspace"
+    name = (os.path.splitext(base)[0] if os.path.isfile(full) else base) + ".zip"
+    return FileResponse(tmp, media_type="application/zip", filename=name,
+                        headers={**_SAFE_HEADERS, "Content-Security-Policy": _SANDBOX_CSP,
+                                 "Cache-Control": "no-store"},
+                        background=BackgroundTask(lambda: os.path.exists(tmp) and os.remove(tmp)))
+
+
 @app.get("/api/files/{path:path}")
-def download_file(path: str, client_id: str | None = None, inline: int = 0, view: int = 0):
-    """預設：下載（attachment）。?view=1：預覽 / 編輯用的 JSON。?inline=1：安全的內嵌預覽。"""
+def download_file(path: str, client_id: str | None = None, inline: int = 0, view: int = 0,
+                  zip: int = 0):  # noqa: A002
+    """預設：下載（attachment）。?view=1：預覽 / 編輯用的 JSON。?inline=1：安全的內嵌預覽。
+    ?zip=1：把資料夾（或檔案）打包成 .zip 下載（上限 KITE_ZIP_MAX_MB）。"""
+    if zip:
+        root, full = _ws_file(path, client_id, allow_dir=True)
+        if not os.path.exists(full):
+            raise HTTPException(404, "資料夾不存在")
+        return _zip_download(root, full)
     root, full = _ws_file(path, client_id)
     if view:
         return JSONResponse(_file_view(root, full, client_id), headers={"Cache-Control": "no-store"})

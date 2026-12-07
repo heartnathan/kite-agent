@@ -1639,6 +1639,7 @@ const TOOL_META = {
   delete_file: ["file", "刪除", "🗑️"], move_file: ["file", "移動 / 改名", "📦"], copy_file: ["file", "複製", "📑"],
   make_dir: ["file", "建立資料夾", "📁"], file_info: ["file", "檔案資訊", "ℹ️"], read_document: ["file", "讀取文件", "📑"],
   glob_files: ["file", "尋找檔案", "🔎"], grep_files: ["file", "搜尋內容", "🔎"],
+  zip_files: ["file", "打包成 ZIP", "🗜️"], unzip_file: ["file", "解壓縮", "📤"],
   run_shell: ["exec", "執行指令"], run_python: ["exec", "執行 Python", "🐍"],
   todo_write: ["plan", "更新待辦"], memory_save: ["memory", "存入記憶"], memory_search: ["memory", "搜尋記憶"],
   memory_delete: ["memory", "刪除記憶"], load_skill: ["skill", "載入 Skill"], spawn_subagent: ["agent", "子代理"],
@@ -1674,6 +1675,8 @@ function toolSummary(name, args) {
     case "run_shell": return firstLine(a.command);
     case "run_python": return firstLine(a.code);
     case "move_file": case "copy_file": return `${a.source || ""} → ${a.destination || ""}`;
+    case "zip_files": return (Array.isArray(a.paths) ? a.paths.join("、") : oneLine(a.paths)) + (a.output ? ` → ${a.output}` : "");
+    case "unzip_file": return `${a.path || ""}${a.destination ? " → " + a.destination : ""}`;
     case "glob_files": case "grep_files": return oneLine(a.pattern) + (a.path && a.path !== "." ? `（${a.path}）` : "");
     case "multi_edit": return `${a.path || ""}（${Array.isArray(a.edits) ? a.edits.length : 0} 處）`;
     case "insert_lines": return `${a.path || ""}:${a.line ?? ""}`;
@@ -2027,7 +2030,7 @@ function ftDirRow(dd, depth) {
   return `<div class="fileItem ftDir${open ? " open" : ""}${cur ? " cur" : ""}" style="--d:${depth}" data-dir="${esc(dd.path)}" tabindex="0">
     <span class="chev">›</span><span class="fic">${open ? "📂" : "📁"}</span><span class="dn" title="${esc(dd.path)}">${esc(label)}${cur ? '<span class="tag">目前對話</span>' : ""}</span>
     <span class="sz">${dd.items ? dd.items + " 項" : "空"}</span>
-    <span class="acts">${top ? (dd.name === "專案" ? `<button class="ftAct" data-a="mk" title="新增專案資料夾">＋</button>` : "") : `<button class="ftAct" data-a="mk" title="新增子資料夾">＋</button><button class="ftAct" data-a="ren" title="重新命名">✎</button><span class="x" data-a="del" title="刪除資料夾">✕</span>`}</span></div>`;
+    <span class="acts"><button class="ftAct" data-a="zip" title="下載為 ZIP（整個資料夾打包下載）">🗜</button>${top ? (dd.name === "專案" ? `<button class="ftAct" data-a="mk" title="新增專案資料夾">＋</button>` : "") : `<button class="ftAct" data-a="mk" title="新增子資料夾">＋</button><button class="ftAct" data-a="ren" title="重新命名">✎</button><span class="x" data-a="del" title="刪除資料夾">✕</span>`}</span></div>`;
 }
 function ftRender(p, depth) {
   const d = FT.cache[p];
@@ -2084,6 +2087,22 @@ async function ftMoveTo(path, defDir) {
   FT.open.add(dir.split("/")[0]);
   return true;
 }
+// 下載為 ZIP（2.4.3）：伺服器把資料夾打包後送出；失敗（例如超過大小上限）時顯示原因，不會下載到錯誤內容
+async function ftZipDownload(p) {
+  const name = (p.split("/").pop() || "workspace").replace(/·[A-Za-z0-9]{1,8}$/, "") + ".zip";
+  const r = await fetch(withCid(fileApiPath(p), "zip=1"));
+  if (r.status === 401) { location.href = "/login"; return; }
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = j.detail || msg; } catch {}
+    throw new Error("下載為 ZIP 失敗：" + msg);
+  }
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
 async function ftAction(a, row) {
   const p = row.dataset.p || row.dataset.dir;
   try {
@@ -2102,6 +2121,9 @@ async function ftAction(a, row) {
       if (!n || !n.trim()) return;
       await api(withCid("/api/files/mkdir"), { method: "POST", body: J({ path: p + "/" + n.trim().replace(/^\/+/, ""), client_id: state.clientId }) });
       FT.open.add(p);
+    } else if (a === "zip") {
+      await ftZipDownload(p);
+      return;
     } else if (a === "mv") {
       if (!(await ftMoveTo(p, (await curConvDir(false)) || "專案/舊檔"))) return;
     } else if (a === "mvall") {
