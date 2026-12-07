@@ -40,7 +40,7 @@
 
 | 模式 | 提供給模型的工具 | 執行時 |
 |---|---|---|
-| 👁 只讀 `readonly` | 只有 `search_web`、`web_fetch`、`calculator`、`list_files`、`read_file`、`glob_files`、`grep_files`、`load_skill`、`memory_search`、`todo_write`（只更新 UI 計畫）、`spawn_subagent`（子代理同樣只讀）、`http_request`（只允許 GET / HEAD）；MCP 只提供 annotations 標示 `readOnlyHint: true` 的工具 | 執行時再檢查一次：就算模型硬叫被隱藏的工具，也會收到清楚的拒絕訊息 |
+| 👁 只讀 `readonly` | 只有 `search_web`、`web_fetch`、`calculator`、`list_files`、`read_file`、`file_info`、`read_document`、`glob_files`、`grep_files`、`load_skill`、`memory_search`、`todo_write`（只更新 UI 計畫）、`spawn_subagent`（子代理同樣只讀）、`http_request`（只允許 GET / HEAD）；MCP 只提供 annotations 標示 `readOnlyHint: true` 的工具 | 執行時再檢查一次：就算模型硬叫被隱藏的工具，也會收到清楚的拒絕訊息 |
 | 🧠 智能 `smart`（預設） | 全部 | 一般操作**自動執行、不詢問**；高風險操作暫停，在對話中跳出核准卡片（允許 / 拒絕，可勾「本對話都允許此類操作」） |
 | ⚡ root `root` | 全部 | 不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制） |
 
@@ -77,6 +77,27 @@
 
 限制：事件紀錄只在**單一行程**的記憶體中（執行結束後保留 15 分鐘），多個 worker / 多個實例時續傳請求必須回到同一個行程（請用單一 worker，或在代理設定黏著連線）；伺服器重新啟動後執行中的任務會消失（伺服器模式重新整理頁面仍可看到已寫入資料庫的內容）。
 
+## 工作區資料夾（v2.4）
+
+工作區根目錄**只放資料夾**，檔案一律放在資料夾裡：
+
+```
+工作區/
+├── 對話/
+│   ├── 週報草稿·1a2b3c4d/      ← 每個對話一個資料夾：<對話標題>·<對話 id 後 8 碼>
+│   └── 資料整理·9f8e7d6c/
+├── 專案/
+│   └── 網站改版/              ← 跨對話共用的專案資料夾（自己或 agent 建立）
+└── uploads/                   ← 還沒有對話時上傳的檔案
+```
+
+- **對話資料夾**：第一次在對話中使用工作區（送出訊息、上傳）時建立，以對話 id 辨識，所以對話改名後仍沿用原本的資料夾；刪除對話**不會**刪除它的資料夾。
+- **agent 的檔案工具預設在目前對話的資料夾**：相對路徑（`報告.md`）以它為準，`run_shell` / `run_python` 的工作目錄也是它（`$KITE_WORKSPACE` 是工作區根目錄）。以 `/` 開頭的路徑代表工作區根目錄（例如 `/專案/網站改版/a.md`），也可以用 `..` 走到其他資料夾；越界與符號連結檢查完全不變，權限模式（只讀 / 智能 / root）照舊。工具回傳的路徑在對話資料夾內是相對路徑，其他位置以 `/` 開頭，都可以原樣再傳回工具。
+- **根目錄規則**：在根目錄直接建立、上傳、移入一般檔案會被拒絕（工具回傳清楚的錯誤並建議放到對話資料夾；API 回 `400`）。根目錄可以建立資料夾。`run_shell` / `run_python` 不受此規則檢查（shell 指令本來就能寫到任何工作區位置）。
+- **2.4.0 之前留在根目錄的舊檔**不會被自動刪除或搬移：檔案面板把它們放在虛擬群組「根目錄舊檔」，可以單檔「📦 移到資料夾」或「全部移走」；在移走之前仍可預覽、編輯、下載。
+- **專案**：Kite 沒有獨立的「專案」資料模型；`專案/<名稱>/` 就是跨對話共用的資料夾，在檔案面板「專案」旁按 ＋ 或請 agent 用 `make_dir` 建立。
+- **檔案面板**：預設只列出資料夾（收合），點資料夾才載入裡面的檔案；目前對話的資料夾會標示「目前對話」。檔案可預覽 / 編輯、下載、重新命名 / 移動、刪除；資料夾可新增子資料夾、重新命名、刪除。
+
 ## 功能
 
 **預設代理**：助手（內建）、💻 程式開發、🔎 研究分析、✍️ 寫作編輯、📊 資料分析、🌐 翻譯、🗂️ 規劃助理。各有專屬提示詞與工具組合，可自由修改或刪除；刪除後不會再自動加回。
@@ -86,13 +107,13 @@
 | 💬 串流對話 | OpenAI 相容 API（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive（`KITE_SSE_KEEPALIVE_SEC`），回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform` 避免代理緩衝；**連線中斷自動續傳**（見上方「串流與斷線續傳」） |
 | ⏱ 不設逾時 | LLM 對話請求 `timeout=None`、agent 迴圈沒有總時間上限、`run_shell` / `run_python` / MCP 呼叫預設不設逾時；用 **■ 停止按鈕**中斷（會真的殺掉子行程、關閉連線） |
 | 🔁 Agent 迴圈 | 預設最多 30 輪（可調到 500）、同一輪多個工具呼叫**平行執行**、LLM 錯誤自動重試（網路錯誤 / 429 / 5xx，指數退避）、對話過長自動摘要較早的內容 |
-| 🔧 內建工具 | 見下表 |
+| 🔧 內建工具 | 見下表；對話中的每個工具呼叫是一張可收合的卡片：圖示、正體中文名稱、一行參數摘要（網址 / 路徑 / 指令）、狀態（執行中轉圈 / 完成 / 失敗）與耗時；展開後顯示完整參數與結果（語法上色、長內容截斷可「顯示全部」、複製按鈕、shell 輸出用終端機樣式），產生的檔案可直接在預覽面板開啟；連續的工具呼叫自動分成一組 |
 | 🧩 Skills | `SKILL.md` 格式（front matter `name` / `description` + 本文），系統提示只放名稱與描述，agent 用 `load_skill` 取全文；可上傳 `.md` 或 `.zip`（含 SKILL.md 的資料夾，附帶文字檔一起收錄）；啟動時自動匯入 `data/skills/` 與 `skills/` 資料夾 |
 | 🔗 遠端 MCP | Streamable HTTP 與 SSE 兩種傳輸（自動偵測），可設自訂標頭（如 `Authorization`），工具以 `mcp__<伺服器>__<工具>` 提供；**不支援 stdio**；有「測試連線」 |
 | 📝 待辦清單 | agent 用 `todo_write` 維護計畫，即時顯示在右側面板，並注入系統提示 |
 | 🧠 長期記憶 | `memory_save` / `memory_search` / `memory_delete`，相關記憶自動注入系統提示，可在設定面板管理 |
 | 🤖 子代理 | `spawn_subagent` 把子任務交給另一個 agent（獨立工具迴圈），預設最多 2 層 |
-| 📁 檔案 | 從 UI 上傳（📎、拖放、貼上）到工作區；右側面板、對話中的檔案連結與工具卡片的檔案都能**在頁面內預覽與編輯**（見「線上預覽與編輯」），仍保留下載 |
+| 📁 檔案 | 從 UI 上傳（📎、拖放、貼上）到**目前對話的資料夾**（見「工作區資料夾」）；右側面板、對話中的檔案連結與工具卡片的檔案都能**在頁面內預覽與編輯**（見「線上預覽與編輯」），仍保留下載 |
 | 🤖 多 Agent | 各自的 system prompt、temperature、max tokens、最大輪數、**可用工具勾選**（含 MCP 伺服器）、預設權限模式 |
 | 🛡 權限模式 | 每個對話選 👁 只讀 / 🧠 智能 / ⚡ root；智能模式只有高風險操作才在對話中跳出核准卡片（見「權限模式」） |
 
@@ -101,14 +122,20 @@
 | 工具 | 說明 |
 |---|---|
 | `search_web` | DuckDuckGo 搜尋（免金鑰） |
-| `web_fetch` | 抓網頁並轉純文字（HTML→text），SSRF 防護 |
+| `web_fetch` | 抓網頁並轉成易讀純文字（去掉導覽列 / 頁尾 / 腳本，附 meta 描述，連結轉成絕對網址；PDF 會擷取文字；長頁面用 `start_char` 分段讀），SSRF 防護 |
 | `http_request` | 任意 HTTP 請求（呼叫公開 API），SSRF 防護 |
 | `calculator` | 安全 AST 計算器 |
-| `list_files` / `read_file` / `write_file` | 工作區檔案（防 `..` 與符號連結越界），`write_file` 回傳下載連結 |
+| `list_files` / `read_file` / `write_file` | 工作區檔案（相對路徑以對話資料夾為準，防 `..` 與符號連結越界），`write_file` 回傳下載連結 |
 | `edit_file` | 精確字串取代（必須唯一，或 `replace_all`） |
-| `delete_file` / `move_file` | 刪除 / 移動、重新命名 |
+| `multi_edit` | 同一個檔案一次多組取代，任何一組失敗則整個檔案不變（v2.4） |
+| `insert_lines` | 在指定行之前插入內容（`line=0` 加在結尾）（v2.4） |
+| `delete_file` / `move_file` / `copy_file` | 刪除 / 移動、重新命名 / 複製檔案或資料夾（`copy_file` v2.4，符號連結照連結複製） |
+| `make_dir` | 建立資料夾（v2.4） |
+| `file_info` | 大小、修改時間、MIME、行數、SHA-256；資料夾的檔案數與總大小（v2.4，只讀模式可用） |
+| `read_document` | 擷取 `.docx` / `.xlsx` / `.pptx` / `.odt` / `.ods` / `.odp` 的純文字（只用 Python 標準函式庫）；`.pdf` 需伺服器有 `pypdf` 或 `pdftotext`，沒有時回報不支援（v2.4，只讀模式可用） |
+| `download_file` | 網址 → 工作區（預設存到對話資料夾），每次重新導向都做 SSRF 檢查，超過 `KITE_DOWNLOAD_MAX_MB` 即中止且不留檔（v2.4） |
 | `glob_files` / `grep_files` | 萬用字元找檔、正規表示式搜尋內容 |
-| `run_shell` / `run_python` | 在工作區執行（cwd = 工作區），輸出頭尾截斷，預設不設逾時（可選 `timeout` 參數），停止按鈕會殺掉整個行程群組 |
+| `run_shell` / `run_python` | 在工作區執行（cwd = 目前對話資料夾），輸出頭尾截斷，預設不設逾時（可選 `timeout` 參數），停止按鈕會殺掉整個行程群組 |
 | `todo_write` | 待辦清單 |
 | `memory_save` / `memory_search` / `memory_delete` | 長期記憶 |
 | `load_skill` | 載入 skill 全文或附帶檔案 |
@@ -196,6 +223,7 @@ python test_smoke.py
 | `KITE_TOOL_WORKERS` | `8` | 平行工具數量上限 |
 | `KITE_TOOL_OUTPUT_CHARS` | `20000` | 工具結果字數上限 |
 | `KITE_UPLOAD_MAX_MB` | `50` | 上傳大小上限 |
+| `KITE_DOWNLOAD_MAX_MB` | `50` | `download_file` 下載大小上限 |
 | `KITE_PREVIEW_MAX_MB` | `2` | 線上預覽讀取的文字上限（超過只顯示前段並提示，不能線上編輯） |
 | `KITE_EDIT_MAX_MB` | `2` | 線上編輯 / 儲存的檔案大小上限 |
 | `KITE_WORKSPACE_TTL_HOURS` | `24` | 瀏覽器模式暫存工作區保留時數 |
@@ -231,13 +259,15 @@ python test_smoke.py
 | GET/POST | `/api/mcp`、PATCH/DELETE `/api/mcp/{id}` | 伺服器 | 遠端 MCP 伺服器（標頭遮罩；PATCH 標頭留空＝保留） |
 | POST | `/api/mcp/test`、`/api/mcp/{id}/test` | 兩者 / 伺服器 | 測試連線並列出工具 |
 | GET/POST | `/api/memories`、DELETE `/api/memories/{id}` | 伺服器 | 長期記憶（`?q=` 搜尋） |
-| GET | `/api/files` | 需工作區 | 列出工作區檔案（瀏覽器模式加 `?client_id=`） |
-| POST | `/api/files/upload` | 需工作區 | 上傳（multipart：`files`、`dir`、`client_id`） |
+| GET | `/api/files?dir=<資料夾>` | 需工作區 | 只列出一層：`dirs`、`files`；`dir=`（空字串）＝根目錄，另回傳 `root_files`（根目錄舊檔）。不帶 `dir` 則回傳全部檔案的扁平清單（相容舊版）。瀏覽器模式加 `client_id` |
+| POST | `/api/files/upload` | 需工作區 | 上傳（multipart：`files`、`client_id`、`session_id` + `session_title`＝存到該對話資料夾，或 `dir`）；目的地是根目錄 → `400` |
+| POST | `/api/files/mkdir` | 需工作區 | 建立資料夾：`{"path", "client_id"}` |
+| POST | `/api/files/conversation-dir` | 需工作區 | 取得（必要時建立）對話資料夾：`{"session_id", "title", "client_id"}` → `{"path"}` |
 | GET/DELETE | `/api/files/{path}` | 需工作區 | 下載（一律 `attachment`）/ 刪除 |
 | GET | `/api/files/{path}?view=1` | 需工作區 | 預覽 / 編輯用 JSON：`kind`、`text`、`etag`、`editable`、`truncated`、`eol`、`bom`、`inline_url` |
 | GET | `/api/files/{path}?inline=1` | 需工作區 | 安全的內嵌預覽（圖片 / PDF / 音訊 / 視訊用原 MIME，其他文字一律 `text/plain`，支援 Range） |
-| PUT | `/api/files/{path}` | 需工作區 | 儲存文字檔：`{"content", "etag", "overwrite", "eol", "bom", "client_id"}`；`etag` 不符 → `409`（回傳目前 `etag`），`etag` 留空＝建立新檔（已存在 → `409`），也接受 `If-Match` |
-| PATCH | `/api/files/{path}` | 需工作區 | 重新命名 / 移動：`{"to", "client_id"}`；目標已存在 → `409` |
+| PUT | `/api/files/{path}` | 需工作區 | 儲存文字檔：`{"content", "etag", "overwrite", "eol", "bom", "client_id"}`；`etag` 不符 → `409`（回傳目前 `etag`），`etag` 留空＝建立新檔（已存在 → `409`；在根目錄建立新檔 → `400`，根目錄舊檔仍可儲存），也接受 `If-Match` |
+| PATCH | `/api/files/{path}` | 需工作區 | 重新命名 / 移動檔案或資料夾：`{"to", "client_id"}`；目標已存在 → `409`；把檔案移到根目錄 → `400` |
 
 `/api/chat` 請求：
 - 伺服器模式：`{"agent_id": "...", "session_id": "可選", "message": "...", "permission_mode": "可選", "model": "可選", "provider_id": "可選", "run_id": "可選"}`

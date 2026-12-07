@@ -24,6 +24,7 @@ MODE_LABELS = {"readonly": "👁 只讀", "smart": "🧠 智能", "root": "⚡ r
 READONLY_TOOLS = {
     "search_web", "web_fetch", "http_request", "calculator", "list_files", "read_file",
     "glob_files", "grep_files", "load_skill", "memory_search", "todo_write", "spawn_subagent",
+    "file_info", "read_document",
 }
 SAFE_HTTP_METHODS = {"GET", "HEAD"}
 RISKY_HTTP_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -338,7 +339,8 @@ def classify_python(code: str) -> tuple[str, str] | None:
 
 # ---------------------------------------------------------------- 整體判斷
 
-def builtin_risk(name: str, args: dict, workspace: str | None = None) -> tuple[str, str] | None:
+def builtin_risk(name: str, args: dict, workspace: str | None = None,
+                 cwd: str = "") -> tuple[str, str] | None:
     """內建工具在智能模式是否需要核准：回傳 (類別, 原因) 或 None。"""
     args = args if isinstance(args, dict) else {}
     if name == "run_shell":
@@ -361,7 +363,7 @@ def builtin_risk(name: str, args: dict, workspace: str | None = None) -> tuple[s
         if workspace:
             try:
                 import tools as _tools
-                full = _tools.safe_path(workspace, p)
+                full = _tools.resolve_path(workspace, cwd, p)
                 if os.path.isdir(full) and not os.path.islink(full):
                     return "delete_file:dir", "刪除資料夾"
             except Exception:  # noqa: BLE001
@@ -393,7 +395,7 @@ def offered_in_readonly(name: str, *, is_mcp: bool = False, annotations: dict | 
 
 
 def evaluate(mode: str, name: str, args: dict, *, is_mcp: bool = False,
-             annotations: dict | None = None, workspace: str | None = None):
+             annotations: dict | None = None, workspace: str | None = None, cwd: str = ""):
     """回傳 ("allow", None) / ("deny", 訊息) / ("ask", (類別, 原因))。"""
     mode = normalize_mode(mode)
     if mode == "root":
@@ -404,7 +406,7 @@ def evaluate(mode: str, name: str, args: dict, *, is_mcp: bool = False,
     if is_mcp:
         reason = mcp_risk(name, annotations)
         return ("ask", (f"mcp:{name}", reason)) if reason else ("allow", None)
-    risk = builtin_risk(name, args, workspace)
+    risk = builtin_risk(name, args, workspace, cwd)
     return ("ask", risk) if risk else ("allow", None)
 
 

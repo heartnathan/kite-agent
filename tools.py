@@ -3,8 +3,15 @@
 內建工具：
   網路：search_web、web_fetch、http_request（皆有 SSRF 防護）
   計算：calculator
-  檔案（限 agent 工作區）：list_files、read_file、write_file、edit_file、
-        delete_file、move_file、glob_files、grep_files
+  檔案（限 agent 工作區）：list_files、read_file、write_file、edit_file、multi_edit、
+        insert_lines、delete_file、move_file、copy_file、make_dir、file_info、
+        glob_files、grep_files、read_document（docx / xlsx / pptx / pdf 純文字）、
+        download_file（網址 → 工作區，有大小上限與 SSRF 防護）
+
+工作區規則（2.4.0 起）：
+  - 每個對話有自己的資料夾「對話/<標題>·<id 後 8 碼>」，工具的相對路徑以它為準（cwd）；
+    以 / 開頭的路徑代表工作區根目錄（例如 /專案/報告/a.md）。
+  - 工作區根目錄只放資料夾：在根目錄直接建立 / 上傳 / 移入一般檔案會被拒絕。
   執行：run_shell、run_python（cwd = 工作區，預設不設逾時，可被停止按鈕終止）
   規劃：todo_write（待辦清單，顯示在 UI）
   記憶：memory_save、memory_search、memory_delete
@@ -48,6 +55,13 @@ def _env_int(name: str, default: int) -> int:
 
 MAX_RESULT_CHARS = _env_int("KITE_TOOL_OUTPUT_CHARS", 20000)
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 讀寫內容上限 2MB
+DOWNLOAD_MAX_BYTES = int(float(os.environ.get("KITE_DOWNLOAD_MAX_MB", "50") or 50) * 1024 * 1024)
+
+# 工作區根目錄下的固定資料夾
+CONV_DIR = "對話"      # 每個對話一個子資料夾
+PROJ_DIR = "專案"      # 使用者 / agent 建立的專案資料夾（跨對話共用）
+ROOT_DIRS = (CONV_DIR, PROJ_DIR)
+HIDDEN_NAMES = (".kite_tmp",)
 
 
 def ensure_workspace(path: str | None = None):
@@ -205,8 +219,10 @@ class ToolContext:
     def __init__(self, workspace: str | None = WORKSPACE,
                  cancel: CancelToken | None = None, store=None,
                  skills: dict | None = None, spawn=None, emit=None,
-                 file_url=None, call_id: str = ""):
+                 file_url=None, call_id: str = "", cwd: str = ""):
         self.workspace = os.path.abspath(workspace) if workspace else None
+        # 目前對話的資料夾（相對於工作區根目錄，例如 "對話/報告·1a2b3c4d"）；空字串 = 根目錄
+        self.cwd = (cwd or "").replace("\\", "/").strip("/")
         self.cancel = cancel or CancelToken()
         self.store = store          # 記憶 / 待辦存取（agent.py 的 Store）
         self.skills = skills or {}  # name -> {name, description, body, files}
@@ -245,10 +261,91 @@ def _rel(ws: str, full: str) -> str:
     return os.path.relpath(full, os.path.realpath(ws)).replace(os.sep, "/")
 
 
+def resolve_path(ws: str, cwd: str, rel: str) -> str:
+    """工具用的路徑解析：相對路徑以 cwd（對話資料夾）為準；/ 開頭代表工作區根目錄。
+    最後一律交給 safe_path 檢查（.. 與符號連結都不能離開工作區）。"""
+    rel = (rel or ".").replace("\\", "/")
+    if rel.startswith("/"):
+        return safe_path(ws, rel)
+    base = (cwd or "").strip("/")
+    return safe_path(ws, f"{base}/{rel}" if base else rel)
+
+
+def _p(ctx: "ToolContext", ws: str, rel: str) -> str:
+    return resolve_path(ws, ctx.cwd, rel)
+
+
+def _disp(ctx: "ToolContext", ws: str, full: str) -> str:
+    """回給 LLM 的路徑：在 cwd 內用相對路徑，否則用 / 開頭的工作區路徑（都能原樣再傳回工具）。"""
+    r = _rel(ws, full)
+    cwd = ctx.cwd
+    if not cwd:
+        return r
+    if r == cwd:
+        return "."
+    if r.startswith(cwd + "/"):
+        return r[len(cwd) + 1:]
+    return "/" + r
+
+
+def is_root_file_target(ws: str, full: str) -> bool:
+    """目標是否位於工作區根目錄（根目錄只允許資料夾）。"""
+    return os.path.dirname(full) == os.path.realpath(ws)
+
+
+def root_file_error(ctx: "ToolContext | None", full: str) -> dict:
+    name = os.path.basename(full)
+    cwd = ctx.cwd if ctx else ""
+    hint = (f"請放到目前對話的資料夾（直接用相對路徑 {name} 即可，會存到 /{cwd}/{name}）"
+            if cwd else f"請放到資料夾內，例如 /{PROJ_DIR}/<專案名稱>/{name}")
+    return {"ok": False, "error": f"工作區根目錄只能放資料夾，不能直接放檔案「{name}」。{hint}"}
+
+
+_BAD_NAME = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
+
+
+def clean_folder_name(name: str, default: str = "未命名", limit: int = 40) -> str:
+    """把標題變成安全的資料夾名稱（去掉路徑分隔字元與控制字元）。"""
+    n = _BAD_NAME.sub(" ", str(name or ""))
+    n = re.sub(r"\s+", " ", n).strip().strip(".").strip()
+    n = n.replace("·", "・")
+    return (n[:limit].strip() or default)
+
+
+def conversation_dir(ws: str, session_id: str, title: str = "") -> str:
+    """確保對話資料夾存在，回傳相對於工作區根目錄的路徑「對話/<標題>·<id8>」。
+
+    以 id 後 8 碼辨識：對話改名後仍沿用原本的資料夾。"""
+    sid = re.sub(r"[^A-Za-z0-9]", "", str(session_id or ""))
+    tag = "·" + (sid[-8:] if sid else "00000000")
+    base = safe_path(ws, CONV_DIR)
+    os.makedirs(base, exist_ok=True)
+    try:
+        for n in os.listdir(base):
+            if n.endswith(tag) and os.path.isdir(os.path.join(base, n)) \
+                    and not os.path.islink(os.path.join(base, n)):
+                return f"{CONV_DIR}/{n}"
+    except OSError:
+        pass
+    name = clean_folder_name(title, "未命名對話") + tag
+    full = safe_path(ws, f"{CONV_DIR}/{name}")
+    os.makedirs(full, exist_ok=True)
+    return f"{CONV_DIR}/{name}"
+
+
+def _cwd_abs(ctx: "ToolContext", ws: str) -> str:
+    if not ctx.cwd:
+        return os.path.realpath(ws)
+    full = safe_path(ws, ctx.cwd)
+    os.makedirs(full, exist_ok=True)
+    return full
+
+
 # ---------------------------------------------------------------- 網頁抓取
 
 class _TextExtractor(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "template", "head"}
+    SKIP = {"script", "style", "noscript", "svg", "template", "head", "nav", "aside", "footer",
+            "iframe", "canvas", "button", "select"}
     BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
              "section", "article", "header", "footer", "pre", "blockquote",
              "table", "ul", "ol", "hr"}
@@ -258,12 +355,17 @@ class _TextExtractor(HTMLParser):
         self.parts: list[str] = []
         self.skip = 0
         self.title = ""
+        self.description = ""
         self._in_title = False
         self.links: list[tuple[str, str]] = []
         self._href = None
         self._link_text: list[str] = []
 
     def handle_starttag(self, tag, attrs):
+        if tag == "meta" and not self.description:
+            a = dict(attrs)
+            if (a.get("name") or a.get("property") or "").lower() in ("description", "og:description"):
+                self.description = (a.get("content") or "").strip()[:500]
         if tag == "title":
             self._in_title = True
         if tag in self.SKIP:
@@ -287,7 +389,7 @@ class _TextExtractor(HTMLParser):
             self.parts.append("\n")
         if tag == "a" and self._href:
             txt = "".join(self._link_text).strip()
-            if txt and len(self.links) < 60 and not self._href.startswith(("#", "javascript:")):
+            if txt and len(self.links) < 200 and not self._href.startswith(("#", "javascript:", "mailto:")):
                 self.links.append((txt[:80], self._href[:300]))
             self._href = None
 
@@ -308,20 +410,27 @@ class _TextExtractor(HTMLParser):
         return t.strip()
 
 
-def html_to_text(html: str) -> tuple[str, str, list]:
+def _parse_html(html: str) -> "_TextExtractor":
     p = _TextExtractor()
     try:
         p.feed(html)
         p.close()
     except Exception:  # noqa: BLE001
         pass
+    return p
+
+
+def html_to_text(html: str) -> tuple[str, str, list]:
+    p = _parse_html(html)
     return p.title.strip(), p.text(), p.links
 
 
 def _guarded_request(method: str, url: str, ctx: ToolContext, headers=None,
                      content=None, json_body=None, max_redirects: int = 5,
-                     timeout: float = 60.0, max_bytes: int = 5 * 1024 * 1024):
-    """每次（含重新導向）都做 SSRF 檢查的請求，回傳 (resp, body_bytes, final_url)。"""
+                     timeout: float = 60.0, max_bytes: int = 5 * 1024 * 1024, sink=None):
+    """每次（含重新導向）都做 SSRF 檢查的請求，回傳 (resp, body_bytes, final_url)。
+
+    sink：選填，逐塊接收內容的函式（回傳 False = 停止讀取）；給了就不在記憶體累積內容。"""
     h = {**_SEARCH_HEADERS, **(headers or {})}
     with httpx.Client(timeout=timeout, follow_redirects=False) as client:
         hid = ctx.cancel.register(client.close)
@@ -337,6 +446,12 @@ def _guarded_request(method: str, url: str, ctx: ToolContext, headers=None,
                         continue
                     buf = bytearray()
                     for chunk in r.iter_bytes():
+                        if sink is not None:
+                            if r.status_code >= 400:
+                                break
+                            if sink(chunk) is False:
+                                break
+                            continue
                         buf.extend(chunk)
                         if len(buf) > max_bytes:
                             break
@@ -351,30 +466,47 @@ def _guarded_request(method: str, url: str, ctx: ToolContext, headers=None,
 
 
 def web_fetch(ctx: ToolContext, url: str, max_chars: int = 20000,
-              include_links: bool = False) -> dict:
-    max_chars = max(500, min(int(max_chars or 20000), 100000))
+              include_links: bool = False, start_char: int = 0) -> dict:
+    """網頁 → 易讀純文字（去掉 script / 導覽列 / 頁尾）；PDF 會擷取文字；長頁面可用 start_char 分段讀。"""
+    from urllib.parse import urljoin
     try:
-        r, body, final = _guarded_request("GET", url, ctx)
+        r, body, final = _guarded_request("GET", url, ctx, max_bytes=10 * 1024 * 1024)
     except netguard.BlockedURL as exc:
         return {"ok": False, "error": f"網址被封鎖：{exc}"}
     except (httpx.HTTPError, ValueError) as exc:
         return {"ok": False, "error": f"抓取失敗：{exc}"}
     ctype = r.headers.get("content-type", "")
-    text = body.decode(r.encoding or "utf-8", "replace") if body else ""
     out = {"ok": r.status_code < 400, "status": r.status_code, "url": final,
            "content_type": ctype}
-    if "html" in ctype or text.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
-        title, content, links = html_to_text(text)
-        out["title"] = title
-        out["content"] = content[:max_chars]
+    low = ctype.lower()
+    if "pdf" in low or body[:5] == b"%PDF-":
+        try:
+            text = _pdf_text(body)
+        except ValueError as exc:
+            out["content"] = f"（PDF，{len(body)} bytes：{exc}；可用 download_file 存到工作區）"
+            return out
+        out["kind"] = "pdf"
+        out.update(_page_text(text, max_chars, start_char))
+        return out
+    text = body.decode(r.encoding or "utf-8", "replace") if body else ""
+    if "html" in low or text.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+        p = _parse_html(text)
+        out["title"] = p.title.strip()
+        if p.description:
+            out["description"] = p.description
+        out.update(_page_text(p.text(), max_chars, start_char))
         if include_links:
-            out["links"] = [{"text": t, "href": h} for t, h in links]
-    elif any(k in ctype for k in ("json", "text", "xml", "javascript", "csv")) or not ctype:
-        out["content"] = text[:max_chars]
+            seen, links = set(), []
+            for t, h in p.links:
+                h = urljoin(final, h)
+                if h not in seen:
+                    seen.add(h)
+                    links.append({"text": t, "href": h})
+            out["links"] = links
+    elif any(k in low for k in ("json", "text", "xml", "javascript", "csv")) or not ctype:
+        out.update(_page_text(text, max_chars, start_char))
     else:
-        out["content"] = f"（二進位內容 {ctype}，{len(body)} bytes，未顯示）"
-    if len(out.get("content", "")) >= max_chars:
-        out["truncated"] = True
+        out["content"] = f"（二進位內容 {ctype}，{len(body)} bytes，未顯示；可用 download_file 存到工作區）"
     return out
 
 
@@ -405,7 +537,7 @@ def http_request(ctx: ToolContext, url: str, method: str = "GET",
 
 def list_files(ctx: ToolContext, path: str = ".") -> dict:
     ws = _ws(ctx)
-    base = safe_path(ws, path)
+    base = _p(ctx, ws, path)
     if not os.path.exists(base):
         return {"ok": False, "error": f"路徑不存在：{path}"}
     if os.path.isfile(base):
@@ -414,20 +546,20 @@ def list_files(ctx: ToolContext, path: str = ".") -> dict:
                                        "type": "file", "size": st.st_size}]}
     entries = []
     for name in sorted(os.listdir(base)):
-        if name == ".kite_tmp":
+        if name in HIDDEN_NAMES or name.startswith(".kite_save_"):
             continue
         full = os.path.join(base, name)
         isdir = os.path.isdir(full)
         entries.append({"name": name, "type": "dir" if isdir else "file",
                         "size": None if isdir else os.path.getsize(full)})
-    return {"ok": True, "path": path, "files": entries[:500],
+    return {"ok": True, "path": _disp(ctx, ws, base), "files": entries[:500],
             "truncated": len(entries) > 500}
 
 
 def read_file(ctx: ToolContext, path: str, start_line: int = 1,
               max_lines: int = 400) -> dict:
     ws = _ws(ctx)
-    full = safe_path(ws, path)
+    full = _p(ctx, ws, path)
     if not os.path.isfile(full):
         return {"ok": False, "error": f"檔案不存在：{path}"}
     size = os.path.getsize(full)
@@ -436,23 +568,27 @@ def read_file(ctx: ToolContext, path: str, start_line: int = 1,
     with open(full, "rb") as f:
         raw = f.read()
     if b"\x00" in raw[:8000]:
-        return {"ok": False, "error": "這是二進位檔，無法以文字讀取",
+        hint = "；文件檔請改用 read_document" if _ext_of(full) in DOC_EXTS else ""
+        return {"ok": False, "error": "這是二進位檔，無法以文字讀取" + hint,
                 "size": size, "download_url": ctx.file_url(_rel(ws, full))}
     lines = raw.decode("utf-8", "replace").splitlines()
     start_line = max(1, int(start_line or 1))
     max_lines = max(1, min(int(max_lines or 400), 3000))
     chunk = lines[start_line - 1: start_line - 1 + max_lines]
     numbered = "\n".join(f"{i + start_line:>5}| {line}" for i, line in enumerate(chunk))
-    return {"ok": True, "path": path, "total_lines": len(lines),
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
+            "total_lines": len(lines),
             "returned_lines": f"{start_line}~{start_line + len(chunk) - 1}",
             "content": numbered[:MAX_RESULT_CHARS - 300]}
 
 
 def write_file(ctx: ToolContext, path: str, content: str, append: bool = False) -> dict:
     ws = _ws(ctx)
-    full = safe_path(ws, path)
-    if full == os.path.realpath(ws):
-        return {"ok": False, "error": "請指定檔名"}
+    full = _p(ctx, ws, path)
+    if full == os.path.realpath(ws) or os.path.isdir(full):
+        return {"ok": False, "error": "請指定檔名（這是資料夾）"}
+    if is_root_file_target(ws, full) and not os.path.isfile(full):
+        return root_file_error(ctx, full)
     content = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
     if len(content.encode("utf-8")) > MAX_FILE_BYTES:
         return {"ok": False, "error": "內容過大（>2MB）"}
@@ -460,36 +596,134 @@ def write_file(ctx: ToolContext, path: str, content: str, append: bool = False) 
     with open(full, "a" if append else "w", encoding="utf-8") as f:
         n = f.write(content)
     rel = _rel(ws, full)
-    return {"ok": True, "path": rel, "chars_written": n,
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "chars_written": n,
             "mode": "append" if append else "write", "download_url": ctx.file_url(rel)}
+
+
+def _read_text_for_edit(full: str) -> str:
+    if os.path.getsize(full) > MAX_FILE_BYTES * 5:
+        raise ValueError("檔案過大，無法編輯")
+    with open(full, "rb") as f:
+        raw = f.read()
+    if b"\x00" in raw[:8000]:
+        raise ValueError("這是二進位檔，無法以文字編輯")
+    return raw.decode("utf-8", "replace")
+
+
+def _atomic_write(full: str, text: str):
+    d = os.path.dirname(full)
+    tmp = os.path.join(d, f".kite_save_{os.urandom(4).hex()}")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        try:
+            shutil.copymode(full, tmp)
+        except OSError:
+            pass
+        os.replace(tmp, full)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _apply_edit(text: str, old: str, new: str, replace_all: bool) -> tuple[str, int, str]:
+    if not old:
+        return text, 0, "old_string 不能為空"
+    n = text.count(old)
+    if n == 0:
+        return text, 0, "找不到 old_string（必須與檔案內容完全一致，含空白與縮排）"
+    if n > 1 and not replace_all:
+        return text, 0, f"old_string 出現 {n} 次，請提供更多上下文讓它唯一，或設 replace_all=true"
+    return (text.replace(old, new) if replace_all else text.replace(old, new, 1)), (n if replace_all else 1), ""
 
 
 def edit_file(ctx: ToolContext, path: str, old_string: str, new_string: str,
               replace_all: bool = False) -> dict:
     ws = _ws(ctx)
-    full = safe_path(ws, path)
+    full = _p(ctx, ws, path)
     if not os.path.isfile(full):
         return {"ok": False, "error": f"檔案不存在：{path}"}
-    with open(full, encoding="utf-8", errors="replace") as f:
-        text = f.read()
-    if not old_string:
-        return {"ok": False, "error": "old_string 不能為空"}
-    n = text.count(old_string)
-    if n == 0:
-        return {"ok": False, "error": "找不到 old_string（必須與檔案內容完全一致，含空白與縮排）"}
-    if n > 1 and not replace_all:
-        return {"ok": False, "error": f"old_string 出現 {n} 次，請提供更多上下文讓它唯一，或設 replace_all=true"}
-    text = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
-    with open(full, "w", encoding="utf-8") as f:
-        f.write(text)
-    return {"ok": True, "path": _rel(ws, full), "replacements": n if replace_all else 1}
+    try:
+        text = _read_text_for_edit(full)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    text, n, err = _apply_edit(text, old_string, new_string if new_string is not None else "", replace_all)
+    if err:
+        return {"ok": False, "error": err}
+    _atomic_write(full, text)
+    rel = _rel(ws, full)
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "replacements": n,
+            "download_url": ctx.file_url(rel)}
+
+
+def multi_edit(ctx: ToolContext, path: str, edits: list) -> dict:
+    """一次套用多組取代（依序、全部成功才寫入）。"""
+    ws = _ws(ctx)
+    full = _p(ctx, ws, path)
+    if not os.path.isfile(full):
+        return {"ok": False, "error": f"檔案不存在：{path}"}
+    if not isinstance(edits, list) or not edits:
+        return {"ok": False, "error": "edits 必須是非空陣列：[{old_string, new_string, replace_all?}]"}
+    if len(edits) > 100:
+        return {"ok": False, "error": "一次最多 100 組取代"}
+    try:
+        text = _read_text_for_edit(full)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    total = 0
+    for i, e in enumerate(edits, 1):
+        if not isinstance(e, dict):
+            return {"ok": False, "error": f"第 {i} 組格式錯誤（需要物件）"}
+        text, n, err = _apply_edit(text, str(e.get("old_string") or ""),
+                                   str(e.get("new_string") if e.get("new_string") is not None else ""),
+                                   bool(e.get("replace_all")))
+        if err:
+            return {"ok": False, "error": f"第 {i} 組失敗，檔案未修改：{err}"}
+        total += n
+    _atomic_write(full, text)
+    rel = _rel(ws, full)
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "edits": len(edits),
+            "replacements": total, "download_url": ctx.file_url(rel)}
+
+
+def insert_lines(ctx: ToolContext, path: str, line: int, text: str) -> dict:
+    """在第 line 行之前插入文字（line=0 或大於總行數 = 加在結尾）。"""
+    ws = _ws(ctx)
+    full = _p(ctx, ws, path)
+    if not os.path.isfile(full):
+        return {"ok": False, "error": f"檔案不存在：{path}"}
+    try:
+        cur = _read_text_for_edit(full)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    text = text if isinstance(text, str) else str(text)
+    lines = cur.splitlines(keepends=True)
+    eol = "\r\n" if "\r\n" in cur else "\n"
+    ins = text if text.endswith(("\n", "\r")) else text + eol
+    line = int(line or 0)
+    if line < 0:
+        return {"ok": False, "error": "line 不能是負數"}
+    if line == 0 or line > len(lines):
+        if lines and not lines[-1].endswith(("\n", "\r")):
+            lines[-1] += eol
+        lines.append(ins)
+        at = len(lines)
+    else:
+        lines.insert(line - 1, ins)
+        at = line
+    _atomic_write(full, "".join(lines))
+    rel = _rel(ws, full)
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "inserted_at_line": at,
+            "lines_inserted": ins.count("\n") or 1, "download_url": ctx.file_url(rel)}
 
 
 def delete_file(ctx: ToolContext, path: str, recursive: bool = False) -> dict:
     ws = _ws(ctx)
-    full = safe_path(ws, path)
+    full = _p(ctx, ws, path)
     if full == os.path.realpath(ws):
         return {"ok": False, "error": "不能刪除整個工作區"}
+    if ctx.cwd and full == safe_path(ws, ctx.cwd):
+        return {"ok": False, "error": "不能刪除目前對話的資料夾本身（可以刪除裡面的檔案）"}
     if not os.path.lexists(full):
         return {"ok": False, "error": f"不存在：{path}"}
     if os.path.isdir(full) and not os.path.islink(full):
@@ -498,25 +732,142 @@ def delete_file(ctx: ToolContext, path: str, recursive: bool = False) -> dict:
         shutil.rmtree(full)
     else:
         os.remove(full)
-    return {"ok": True, "deleted": _rel(ws, full)}
+    return {"ok": True, "deleted": _disp(ctx, ws, full)}
+
+
+def _check_dest(ctx, ws, src, dst, overwrite):
+    root = os.path.realpath(ws)
+    if src == root or dst == root:
+        return None, {"ok": False, "error": "路徑不合法"}
+    if not os.path.exists(src):
+        return None, {"ok": False, "error": "來源不存在"}
+    if os.path.isdir(dst):
+        dst = os.path.join(dst, os.path.basename(src))
+    if dst == src or (os.path.isdir(src) and dst.startswith(src + os.sep)):
+        return None, {"ok": False, "error": "目的地不能是來源本身或來源的子資料夾"}
+    if not os.path.isdir(src) and is_root_file_target(ws, dst):
+        return None, root_file_error(ctx, dst)
+    if os.path.isdir(dst) and not os.path.islink(dst):
+        return None, {"ok": False, "error": "目的地已有同名資料夾（不會覆蓋資料夾，請先改名或刪除）"}
+    if os.path.lexists(dst) and not overwrite:
+        return None, {"ok": False, "error": "目的地已存在，要覆蓋請設 overwrite=true"}
+    return dst, None
 
 
 def move_file(ctx: ToolContext, source: str, destination: str,
               overwrite: bool = False) -> dict:
     ws = _ws(ctx)
-    src, dst = safe_path(ws, source), safe_path(ws, destination)
-    root = os.path.realpath(ws)
-    if src == root or dst == root:
-        return {"ok": False, "error": "路徑不合法"}
+    src, dst = _p(ctx, ws, source), _p(ctx, ws, destination)
     if not os.path.exists(src):
         return {"ok": False, "error": f"來源不存在：{source}"}
-    if os.path.isdir(dst):
-        dst = os.path.join(dst, os.path.basename(src))
-    if os.path.exists(dst) and not overwrite:
-        return {"ok": False, "error": "目的地已存在，要覆蓋請設 overwrite=true"}
+    dst, err = _check_dest(ctx, ws, src, dst, overwrite)
+    if err:
+        return err
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.move(src, dst)
-    return {"ok": True, "from": _rel(ws, src), "to": _rel(ws, dst)}
+    out = {"ok": True, "from": _disp(ctx, ws, src), "to": _disp(ctx, ws, dst), "ws_path": _rel(ws, dst)}
+    if os.path.isfile(dst):
+        out["download_url"] = ctx.file_url(_rel(ws, dst))
+    return out
+
+
+def copy_file(ctx: ToolContext, source: str, destination: str,
+              overwrite: bool = False) -> dict:
+    """複製檔案或資料夾（資料夾內的符號連結照連結複製，不會把工作區外的內容拷進來）。"""
+    ws = _ws(ctx)
+    src, dst = _p(ctx, ws, source), _p(ctx, ws, destination)
+    if not os.path.exists(src):
+        return {"ok": False, "error": f"來源不存在：{source}"}
+    dst, err = _check_dest(ctx, ws, src, dst, overwrite)
+    if err:
+        return err
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.isdir(src):
+        n = 0
+
+        def _ignore(d, names):
+            nonlocal n
+            ctx.cancel.raise_if()
+            n += len(names)
+            if n > 20000:
+                raise ValueError("檔案數量過多（>20000）")
+            return [x for x in names if x in HIDDEN_NAMES]
+        shutil.copytree(src, dst, symlinks=True, ignore=_ignore)
+    else:
+        shutil.copy2(src, dst)
+    rel = _rel(ws, dst)
+    out = {"ok": True, "from": _disp(ctx, ws, src), "to": _disp(ctx, ws, dst), "ws_path": rel}
+    if os.path.isfile(dst):
+        out["download_url"] = ctx.file_url(rel)
+    return out
+
+
+def make_dir(ctx: ToolContext, path: str) -> dict:
+    ws = _ws(ctx)
+    full = _p(ctx, ws, path)
+    if full == os.path.realpath(ws):
+        return {"ok": False, "error": "請指定資料夾名稱"}
+    if os.path.exists(full) and not os.path.isdir(full):
+        return {"ok": False, "error": "同名檔案已存在"}
+    existed = os.path.isdir(full)
+    os.makedirs(full, exist_ok=True)
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
+            "created": not existed}
+
+
+def _ext_of(path: str) -> str:
+    return os.path.splitext(path)[1].lower().lstrip(".")
+
+
+def file_info(ctx: ToolContext, path: str = ".") -> dict:
+    """檔案 / 資料夾資訊：大小、修改時間、類型、行數、SHA-256、資料夾內容統計。"""
+    import hashlib
+    import mimetypes
+    ws = _ws(ctx)
+    full = _p(ctx, ws, path)
+    if not os.path.lexists(full):
+        return {"ok": False, "error": f"不存在：{path}"}
+    st = os.stat(full)
+    out = {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
+           "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))}
+    if os.path.isdir(full):
+        files = dirs = total = 0
+        for dp, dns, fns in os.walk(full):
+            ctx.cancel.raise_if()
+            dns[:] = [d for d in dns if d not in HIDDEN_NAMES]
+            dirs += len(dns)
+            for fn in fns:
+                files += 1
+                try:
+                    total += os.path.getsize(os.path.join(dp, fn))
+                except OSError:
+                    pass
+            if files > 100000:
+                out["truncated"] = True
+                break
+        out.update(type="dir", files=files, dirs=dirs, total_size=total)
+        return out
+    out.update(type="file", size=st.st_size, ext=_ext_of(full),
+               mime=mimetypes.guess_type(full)[0] or "application/octet-stream")
+    if st.st_size <= 50 * 1024 * 1024:
+        h = hashlib.sha256()
+        is_text, lines, last = True, 0, b""
+        with open(full, "rb") as f:
+            first = True
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                ctx.cancel.raise_if()
+                h.update(chunk)
+                if first and b"\x00" in chunk[:8000]:
+                    is_text = False
+                first = False
+                lines += chunk.count(b"\n")
+                last = chunk[-1:]
+        out["sha256"] = h.hexdigest()
+        out["is_text"] = is_text
+        if is_text:
+            out["lines"] = lines + (1 if last and last != b"\n" else 0)
+    out["download_url"] = ctx.file_url(_rel(ws, full))
+    return out
 
 
 def _walk(ws: str, base: str):
@@ -529,7 +880,7 @@ def _walk(ws: str, base: str):
 def glob_files(ctx: ToolContext, pattern: str, path: str = ".",
                max_results: int = 200) -> dict:
     ws = _ws(ctx)
-    base = safe_path(ws, path)
+    base = _p(ctx, ws, path)
     max_results = max(1, min(int(max_results or 200), 2000))
     pat = pattern or "*"
     out = []
@@ -537,7 +888,7 @@ def glob_files(ctx: ToolContext, pattern: str, path: str = ".",
         rel = os.path.relpath(full, base).replace(os.sep, "/")
         if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(os.path.basename(full), pat) or (
                 pat.startswith("**/") and fnmatch.fnmatch(rel, pat[3:])):
-            out.append(_rel(ws, full))
+            out.append(_disp(ctx, ws, full))
             if len(out) >= max_results:
                 break
     return {"ok": True, "pattern": pat, "matches": out, "count": len(out)}
@@ -546,7 +897,7 @@ def glob_files(ctx: ToolContext, pattern: str, path: str = ".",
 def grep_files(ctx: ToolContext, pattern: str, path: str = ".", glob: str = "",
                ignore_case: bool = False, max_results: int = 100) -> dict:
     ws = _ws(ctx)
-    base = safe_path(ws, path)
+    base = _p(ctx, ws, path)
     try:
         rx = re.compile(pattern, re.I if ignore_case else 0)
     except re.error as exc:
@@ -569,10 +920,249 @@ def grep_files(ctx: ToolContext, pattern: str, path: str = ".", glob: str = "",
             continue
         for i, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
             if rx.search(line):
-                hits.append({"file": _rel(ws, full), "line": i, "text": line.strip()[:300]})
+                hits.append({"file": _disp(ctx, ws, full), "line": i, "text": line.strip()[:300]})
                 if len(hits) >= max_results:
                     return {"ok": True, "matches": hits, "truncated": True}
     return {"ok": True, "matches": hits, "count": len(hits)}
+
+
+# ---------------------------------------------------------------- 文件（純文字擷取，只用標準函式庫）
+
+DOC_EXTS = {"docx", "xlsx", "pptx", "pdf", "odt", "ods", "odp"}
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_S_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_ZIP_XML_MAX = 30 * 1024 * 1024   # 解壓後單一 XML 上限（防壓縮炸彈）
+
+
+def _zip_xml(z, name):
+    import xml.etree.ElementTree as ET
+    info = z.getinfo(name)
+    if info.file_size > _ZIP_XML_MAX:
+        raise ValueError(f"{name} 解壓後過大")
+    return ET.fromstring(z.read(name))
+
+
+def _docx_text(z) -> str:
+    root = _zip_xml(z, "word/document.xml")
+    out = []
+    for p in root.iter(_W + "p"):
+        parts = []
+        for el in p.iter():
+            if el.tag == _W + "t" and el.text:
+                parts.append(el.text)
+            elif el.tag == _W + "tab":
+                parts.append("\t")
+            elif el.tag in (_W + "br", _W + "cr"):
+                parts.append("\n")
+        out.append("".join(parts))
+    return "\n".join(out)
+
+
+def _col_index(ref: str) -> int:
+    n = 0
+    for ch in ref:
+        if ch.isalpha():
+            n = n * 26 + (ord(ch.upper()) - 64)
+        else:
+            break
+    return max(n - 1, 0)
+
+
+def _xlsx_text(z, max_rows: int = 2000) -> str:
+    import xml.etree.ElementTree as ET  # noqa: F401
+    shared = []
+    if "xl/sharedStrings.xml" in z.namelist():
+        for si in _zip_xml(z, "xl/sharedStrings.xml").iter(_S_NS + "si"):
+            shared.append("".join(t.text or "" for t in si.iter(_S_NS + "t")))
+    names = {}
+    try:
+        wb = _zip_xml(z, "xl/workbook.xml")
+        rels = _zip_xml(z, "xl/_rels/workbook.xml.rels")
+        rmap = {r.get("Id"): r.get("Target") for r in rels}
+        rid = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+        for sh in wb.iter(_S_NS + "sheet"):
+            t = rmap.get(sh.get(rid), "")
+            t = t.lstrip("/")
+            names["xl/" + t if not t.startswith("xl/") else t] = sh.get("name")
+    except (KeyError, Exception):  # noqa: BLE001
+        pass
+    sheets = sorted(n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+    sheets.sort(key=lambda n: int(re.findall(r"\d+", n)[-1]))
+    out = []
+    for sn in sheets:
+        out.append(f"## 工作表：{names.get(sn, os.path.basename(sn))}")
+        rows = 0
+        for row in _zip_xml(z, sn).iter(_S_NS + "row"):
+            cells = {}
+            for c in row.iter(_S_NS + "c"):
+                t = c.get("t")
+                v = c.find(_S_NS + "v")
+                if t == "s" and v is not None and v.text is not None:
+                    try:
+                        val = shared[int(v.text)]
+                    except (ValueError, IndexError):
+                        val = ""
+                elif t == "inlineStr":
+                    val = "".join(x.text or "" for x in c.iter(_S_NS + "t"))
+                else:
+                    val = v.text if v is not None and v.text is not None else ""
+                cells[_col_index(c.get("r") or "A")] = val.replace("\t", " ").replace("\n", " ")
+            if cells:
+                out.append("\t".join(cells.get(i, "") for i in range(max(cells) + 1)))
+            rows += 1
+            if rows >= max_rows:
+                out.append(f"…（只顯示前 {max_rows} 列）")
+                break
+    return "\n".join(out)
+
+
+def _pptx_text(z) -> str:
+    slides = [n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)]
+    slides.sort(key=lambda n: int(re.findall(r"\d+", n)[-1]))
+    out = []
+    for i, sn in enumerate(slides, 1):
+        out.append(f"## 投影片 {i}")
+        for p in _zip_xml(z, sn).iter(_A + "p"):
+            t = "".join(x.text or "" for x in p.iter(_A + "t"))
+            if t.strip():
+                out.append(t)
+    return "\n".join(out)
+
+
+def _odf_text(z) -> str:
+    root = _zip_xml(z, "content.xml")
+    tns = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+    out = []
+    for el in root.iter():
+        if el.tag in (tns + "p", tns + "h"):
+            out.append("".join(el.itertext()))
+    return "\n".join(out)
+
+
+def _pdf_text(data: bytes) -> str:
+    """PDF 文字：有安裝 pypdf 就用它，否則嘗試系統的 pdftotext；都沒有就回報不支援。"""
+    try:
+        import io
+        import pypdf  # type: ignore
+        r = pypdf.PdfReader(io.BytesIO(data))
+        return "\n\n".join(f"## 第 {i} 頁\n" + (p.extract_text() or "") for i, p in enumerate(r.pages, 1))
+    except ImportError:
+        pass
+    exe = shutil.which("pdftotext")
+    if exe:
+        p = subprocess.run([exe, "-layout", "-", "-"], input=data, capture_output=True, timeout=60)
+        if p.returncode == 0:
+            return p.stdout.decode("utf-8", "replace")
+    raise ValueError("伺服器沒有 PDF 文字擷取元件（pypdf 或 pdftotext），無法讀取 PDF 內容")
+
+
+def extract_document_text(data: bytes, ext: str) -> str:
+    import io
+    import zipfile
+    ext = ext.lower()
+    if ext == "pdf":
+        return _pdf_text(data)
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("檔案損毀或不是 Office 文件（舊版 .doc / .xls / .ppt 不支援，請另存為新格式）")
+    with z:
+        try:
+            if ext == "docx":
+                return _docx_text(z)
+            if ext == "xlsx":
+                return _xlsx_text(z)
+            if ext == "pptx":
+                return _pptx_text(z)
+            if ext in ("odt", "ods", "odp"):
+                return _odf_text(z)
+        except KeyError as exc:
+            raise ValueError(f"文件結構不完整：{exc}")
+    raise ValueError(f"不支援的格式：.{ext}（支援 {', '.join(sorted(DOC_EXTS))}）")
+
+
+def read_document(ctx: ToolContext, path: str, max_chars: int = 20000, start_char: int = 0) -> dict:
+    ws = _ws(ctx)
+    full = _p(ctx, ws, path)
+    if not os.path.isfile(full):
+        return {"ok": False, "error": f"檔案不存在：{path}"}
+    ext = _ext_of(full)
+    if ext not in DOC_EXTS:
+        return {"ok": False, "error": f"read_document 只支援 {', '.join(sorted(DOC_EXTS))}；一般文字檔請用 read_file"}
+    size = os.path.getsize(full)
+    if size > DOWNLOAD_MAX_BYTES:
+        return {"ok": False, "error": f"檔案過大（{size} bytes）"}
+    with open(full, "rb") as f:
+        data = f.read()
+    try:
+        text = extract_document_text(data, ext)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
+            **_page_text(text, max_chars, start_char)}
+
+
+def _page_text(text: str, max_chars, start_char) -> dict:
+    max_chars = max(500, min(int(max_chars or 20000), 100000))
+    start = max(0, int(start_char or 0))
+    chunk = text[start:start + max_chars]
+    out = {"total_chars": len(text), "start_char": start, "content": chunk}
+    if start + len(chunk) < len(text):
+        out["truncated"] = True
+        out["next_start_char"] = start + len(chunk)
+    return out
+
+
+def download_file(ctx: ToolContext, url: str, path: str = "", overwrite: bool = False) -> dict:
+    """下載網址到工作區（預設存到目前對話資料夾）。每次重新導向都做 SSRF 檢查，超過上限即中止。"""
+    from urllib.parse import unquote, urlparse
+    ws = _ws(ctx)
+    name = os.path.basename(unquote(urlparse(str(url or "")).path).replace("\\", "/"))
+    name = clean_folder_name(name, "download", 120) if name not in (".", "..") else "download"
+    target = path or name
+    full = _p(ctx, ws, target)
+    if os.path.isdir(full):
+        full = safe_path(ws, _rel(ws, os.path.join(full, name)))
+    if full == os.path.realpath(ws):
+        return {"ok": False, "error": "請指定檔名"}
+    if is_root_file_target(ws, full):
+        return root_file_error(ctx, full)
+    if os.path.exists(full) and not overwrite:
+        return {"ok": False, "error": f"檔案已存在：{_disp(ctx, ws, full)}，要覆蓋請設 overwrite=true"}
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(full), f".kite_save_{os.urandom(4).hex()}")
+    state = {"n": 0, "over": False}
+    fh = open(tmp, "wb")
+
+    def sink(chunk: bytes) -> bool:
+        state["n"] += len(chunk)
+        if state["n"] > DOWNLOAD_MAX_BYTES:
+            state["over"] = True
+            return False
+        fh.write(chunk)
+        return True
+    try:
+        try:
+            r, _, final = _guarded_request("GET", url, ctx, sink=sink, timeout=120.0)
+        finally:
+            fh.close()
+        if state["over"]:
+            return {"ok": False, "error": f"檔案超過下載上限 {DOWNLOAD_MAX_BYTES // 1024 // 1024}MB，已中止"}
+        if r.status_code >= 400:
+            return {"ok": False, "status": r.status_code, "error": f"HTTP {r.status_code}，未儲存"}
+        os.replace(tmp, full)
+    except netguard.BlockedURL as exc:
+        return {"ok": False, "error": f"網址被封鎖：{exc}"}
+    except (httpx.HTTPError, ValueError) as exc:
+        return {"ok": False, "error": f"下載失敗：{exc}"}
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    rel = _rel(ws, full)
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "size": state["n"],
+            "url": final, "content_type": r.headers.get("content-type", ""),
+            "download_url": ctx.file_url(rel)}
 
 
 # ---------------------------------------------------------------- 程式執行
@@ -646,9 +1236,13 @@ def _run_process(ctx: ToolContext, cmd, shell: bool, timeout=None) -> dict:
     limit = MAX_RESULT_CHARS
     kw = {"start_new_session": True} if os.name == "posix" else {}
     started = time.time()
-    p = subprocess.Popen(cmd, shell=shell, cwd=ws, stdin=subprocess.DEVNULL,
+    cwd = _cwd_abs(ctx, ws)
+    env = _child_env(ws)
+    env["PWD"] = cwd
+    env["KITE_WORKSPACE"] = os.path.realpath(ws)
+    p = subprocess.Popen(cmd, shell=shell, cwd=cwd, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=_child_env(ws), **kw)
+                         env=env, **kw)
     hid = ctx.cancel.register(lambda: _kill_tree(p))
     out, err = _Capture(p.stdout, int(limit * 0.7)), _Capture(p.stderr, int(limit * 0.25))
     timed_out = False
@@ -833,10 +1427,12 @@ CATALOG: list[dict] = [
                  {"query": {**_S, "description": "搜尋關鍵字"},
                   "max_results": {**_I, "description": "結果數量 1-10，預設 5"}}, ["query"])},
     {"group": "web", "dangerous": False, "impl": web_fetch,
-     "spec": _fn("web_fetch", "抓取網頁並轉成純文字（HTML 會去除標籤）。禁止連線私有網段。",
+     "spec": _fn("web_fetch", "抓取網頁並轉成易讀純文字（去除標籤、導覽列、頁尾；PDF 會擷取文字）。"
+                 "內容太長時回傳 next_start_char，可再用 start_char 讀下一段。禁止連線私有網段。",
                  {"url": {**_S, "description": "http(s) 網址"},
                   "max_chars": {**_I, "description": "最多回傳字數，預設 20000"},
-                  "include_links": {**_B, "description": "是否附上頁面連結清單"}}, ["url"])},
+                  "start_char": {**_I, "description": "從第幾個字開始（分段讀長頁面），預設 0"},
+                  "include_links": {**_B, "description": "是否附上頁面連結清單（已轉成絕對網址）"}}, ["url"])},
     {"group": "web", "dangerous": False, "impl": http_request,
      "spec": _fn("http_request", "發送任意 HTTP 請求（呼叫公開 API 用）。禁止連線私有網段。",
                  {"url": _S, "method": {**_S, "description": "GET/POST/PUT/PATCH/DELETE/HEAD"},
@@ -848,24 +1444,53 @@ CATALOG: list[dict] = [
      "spec": _fn("calculator", "精確計算數學運算式（+ - * / // % **、括號、sqrt/sin/cos/log/log10/exp/abs/round/pi/e）。",
                  {"expression": {**_S, "description": "運算式，例如 (2+3)*12.5"}}, ["expression"])},
     {"group": "file", "dangerous": False, "impl": list_files,
-     "spec": _fn("list_files", "列出工作區資料夾中的檔案與大小。", {"path": {**_S, "description": "相對路徑，預設 '.'"}})},
+     "spec": _fn("list_files", "列出資料夾中的檔案與大小。相對路徑以目前對話資料夾為準，/ 開頭代表工作區根目錄。",
+                 {"path": {**_S, "description": "路徑，預設 '.'（目前對話資料夾）；'/' = 工作區根目錄"}})},
     {"group": "file", "dangerous": False, "impl": read_file,
      "spec": _fn("read_file", "讀取工作區內的文字檔，回傳帶行號的內容（可分頁）。",
                  {"path": _S, "start_line": _I, "max_lines": _I}, ["path"])},
     {"group": "file", "dangerous": True, "impl": write_file,
-     "spec": _fn("write_file", "寫入工作區內的檔案（覆寫或附加），回傳下載連結。",
+     "spec": _fn("write_file", "寫入檔案（覆寫或附加，資料夾會自動建立），回傳下載連結。工作區根目錄不能直接放檔案。",
                  {"path": _S, "content": _S, "append": {**_B, "description": "true=附加到結尾"}},
                  ["path", "content"])},
     {"group": "file", "dangerous": True, "impl": edit_file,
      "spec": _fn("edit_file", "精確字串取代來編輯檔案：old_string 必須與檔案內容完全一致且唯一（或設 replace_all）。",
                  {"path": _S, "old_string": _S, "new_string": _S, "replace_all": _B},
                  ["path", "old_string", "new_string"])},
+    {"group": "file", "dangerous": True, "impl": multi_edit,
+     "spec": _fn("multi_edit", "對同一個檔案一次套用多組精確字串取代（依序套用；任何一組失敗則整個檔案不變）。",
+                 {"path": _S, "edits": {"type": "array", "items": {"type": "object", "properties": {
+                     "old_string": _S, "new_string": _S, "replace_all": _B},
+                     "required": ["old_string", "new_string"]}}}, ["path", "edits"])},
+    {"group": "file", "dangerous": True, "impl": insert_lines,
+     "spec": _fn("insert_lines", "在文字檔第 line 行之前插入內容（line=0 = 加在檔案結尾）。行號可先用 read_file 查看。",
+                 {"path": _S, "line": {**_I, "description": "插入到這一行之前；0 = 結尾"},
+                  "text": {**_S, "description": "要插入的文字（可多行）"}}, ["path", "line", "text"])},
     {"group": "file", "dangerous": True, "impl": delete_file,
      "spec": _fn("delete_file", "刪除工作區內的檔案或資料夾（資料夾需 recursive=true）。",
                  {"path": _S, "recursive": _B}, ["path"])},
     {"group": "file", "dangerous": True, "impl": move_file,
      "spec": _fn("move_file", "移動或重新命名工作區內的檔案 / 資料夾。",
                  {"source": _S, "destination": _S, "overwrite": _B}, ["source", "destination"])},
+    {"group": "file", "dangerous": True, "impl": copy_file,
+     "spec": _fn("copy_file", "複製檔案或整個資料夾。目的地是既有資料夾時會複製到它裡面。",
+                 {"source": _S, "destination": _S, "overwrite": _B}, ["source", "destination"])},
+    {"group": "file", "dangerous": True, "impl": make_dir,
+     "spec": _fn("make_dir", "建立資料夾（含上層資料夾）。跨對話共用的專案請放在 /專案/<名稱>。",
+                 {"path": _S}, ["path"])},
+    {"group": "file", "dangerous": False, "impl": file_info,
+     "spec": _fn("file_info", "查看檔案或資料夾資訊：大小、修改時間、MIME、行數、SHA-256；資料夾回傳檔案數與總大小。",
+                 {"path": _S}, ["path"])},
+    {"group": "file", "dangerous": False, "impl": read_document,
+     "spec": _fn("read_document", "擷取文件檔的純文字：.docx / .xlsx（每個工作表，Tab 分隔）/ .pptx / .odt / .ods / .odp，"
+                 "以及 .pdf（需伺服器有 pypdf 或 pdftotext）。長文件用 start_char 分段讀。",
+                 {"path": _S, "max_chars": _I, "start_char": _I}, ["path"])},
+    {"group": "file", "dangerous": True, "impl": download_file,
+     "spec": _fn("download_file", "把網址的檔案下載到工作區（預設存到目前對話資料夾，檔名取自網址）。"
+                 "有大小上限（KITE_DOWNLOAD_MAX_MB，預設 50MB），禁止連線私有網段。",
+                 {"url": {**_S, "description": "http(s) 網址"},
+                  "path": {**_S, "description": "選填：存檔路徑或資料夾"},
+                  "overwrite": _B}, ["url"])},
     {"group": "file", "dangerous": False, "impl": glob_files,
      "spec": _fn("glob_files", "用萬用字元找檔案，例如 **/*.py、*.md。",
                  {"pattern": _S, "path": _S, "max_results": _I}, ["pattern"])},
@@ -874,11 +1499,12 @@ CATALOG: list[dict] = [
                  {"pattern": _S, "path": _S, "glob": {**_S, "description": "只搜尋符合的檔名，如 *.py"},
                   "ignore_case": _B, "max_results": _I}, ["pattern"])},
     {"group": "exec", "dangerous": True, "impl": run_shell,
-     "spec": _fn("run_shell", "在工作區執行 shell 指令（bash），回傳 stdout / stderr / exit code。預設不設逾時。",
+     "spec": _fn("run_shell", "執行 shell 指令（bash，工作目錄 = 目前對話資料夾，$KITE_WORKSPACE = 工作區根目錄），"
+                 "回傳 stdout / stderr / exit code。預設不設逾時。",
                  {"command": _S, "timeout": {"type": "number", "description": "選填：秒數，不填則不限時"}},
                  ["command"])},
     {"group": "exec", "dangerous": True, "impl": run_python,
-     "spec": _fn("run_python", "在工作區執行 Python 程式碼（以獨立行程執行），回傳輸出。用 print() 輸出結果。",
+     "spec": _fn("run_python", "執行 Python 程式碼（獨立行程，工作目錄 = 目前對話資料夾），回傳輸出。用 print() 輸出結果。",
                  {"code": _S, "timeout": {"type": "number", "description": "選填：秒數，不填則不限時"}},
                  ["code"])},
     {"group": "plan", "dangerous": False, "impl": todo_write,

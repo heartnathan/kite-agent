@@ -44,7 +44,7 @@ import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 
 # ---------------------------------------------------------------- 設定
 
@@ -633,9 +633,20 @@ class ChatIn(BaseModel):
     mcp_servers: list[dict] | None = None
     agents: list[dict] | None = None
     client_id: str | None = None
+    session_title: str | None = Field(None, max_length=500)   # 瀏覽器模式：對話標題（決定對話資料夾名稱）
     # 權限模式（兩種儲存模式皆可）：readonly / smart / root；不送 = 沿用對話記住的、agent 預設或 smart
     permission_mode: str | None = None
     approved_categories: list[str] | None = None   # 瀏覽器模式：本對話已「都允許」的操作類別
+
+
+def _conv_dir(ws: str | None, sid: str, title: str) -> str:
+    """對話資料夾（相對於工作區根目錄）；建立失敗時退回根目錄（工具仍受根目錄規則限制）。"""
+    if not ws:
+        return ""
+    try:
+        return tools_mod.conversation_dir(ws, sid, title)
+    except (OSError, PermissionError):
+        return ""
 
 
 def _resolve_mode(requested, *fallbacks) -> str:
@@ -726,6 +737,7 @@ def chat(body: ChatIn):
         if pmode != stored["mode"]:
             d.set_session_permission(sid, mode=pmode)
         provider, model, msel = _server_model(d, body, sid)
+        conv_dir = _conv_dir(WORKSPACE, sid, session.get("title") or body.message)
         if provider:
             try:
                 outbound_check(provider["base_url"])
@@ -737,7 +749,8 @@ def chat(body: ChatIn):
                                    folder_skills=[], workspace=WORKSPACE,
                                    disabled=DISABLED, file_url=file_url_for(None),
                                    url_check=outbound_check, permission_mode=pmode,
-                                   approval_gate=gate, provider=provider, model=model)
+                                   approval_gate=gate, provider=provider, model=model,
+                                   workspace_cwd=conv_dir)
             run_agent(user_message=body.message, **kw)
             _auto_title(d, sid, body.message)
             d.touch_session(sid)
@@ -750,7 +763,8 @@ def chat(body: ChatIn):
                           {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE,
                            "permission_mode": pmode, "model": model or "",
                            "provider_id": (provider or {}).get("id", ""),
-                           "model_selected": msel["model"], "model_provider_id": msel["provider_id"]},
+                           "model_selected": msel["model"], "model_provider_id": msel["provider_id"],
+                           "workspace_dir": conv_dir},
                           {"type": "stream_end", "session_id": sid, "run_id": run_id},
                           gate_factory=gate_factory, session_id=sid)
 
@@ -773,6 +787,7 @@ def chat(body: ChatIn):
     pmode = _resolve_mode(body.permission_mode, agent.get("default_permission_mode"))
     remembered = [str(c) for c in (body.approved_categories or []) if isinstance(c, str)][:200]
     ws = workspace_for(body.client_id, required=False)
+    conv_dir = _conv_dir(ws, sid, body.session_title or body.message) if ws else ""
     off = set(body.builtin_skills_off or [])
     sk = {s["name"]: s for s in FOLDER_SKILLS if s["name"] not in off}
     for s in body.skills or []:
@@ -796,11 +811,12 @@ def chat(body: ChatIn):
                   emit=emit, cancel=cancel, skills=list(sk.values()),
                   mcp_servers=body.mcp_servers or [], workspace=ws, disabled=DISABLED,
                   find_agent=find_agent, file_url=file_url_for(body.client_id),
-                  url_check=outbound_check, permission_mode=pmode, approval_gate=gate)
+                  url_check=outbound_check, permission_mode=pmode, approval_gate=gate,
+                  workspace_cwd=conv_dir)
 
     return stream_run(run_fn, run_id, cancel,
                       {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE,
-                       "permission_mode": pmode, "model": model},
+                       "permission_mode": pmode, "model": model, "workspace_dir": conv_dir},
                       {"type": "stream_end", "session_id": sid, "run_id": run_id},
                       gate_factory=lambda emit: ApprovalGate(run_id, emit, cancel, remembered=remembered),
                       session_id=sid)
@@ -1291,14 +1307,83 @@ def delete_memory(mid: str):
 
 # ---------------------------------------------------------------- 工作區檔案（上傳 / 列表 / 下載 / 預覽 / 編輯）
 
+_LIST_SKIP = {".kite_tmp", ".git", "__pycache__", "node_modules"}
+_SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+ROOT_FILE_MSG = ("工作區根目錄只能放資料夾，不能直接放檔案：請放到對話資料夾（對話/…）"
+                 "或專案資料夾（專案/<名稱>/）")
+
+
+def _hidden(name: str) -> bool:
+    return name in _LIST_SKIP or name.startswith(".kite_save_")
+
+
+def _entry(root: str, full: str, client_id: str | None) -> dict | None:
+    try:
+        st = os.stat(full)
+    except OSError:
+        return None
+    rel = os.path.relpath(full, root).replace(os.sep, "/")
+    if os.path.isdir(full):
+        try:
+            n = sum(1 for x in os.listdir(full) if not _hidden(x))
+        except OSError:
+            n = 0
+        return {"name": os.path.basename(full), "path": rel, "type": "dir", "mtime": st.st_mtime,
+                "items": n}
+    return {"name": os.path.basename(full), "path": rel, "type": "file", "size": st.st_size,
+            "mtime": st.st_mtime, "url": file_url_for(client_id)(rel)}
+
+
+def _list_dir(root: str, full: str, client_id: str | None) -> tuple[list, list]:
+    dirs, files = [], []
+    for name in os.listdir(full):
+        if _hidden(name):
+            continue
+        e = _entry(root, os.path.join(full, name), client_id)
+        if e:
+            (dirs if e["type"] == "dir" else files).append(e)
+    return dirs, files
+
+
 @app.get("/api/files")
-def list_ws_files(client_id: str | None = None):
+def list_ws_files(client_id: str | None = None, dir: str | None = None):
+    """工作區列表。
+
+    帶 dir（可為空字串 = 根目錄）：只列這一層（給檔案面板逐層展開用）。
+      根目錄：dirs = 資料夾（對話、專案在最前面），root_files = 根目錄舊檔（2.4.0 前留下的，
+      根目錄已不允許新增檔案，介面會提示移到資料夾）。
+    不帶 dir：相容舊版，回傳全部檔案的扁平清單 files。"""
     ws = workspace_for(client_id)
     root = os.path.realpath(ws)
+    if dir is not None:
+        try:
+            full = tools_mod.safe_path(ws, dir)
+        except PermissionError:
+            raise HTTPException(403, "路徑超出工作區")
+        if full == root:
+            for n in tools_mod.ROOT_DIRS:
+                os.makedirs(os.path.join(root, n), exist_ok=True)
+        if not os.path.isdir(full):
+            raise HTTPException(404, "資料夾不存在")
+        dirs, files = _list_dir(root, full, client_id)
+        rel = "" if full == root else os.path.relpath(full, root).replace(os.sep, "/")
+        if full == root:
+            order = {n: i for i, n in enumerate(tools_mod.ROOT_DIRS)}
+            dirs.sort(key=lambda e: (order.get(e["name"], 99), e["name"]))
+            files.sort(key=lambda e: e["name"])
+            return {"dir": "", "dirs": dirs, "files": [], "root_files": files}
+        if rel == tools_mod.CONV_DIR:
+            dirs.sort(key=lambda e: -e["mtime"])          # 最近的對話在前
+        else:
+            dirs.sort(key=lambda e: e["name"])
+        files.sort(key=lambda e: e["name"])
+        return {"dir": rel, "dirs": dirs, "files": files[:2000], "truncated": len(files) > 2000}
     out = []
     for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d not in (".kite_tmp", ".git", "__pycache__", "node_modules")]
+        dns[:] = [d for d in dns if d not in _LIST_SKIP]
         for fn in fns:
+            if _hidden(fn):
+                continue
             full = os.path.join(dp, fn)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
             try:
@@ -1313,17 +1398,49 @@ def list_ws_files(client_id: str | None = None):
     return {"files": out}
 
 
+def _session_title(sid: str, given: str | None) -> str:
+    if given:
+        return given
+    if MODE == "server" and db is not None:
+        try:
+            se = db.get_session(sid)
+            if se and se.get("title"):
+                return se["title"]
+        except Exception:  # noqa: BLE001
+            pass
+    return ""
+
+
 @app.post("/api/files/upload", status_code=201)
-async def upload_files(files: list[UploadFile] = File(...), dir: str = Form("uploads"),
-                       client_id: str | None = Form(None)):
+async def upload_files(files: list[UploadFile] = File(...), dir: str | None = Form(None),
+                       client_id: str | None = Form(None), session_id: str | None = Form(None),
+                       session_title: str | None = Form(None)):
+    """上傳。給 session_id → 存到該對話的資料夾（dir 則是對話資料夾內的子資料夾）；
+    否則存到 dir（預設 uploads/）。工作區根目錄不能直接放檔案。"""
     ws = workspace_for(client_id)
+    root = os.path.realpath(ws)
+    base = ""
+    if session_id:
+        if not _SID_RE.match(session_id):
+            raise HTTPException(400, "session_id 格式錯誤")
+        base = tools_mod.conversation_dir(ws, session_id, _session_title(session_id, session_title))
+    sub = (dir if dir is not None else ("" if base else "uploads")).replace("\\", "/").strip("/")
+    target_dir_rel = "/".join(x for x in (base, sub) if x)
+    try:
+        target_dir = tools_mod.safe_path(ws, target_dir_rel or ".")
+    except PermissionError as exc:
+        raise HTTPException(400, str(exc))
+    if target_dir == root:
+        raise HTTPException(400, ROOT_FILE_MSG)
     saved = []
     for f in files:
         name = os.path.basename((f.filename or "").replace("\\", "/")) or f"file_{uuid.uuid4().hex[:6]}"
         try:
-            target = tools_mod.safe_path(ws, os.path.join(dir or ".", name))
+            target = tools_mod.safe_path(ws, os.path.join(target_dir_rel, name))
         except PermissionError as exc:
             raise HTTPException(400, str(exc))
+        if tools_mod.is_root_file_target(ws, target):
+            raise HTTPException(400, ROOT_FILE_MSG)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         total = 0
         with open(target, "wb") as out:
@@ -1337,9 +1454,46 @@ async def upload_files(files: list[UploadFile] = File(...), dir: str = Form("upl
                     os.remove(target)
                     raise HTTPException(413, f"檔案過大（上限 {UPLOAD_MAX_BYTES // 1024 // 1024}MB）")
                 out.write(chunk)
-        rel = os.path.relpath(target, os.path.realpath(ws)).replace(os.sep, "/")
+        rel = os.path.relpath(target, root).replace(os.sep, "/")
         saved.append({"path": rel, "size": total, "url": file_url_for(client_id)(rel)})
-    return {"files": saved}
+    return {"files": saved, "dir": os.path.relpath(target_dir, root).replace(os.sep, "/")}
+
+
+class MkdirIn(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    client_id: str | None = None
+
+
+@app.post("/api/files/mkdir", status_code=201)
+def make_ws_dir(body: MkdirIn, client_id: str | None = None):
+    ws = workspace_for(body.client_id or client_id)
+    try:
+        full = tools_mod.safe_path(ws, body.path)
+    except PermissionError:
+        raise HTTPException(403, "路徑超出工作區")
+    root = os.path.realpath(ws)
+    if full == root:
+        raise HTTPException(400, "請指定資料夾名稱")
+    if os.path.exists(full) and not os.path.isdir(full):
+        raise HTTPException(409, "同名檔案已存在")
+    existed = os.path.isdir(full)
+    os.makedirs(full, exist_ok=True)
+    return {"ok": True, "path": os.path.relpath(full, root).replace(os.sep, "/"), "created": not existed}
+
+
+class ConvDirIn(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=80)
+    title: str | None = Field(None, max_length=500)
+    client_id: str | None = None
+
+
+@app.post("/api/files/conversation-dir")
+def ensure_conv_dir(body: ConvDirIn, client_id: str | None = None):
+    """取得（必要時建立）對話的資料夾路徑。"""
+    ws = workspace_for(body.client_id or client_id)
+    if not _SID_RE.match(body.session_id):
+        raise HTTPException(400, "session_id 格式錯誤")
+    return {"path": tools_mod.conversation_dir(ws, body.session_id, _session_title(body.session_id, body.title))}
 
 
 # ---------------------------------------------------------------- 線上預覽 / 編輯
@@ -1399,7 +1553,8 @@ def _ext(path: str) -> str:
     return os.path.splitext(path)[1].lower().lstrip(".")
 
 
-def _ws_file(path: str, client_id: str | None, must_exist: bool = True) -> tuple[str, str]:
+def _ws_file(path: str, client_id: str | None, must_exist: bool = True,
+             allow_dir: bool = False) -> tuple[str, str]:
     """(工作區根目錄, 檔案絕對路徑)；擋越界、擋工作區根目錄。"""
     ws = workspace_for(client_id)
     try:
@@ -1409,6 +1564,8 @@ def _ws_file(path: str, client_id: str | None, must_exist: bool = True) -> tuple
     root = os.path.realpath(ws)
     if full == root:
         raise HTTPException(400, "請指定檔名")
+    if allow_dir and os.path.isdir(full):
+        return root, full
     if must_exist and not os.path.isfile(full):
         raise HTTPException(404, "檔案不存在")
     if os.path.isdir(full):
@@ -1521,6 +1678,8 @@ def save_ws_file(path: str, body: FileSaveIn, request: Request, client_id: str |
     if len(data) > EDIT_MAX_BYTES:
         raise HTTPException(413, f"內容過大（線上編輯上限 {EDIT_MAX_BYTES // 1024 // 1024}MB）")
     want = body.etag or (request.headers.get("if-match") or "").strip('"') or None
+    if not os.path.isfile(full) and tools_mod.is_root_file_target(root, full):
+        raise HTTPException(400, ROOT_FILE_MSG)
     with _SAVE_LOCK:
         exists = os.path.isfile(full)
         if exists:
@@ -1560,12 +1719,18 @@ def save_ws_file(path: str, body: FileSaveIn, request: Request, client_id: str |
 
 @app.patch("/api/files/{path:path}")
 def rename_ws_file(path: str, body: FileRenameIn, client_id: str | None = None):
+    """重新命名 / 移動檔案或資料夾（例如把根目錄舊檔移到資料夾）。"""
     cid = body.client_id or client_id
-    root, full = _ws_file(path, cid)
-    _, dest = _ws_file(body.to, cid, must_exist=False)
+    root, full = _ws_file(path, cid, allow_dir=True)
+    is_dir = os.path.isdir(full)
+    _, dest = _ws_file(body.to, cid, must_exist=False, allow_dir=True)
+    if not is_dir and tools_mod.is_root_file_target(root, dest):
+        raise HTTPException(400, ROOT_FILE_MSG)
+    if is_dir and (dest == full or dest.startswith(full + os.sep)):
+        raise HTTPException(400, "不能把資料夾移到它自己裡面")
     with _SAVE_LOCK:
         if os.path.exists(dest):
-            raise HTTPException(409, "目標檔名已存在")
+            raise HTTPException(409, "目標名稱已存在")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         os.rename(full, dest)
     rel = os.path.relpath(dest, root).replace(os.sep, "/")

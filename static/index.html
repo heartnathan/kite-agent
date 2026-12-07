@@ -119,28 +119,90 @@ body {
 .bubble pre code { background: none; padding: 0; }
 .bubble a { color: #7aa2ff; }
 
-/* tool call 卡片 */
+/* tool call 卡片（2.4.0：精簡可收合卡片，連續呼叫自動分組） */
 .toolcard {
-  margin: 8px 0; border: 1px solid var(--border); border-radius: 10px;
-  background: #0d1119; font-size: 12.5px; overflow: hidden;
+  margin: 6px 0; border: 1px solid var(--border); border-radius: 10px;
+  background: #0d1119; font-size: 12.5px; overflow: hidden; white-space: normal;
+  transition: border-color .2s;
 }
 .toolcard .head {
-  padding: 8px 12px; display: flex; align-items: center; gap: 8px;
-  background: var(--panel2); cursor: pointer; user-select: none;
+  padding: 7px 10px; display: flex; align-items: center; gap: 8px; min-width: 0;
+  background: var(--panel2); cursor: pointer; user-select: none; line-height: 1.4;
 }
-.toolcard .head .ic { font-size: 14px; }
-.toolcard .head .name { font-family: var(--mono); color: #9fb4e8; font-weight: 600; }
-.toolcard .head .st { margin-left: auto; font-size: 11px; }
-.toolcard .st.run { color: var(--warn); }
-.toolcard .st.ok { color: var(--ok); }
-.toolcard .st.err { color: var(--err); }
-.toolcard .body { display: none; padding: 10px 12px; font-family: var(--mono);
-  font-size: 12px; color: var(--muted); white-space: pre-wrap; word-break: break-word;
-  max-height: 260px; overflow-y: auto; border-top: 1px solid var(--border); }
+.toolcard .head:hover { background: #1a2030; }
+.toolcard .head .ic { font-size: 14px; width: 18px; text-align: center; flex: none; }
+.toolcard .head .name { color: #c9d4f2; font-weight: 600; white-space: nowrap; flex: none; }
+.toolcard .head .mcp { font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px;
+  padding: 0 6px; flex: none; }
+.toolcard .head .args { color: var(--muted); font-family: var(--mono); font-size: 11.5px; flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toolcard .head .dur { color: var(--muted); font-size: 11px; flex: none; font-variant-numeric: tabular-nums; }
+.toolcard .head .st { margin-left: auto; font-size: 11px; flex: none; display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 8px; border-radius: 999px; border: 1px solid transparent; }
+.toolcard .head .args + .dur, .toolcard .head .args ~ .st { margin-left: 0; }
+.toolcard .st.run { color: var(--warn); border-color: rgba(255,176,32,.35); }
+.toolcard .st.run::before { content: ""; width: 9px; height: 9px; border-radius: 50%; border: 2px solid currentColor;
+  border-right-color: transparent; animation: tcspin .8s linear infinite; }
+.toolcard .st.ok { color: var(--ok); border-color: rgba(47,191,113,.35); }
+.toolcard .st.err { color: var(--err); border-color: rgba(255,93,93,.4); }
+.toolcard .head .chev { color: var(--muted); flex: none; transition: transform .15s; font-size: 12px; }
+.toolcard.open .head .chev { transform: rotate(90deg); }
+.toolcard[data-state="err"] { border-color: rgba(255,93,93,.45); }
+.toolcard[data-state="run"] { border-color: rgba(255,176,32,.35); }
+@keyframes tcspin { to { transform: rotate(360deg); } }
+.toolcard .body { display: none; padding: 10px 12px; border-top: 1px solid var(--border); color: var(--muted);
+  font-size: 12px; }
 .toolcard.open .body { display: block; }
 .toolcard .body b { color: var(--text); display: block; margin-bottom: 4px; }
-.toolcard .body .out { margin-top: 8px; padding-top: 8px;
-  border-top: 1px dashed var(--border); }
+.tcSec { margin-bottom: 10px; }
+.tcSec:last-child { margin-bottom: 0; }
+.tcSecHead { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--muted); font-size: 11px;
+  letter-spacing: .04em; }
+.tcSecHead .sp { flex: 1; }
+.tcSecHead button { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 6px;
+  font-size: 11px; padding: 1px 7px; cursor: pointer; font-family: inherit; }
+.tcSecHead button:hover { color: var(--text); border-color: var(--accent); }
+.tcPre { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #d5dbea; white-space: pre-wrap;
+  word-break: break-word; background: #090c12; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  max-height: 340px; overflow: auto; }
+.tcPre.full { max-height: 70vh; }
+.tcTerm { background: #05070a; color: #cfe3cf; border-color: #1c2a1f; }
+.tcTerm .cmd { color: #7ee787; }
+.tcTerm .cmd::before { content: "$ "; color: #5c6b80; }
+.tcTerm .serr { color: #ff9b9b; }
+.tcFoot { font-size: 11px; color: var(--muted); margin-top: 4px; font-family: var(--mono); }
+.tcFoot.bad { color: var(--err); }
+.tcErr { color: var(--err); background: rgba(255,93,93,.08); border: 1px solid rgba(255,93,93,.35); border-radius: 8px;
+  padding: 7px 10px; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; margin-bottom: 8px; }
+.tcMore { margin-top: 4px; background: none; border: 1px dashed var(--border); color: #9fb4e8; border-radius: 6px;
+  padding: 2px 10px; font-size: 11.5px; cursor: pointer; font-family: inherit; }
+.tcLinks { display: flex; flex-direction: column; gap: 6px; }
+.tcLinks a { color: #9fb4e8; text-decoration: none; font-size: 12.5px; }
+.tcLinks a:hover { text-decoration: underline; }
+.tcLinks .u { color: var(--muted); font-size: 11px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcLinks .s { color: #aeb7cc; font-size: 12px; }
+.toolcard .sub { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 3px; }
+.toolcard .sub .subrow { display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: #9aa6c2; min-width: 0; }
+.toolcard .sub .subrow .a { font-family: var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.toolcard .sub .subrow .s.ok { color: var(--ok); } .toolcard .sub .subrow .s.err { color: var(--err); } .toolcard .sub .subrow .s.run { color: var(--warn); }
+/* 連續的工具呼叫分成一組 */
+.tgroup { margin: 8px 0; white-space: normal; }
+.tgroup > .tgHead { display: none; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer;
+  user-select: none; padding: 2px 2px 4px; }
+.tgroup.multi > .tgHead { display: flex; }
+.tgroup > .tgHead .chev { transition: transform .15s; }
+.tgroup:not(.collapsed) > .tgHead .chev { transform: rotate(90deg); }
+.tgroup > .tgHead .icons { letter-spacing: 2px; }
+.tgroup > .tgHead .cnt .e { color: var(--err); } .tgroup > .tgHead .cnt .r { color: var(--warn); }
+.tgroup.multi > .tgList { border-left: 2px solid var(--border); padding-left: 8px; margin-left: 4px; }
+.tgroup.multi > .tgList > .toolcard { margin: 4px 0; }
+.tgroup.collapsed > .tgList { display: none; }
+@media (max-width: 640px) {
+  .toolcard .head { padding: 7px 8px; gap: 6px; }
+  .toolcard .head .args { font-size: 11px; }
+  .toolcard .head .dur { display: none; }
+  .tcPre { max-height: 260px; font-size: 11.5px; }
+}
 
 /* 打字中 */
 .typing { display: inline-flex; gap: 4px; padding: 4px 0; }
@@ -278,8 +340,26 @@ body {
 .todo { display: flex; gap: 8px; font-size: 13px; padding: 4px 0; line-height: 1.5; }
 .todo.completed span.t { color: var(--muted); text-decoration: line-through; }
 .todo.in_progress span.t { color: var(--warn); }
-.fileItem { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 0;
-  font-family: var(--mono); }
+.fileItem { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 4px 4px calc(4px + var(--d, 0) * 14px);
+  font-family: var(--mono); border-radius: 6px; min-width: 0; }
+.fileItem:hover { background: rgba(255,255,255,.04); }
+.fileItem .fic { flex: none; font-size: 13px; }
+.ftDir { cursor: pointer; user-select: none; font-family: inherit; }
+.ftDir .chev { color: var(--muted); width: 10px; flex: none; transition: transform .15s; font-family: var(--mono); }
+.ftDir.open .chev { transform: rotate(90deg); }
+.ftDir .dn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.ftDir.cur .dn { color: #9fb4e8; font-weight: 600; }
+.ftDir .tag { font-size: 10px; margin-left: 6px; padding: 0 6px; border-radius: 999px; border: 1px solid rgba(122,162,255,.5); color: #9fb4e8; font-weight: 400; }
+.ftLegacy .dn { color: var(--warn); }
+.ftFile { padding-left: calc(18px + var(--d, 0) * 14px); }
+.fileItem .acts { display: inline-flex; gap: 4px; align-items: center; flex: none; opacity: .35; }
+.fileItem:hover .acts, .fileItem:focus-within .acts { opacity: 1; }
+.ftAct { background: none; border: 1px solid var(--border); color: var(--text); border-radius: 5px; font-size: 11px;
+  padding: 0 5px; cursor: pointer; font-family: inherit; line-height: 1.6; }
+.ftAct:hover { border-color: var(--accent); }
+.ftLegacy + .ftFile .ftAct, .ftFile .ftAct[data-a="mv"] { color: var(--warn); border-color: rgba(255,176,32,.5); }
+.ftEmpty, .ftLoading { font-size: 11.5px; color: var(--muted); padding: 2px 4px 2px calc(22px + var(--d, 0) * 14px); }
+@media (hover: none) { .fileItem .acts { opacity: 1; } }
 .fileItem a { color: #9fb4e8; text-decoration: none; flex: 1; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .fileItem .sz { color: var(--muted); font-size: 11px; }
@@ -292,10 +372,6 @@ body {
   border-left: 3px solid var(--border); background: rgba(255,255,255,.02); border-radius: 4px; }
 .notice.warn { border-color: var(--warn); color: var(--warn); }
 .notice.err { border-color: var(--err); color: var(--err); }
-.toolcard .sub { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); }
-.toolcard .sub div { color: #9aa6c2; }
-.toolcard .head .args { color: var(--muted); font-family: var(--mono); font-size: 11px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
 .bubble h1, .bubble h2, .bubble h3 { font-size: 15px; margin: 6px 0 2px; }
 
 /* ---------- 權限模式 ---------- */
@@ -443,8 +519,9 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 .fileItem a { cursor: pointer; }
 .fileItem .dl { opacity: .5; text-decoration: none; color: var(--text); flex: none; }
 .fileItem .dl:hover { opacity: 1; }
-.fileChip { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--border);
-  font-family: var(--mono); font-size: 12px; background: rgba(79,124,255,.06); }
+.fileChip { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-top: 1px solid var(--border);
+  font-family: var(--mono); font-size: 12px; background: rgba(79,124,255,.06); flex-wrap: wrap; }
+.fileChip .btn.sm { padding: 2px 8px; font-size: 11.5px; }
 .fileChip .fp { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9fb4e8; cursor: pointer; }
 .fileChip a.btn { text-decoration: none; }
 @media (max-width: 760px) { #viewer { width: 100vw; height: 100vh; border-radius: 0; } .vMd { padding: 14px; } }
@@ -1284,6 +1361,7 @@ const BrowserStore = {
     const covered = Math.min(st.summary_covered || 0, msgs.length);
     return {
       message: text, session_id: sid, client_id: state.clientId,
+      session_title: ((await KV.get("sessions", [])).find((x) => x.id === sid) || {}).title || "",
       agent, agents, provider: { base_url: prov.base_url, api_key: prov.api_key }, model,
       history: msgs.slice(covered), history_offset: covered, summary: st.summary || "",
       todos: st.todos || [], memories: await KV.get("memories", []),
@@ -1543,37 +1621,289 @@ function addText(bubble, text, cls) {
   bubble.appendChild(t);
   return t;
 }
-function shortArgs(a) {
-  try { const s = typeof a === "string" ? a : JSON.stringify(a); return s.length > 80 ? s.slice(0, 80) + "…" : s; } catch { return ""; }
+/* ---------- 工具呼叫卡片（2.4.0） ---------- */
+// 每個工具：圖示、正體中文名稱、一行參數摘要；同一段連續的工具呼叫放在同一組（.tgroup）。
+const TOOL_GROUP_IC = { web: "🌐", calc: "🧮", file: "📄", exec: "💻", plan: "📋", memory: "🧠", skill: "📘", agent: "🤖", mcp: "🔌" };
+const TOOL_META = {
+  search_web: ["web", "搜尋網路"], web_fetch: ["web", "讀取網頁"], http_request: ["web", "HTTP 請求"],
+  download_file: ["web", "下載檔案", "⬇️"], calculator: ["calc", "計算"],
+  list_files: ["file", "列出檔案", "📂"], read_file: ["file", "讀取檔案"], write_file: ["file", "寫入檔案", "📝"],
+  edit_file: ["file", "編輯檔案", "✏️"], multi_edit: ["file", "批次編輯", "✏️"], insert_lines: ["file", "插入內容", "✏️"],
+  delete_file: ["file", "刪除", "🗑️"], move_file: ["file", "移動 / 改名", "📦"], copy_file: ["file", "複製", "📑"],
+  make_dir: ["file", "建立資料夾", "📁"], file_info: ["file", "檔案資訊", "ℹ️"], read_document: ["file", "讀取文件", "📑"],
+  glob_files: ["file", "尋找檔案", "🔎"], grep_files: ["file", "搜尋內容", "🔎"],
+  run_shell: ["exec", "執行指令"], run_python: ["exec", "執行 Python", "🐍"],
+  todo_write: ["plan", "更新待辦"], memory_save: ["memory", "存入記憶"], memory_search: ["memory", "搜尋記憶"],
+  memory_delete: ["memory", "刪除記憶"], load_skill: ["skill", "載入 Skill"], spawn_subagent: ["agent", "子代理"],
+};
+const TC_TRUNC_CHARS = 4000, TC_TRUNC_LINES = 60;
+function toolMeta(name) {
+  name = String(name || "?");
+  if (name.startsWith("mcp__")) {
+    const [, srv, ...rest] = name.split("__");
+    return { group: "mcp", ic: TOOL_GROUP_IC.mcp, label: rest.join("__") || name, mcp: srv || "" };
+  }
+  const m = TOOL_META[name];
+  if (!m) return { group: "", ic: "🔧", label: name, mcp: "" };
+  return { group: m[0], ic: m[2] || TOOL_GROUP_IC[m[0]] || "🔧", label: m[1], mcp: "" };
+}
+function parseArgs(a) {
+  if (a && typeof a === "object") return a;
+  try { const j = JSON.parse(a || "{}"); return j && typeof j === "object" ? j : { _raw: String(a) }; } catch { return { _raw: String(a ?? "") }; }
+}
+function oneLine(s, n = 90) {
+  s = String(s ?? "").replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+function toolSummary(name, args) {
+  const a = parseArgs(args);
+  if (a._raw !== undefined) return oneLine(a._raw);
+  const firstLine = (t) => oneLine(String(t || "").split("\n").find((x) => x.trim()) || "");
+  switch (name) {
+    case "search_web": return a.query ? `「${oneLine(a.query, 70)}」` : "";
+    case "web_fetch": case "http_request": return `${name === "http_request" && a.method && a.method !== "GET" ? a.method + " " : ""}${oneLine(a.url)}`;
+    case "download_file": return oneLine(a.url) + (a.path ? ` → ${a.path}` : "");
+    case "calculator": return oneLine(a.expression);
+    case "run_shell": return firstLine(a.command);
+    case "run_python": return firstLine(a.code);
+    case "move_file": case "copy_file": return `${a.source || ""} → ${a.destination || ""}`;
+    case "glob_files": case "grep_files": return oneLine(a.pattern) + (a.path && a.path !== "." ? `（${a.path}）` : "");
+    case "multi_edit": return `${a.path || ""}（${Array.isArray(a.edits) ? a.edits.length : 0} 處）`;
+    case "insert_lines": return `${a.path || ""}:${a.line ?? ""}`;
+    case "todo_write": return Array.isArray(a.todos) ? `${a.todos.length} 項` : "";
+    case "memory_save": return oneLine(a.content, 60);
+    case "memory_search": return oneLine(a.query || "（最近）", 60);
+    case "load_skill": return a.name || "";
+    case "spawn_subagent": return (a.agent ? `[${a.agent}] ` : "") + firstLine(a.task);
+    default:
+      if (a.path !== undefined) return oneLine(a.path || ".");
+      if (a.url) return oneLine(a.url);
+      try { return oneLine(JSON.stringify(a), 80); } catch { return ""; }
+  }
+}
+function fmtDur(ms) {
+  if (ms == null || isNaN(ms)) return "";
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))} 毫秒`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} 秒`;
+  const m = Math.floor(ms / 60000), s = Math.round((ms % 60000) / 1000);
+  return `${m} 分 ${s} 秒`;
+}
+async function copyText(text, btn) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select(); ok = document.execCommand("copy"); ta.remove();
+    } catch { ok = false; }
+  }
+  if (btn) { const t = btn.textContent; btn.textContent = ok ? "已複製" : "複製失敗"; setTimeout(() => (btn.textContent = t), 1200); }
+}
+// 一個可複製、可截斷的區塊。kind：json / code（帶語言）/ term（終端機）/ text
+function tcBlock(title, text, opts = {}) {
+  text = String(text ?? "");
+  const sec = document.createElement("div");
+  sec.className = "tcSec";
+  sec.innerHTML = `<div class="tcSecHead"><span>${esc(title)}</span><span class="sp"></span>${opts.extraBtn || ""}<button type="button" data-a="copy">複製</button></div><pre class="tcPre${opts.term ? " tcTerm" : ""}"></pre>`;
+  const pre = sec.querySelector("pre");
+  const lines = text.split("\n");
+  const long = text.length > TC_TRUNC_CHARS || lines.length > TC_TRUNC_LINES;
+  const render = (full) => {
+    let t = text;
+    if (!full && long) {
+      t = lines.slice(0, TC_TRUNC_LINES).join("\n");
+      if (t.length > TC_TRUNC_CHARS) t = t.slice(0, TC_TRUNC_CHARS);
+    }
+    pre.innerHTML = opts.render ? opts.render(t) : (opts.lang ? highlight(t, opts.lang) : esc(t));
+    pre.classList.toggle("full", !!full);
+  };
+  render(false);
+  if (long) {
+    const more = document.createElement("button");
+    more.type = "button"; more.className = "tcMore";
+    more.textContent = `顯示全部（${lines.length} 行、${text.length} 字）`;
+    more.onclick = () => { render(true); more.remove(); };
+    sec.appendChild(more);
+  }
+  sec.querySelector('[data-a="copy"]').onclick = (e) => { e.stopPropagation(); copyText(text, e.currentTarget); };
+  if (opts.foot) {
+    const f = document.createElement("div");
+    f.className = "tcFoot" + (opts.footBad ? " bad" : "");
+    f.textContent = opts.foot;
+    sec.appendChild(f);
+  }
+  return sec;
+}
+function prettyJSON(v) { try { return JSON.stringify(v, null, 2); } catch { return String(v); } }
+function extLang(path) {
+  const n = String(path || "").split("/").pop().toLowerCase();
+  if (n === "dockerfile" || n === "makefile") return "sh";
+  return EXT_LANG[n.includes(".") ? n.split(".").pop() : ""] || "";
+}
+// 參數區
+function tcArgsView(name, args) {
+  const a = parseArgs(args);
+  const box = document.createElement("div");
+  if (a._raw !== undefined) { box.appendChild(tcBlock("參數（原始）", a._raw)); return box; }
+  if (name === "run_shell" && typeof a.command === "string") {
+    box.appendChild(tcBlock("指令", a.command, { term: true, render: (t) => t.split("\n").map((l) => `<span class="cmd">${esc(l)}</span>`).join("\n"),
+      foot: a.timeout ? `逾時：${a.timeout} 秒` : "" }));
+    return box;
+  }
+  if (name === "run_python" && typeof a.code === "string") { box.appendChild(tcBlock("程式碼", a.code, { lang: "py" })); return box; }
+  if ((name === "write_file") && typeof a.content === "string") {
+    const rest = { ...a }; delete rest.content;
+    box.appendChild(tcBlock("參數", prettyJSON(rest), { lang: "json" }));
+    box.appendChild(tcBlock("內容", a.content, { lang: extLang(a.path) }));
+    return box;
+  }
+  box.appendChild(tcBlock("參數", prettyJSON(a), { lang: "json" }));
+  return box;
+}
+// 結果區
+function tcResultView(name, output, ok) {
+  const box = document.createElement("div");
+  let j = null;
+  try { j = JSON.parse(output); } catch { j = null; }
+  if (!j || typeof j !== "object") { box.appendChild(tcBlock("結果", output || "（沒有輸出）")); return box; }
+  if (j.error) {
+    const e = document.createElement("div");
+    e.className = "tcErr";
+    e.textContent = (j.denied ? "🛡 " : "⚠️ ") + j.error;
+    box.appendChild(e);
+  }
+  if ((name === "run_shell" || name === "run_python") && ("stdout" in j || "stderr" in j)) {
+    const out = j.stdout || "", err = j.stderr || "";
+    const all = out + (err ? (out && !out.endsWith("\n") ? "\n" : "") + err : "");
+    box.appendChild(tcBlock("輸出", all || "（沒有輸出）", { term: true,
+      render: (t) => { const k = Math.min(out.length, t.length); return esc(t.slice(0, k)) + (t.length > k ? `<span class="serr">${esc(t.slice(k))}</span>` : ""); },
+      foot: `結束代碼 ${j.exit_code ?? "?"}${j.duration_sec != null ? ` · ${j.duration_sec} 秒` : ""}`, footBad: j.exit_code !== 0 }));
+    return box;
+  }
+  if (name === "search_web" && Array.isArray(j.results)) {
+    const sec = document.createElement("div");
+    sec.className = "tcSec";
+    sec.innerHTML = `<div class="tcSecHead"><span>搜尋結果（${j.results.length}）</span></div><div class="tcLinks">` +
+      j.results.map((r) => { const u = /^https?:\/\//i.test(r.url || "") ? r.url : ""; return `<div>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(r.title || u)}</a>` : esc(r.title || "")}<div class="u">${esc(r.url || "")}</div>${r.snippet ? `<div class="s">${esc(r.snippet)}</div>` : ""}</div>`; }).join("") + "</div>";
+    box.appendChild(sec);
+    return box;
+  }
+  if ((name === "web_fetch" || name === "read_document") && typeof j.content === "string") {
+    const head = [j.title, j.url, j.status && j.status !== 200 ? `HTTP ${j.status}` : "", j.truncated ? `已截斷（下一段從第 ${j.next_start_char} 字開始）` : ""].filter(Boolean).join(" · ");
+    box.appendChild(tcBlock("內容", j.content, { foot: head }));
+    return box;
+  }
+  if (name === "read_file" && typeof j.content === "string") {
+    box.appendChild(tcBlock(`內容（第 ${j.returned_lines} 行，共 ${j.total_lines} 行）`, j.content, { lang: extLang(j.path) }));
+    return box;
+  }
+  if (name === "http_request" && typeof j.body === "string") {
+    let lang = "", body = j.body;
+    if (/json/i.test(j.headers?.["content-type"] || "")) { try { body = JSON.stringify(JSON.parse(body), null, 2); lang = "json"; } catch { /* 原樣 */ } }
+    box.appendChild(tcBlock(`回應 HTTP ${j.status}`, body, { lang, foot: j.url }));
+    return box;
+  }
+  if (j.error && Object.keys(j).every((k) => ["ok", "error", "denied", "permission_mode", "cancelled"].includes(k))) return box;
+  box.appendChild(tcBlock("結果", prettyJSON(j), { lang: "json" }));
+  return box;
+}
+function toolGroupFor(bubble) {
+  const last = bubble.lastElementChild;
+  if (last && last.classList.contains("tgroup")) return last;
+  const g = document.createElement("div");
+  g.className = "tgroup";
+  g.innerHTML = `<div class="tgHead"><span class="chev">›</span><span class="icons"></span><span class="cnt"></span></div><div class="tgList"></div>`;
+  g.querySelector(".tgHead").onclick = () => g.classList.toggle("collapsed");
+  bubble.appendChild(g);
+  return g;
+}
+function updateGroup(g) {
+  if (!g) return;
+  const cards = $$(".tgList > .toolcard", g);
+  g.classList.toggle("multi", cards.length > 1);
+  const n = (st) => cards.filter((c) => c.dataset.state === st).length;
+  const run = n("run") + n("wait"), err = n("err");
+  g.querySelector(".icons").textContent = [...new Set(cards.map((c) => c.querySelector(".ic")?.textContent || ""))].slice(0, 6).join("");
+  g.querySelector(".cnt").innerHTML = `${cards.length} 個工具呼叫` + (run ? ` · <span class="r">${run} 執行中</span>` : "") +
+    (err ? ` · <span class="e">${err} 失敗</span>` : "") + (!run && !err ? " · 全部完成" : "");
+}
+function setCardState(card, st, text) {
+  if (!card) return;
+  card.dataset.state = st;
+  const el = card.querySelector(".st");
+  el.className = "st " + (st === "wait" ? "run" : st);
+  el.textContent = text;
+  updateGroup(card.closest(".tgroup"));
 }
 function addToolCard(bubble, id, name, args) {
+  const g = toolGroupFor(bubble);
+  const meta = toolMeta(name);
   const div = document.createElement("div");
   div.className = "toolcard";
   div.dataset.id = id;
-  let pretty = args;
-  try { pretty = JSON.stringify(typeof args === "string" ? JSON.parse(args) : args, null, 2); } catch { pretty = String(args); }
-  const ic = name.startsWith("mcp__") ? "🔗" : name === "spawn_subagent" ? "🤖" : "🔧";
-  div.innerHTML = `<div class="head"><span class="ic">${ic}</span><span class="name">${esc(name)}</span>
-      <span class="args">${esc(shortArgs(args))}</span><span class="st run">執行中…</span></div>
-    <div class="body"><b>參數</b>${esc(pretty)}<div class="sub hidden"></div><div class="out" style="display:none"></div></div>`;
-  div.querySelector(".head").onclick = () => div.classList.toggle("open");
-  bubble.appendChild(div);
+  div.dataset.name = name;
+  div.dataset.t0 = String(Date.now());
+  div.innerHTML = `<div class="head" role="button" tabindex="0" title="${esc(name)}"><span class="ic">${meta.ic}</span><span class="name">${esc(meta.label)}</span>${meta.mcp ? `<span class="mcp">MCP · ${esc(meta.mcp)}</span>` : ""}
+      <span class="args">${esc(toolSummary(name, args))}</span><span class="dur"></span><span class="st run">執行中</span><span class="chev">›</span></div>
+    <div class="body"><div class="tcArgs"></div><div class="sub hidden"></div><div class="out"></div></div>`;
+  div._args = args;
+  const head = div.querySelector(".head");
+  const toggle = () => {
+    div.classList.toggle("open");
+    if (div.classList.contains("open") && !div._argsBuilt) { div._argsBuilt = true; div.querySelector(".tcArgs").appendChild(tcArgsView(name, args)); }
+    if (div.classList.contains("open") && div._output != null && !div._outBuilt) buildOut(div);
+  };
+  head.onclick = toggle;
+  head.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } };
+  g.querySelector(".tgList").appendChild(div);
+  div.dataset.state = "run";
+  updateGroup(g);
   return div;
 }
-function setToolResult(card, output, ok) {
-  if (!card) return;
-  const st = card.querySelector(".st");
-  let isOk = ok;
-  if (isOk === undefined) { try { isOk = JSON.parse(output).ok !== false; } catch { isOk = true; } }
-  st.className = "st " + (isOk ? "ok" : "err");
-  st.textContent = isOk ? "完成" : "失敗";
+function buildOut(card) {
+  card._outBuilt = true;
   const out = card.querySelector(".out");
-  out.style.display = "";
-  let pretty = output;
-  try { pretty = JSON.stringify(JSON.parse(output), null, 2); } catch { /* 原樣 */ }
-  out.innerHTML = `<b>結果</b>${esc(pretty)}`;
+  out.innerHTML = "";
+  out.appendChild(tcResultView(card.dataset.name, card._output, card._ok));
+}
+function setToolResult(card, output, ok, durationMs) {
+  if (!card) return;
+  let isOk = ok;
+  if (isOk === undefined || isOk === null) { try { isOk = JSON.parse(output).ok !== false; } catch { isOk = true; } }
+  let txt = isOk ? "完成" : "失敗";
+  try { const j = JSON.parse(output); if (j.denied) txt = "已拒絕"; else if (j.cancelled) txt = "已停止"; } catch { /* 不是 JSON */ }
+  setCardState(card, isOk ? "ok" : "err", txt);
+  const ms = durationMs ?? (card.dataset.live ? Date.now() - Number(card.dataset.t0) : null);
+  card.querySelector(".dur").textContent = ms != null ? fmtDur(ms) : "";
+  card._output = output; card._ok = isOk; card._outBuilt = false;
+  if (card.classList.contains("open")) buildOut(card);
   fileChipsFromResult(card, output, isOk);
 }
+function addSubEvent(card, ev) {
+  const e = ev.event || {};
+  if (!card || (e.type !== "tool_call" && e.type !== "tool_result")) return;
+  const sub = card.querySelector(".sub");
+  sub.classList.remove("hidden");
+  if (e.type === "tool_call") {
+    const m = toolMeta(e.name);
+    const row = document.createElement("div");
+    row.className = "subrow";
+    row.dataset.id = e.id || "";
+    row.innerHTML = `<span>${m.ic}</span><span>${esc((ev.agent ? ev.agent + " · " : "") + m.label)}</span><span class="a">${esc(toolSummary(e.name, e.arguments))}</span><span class="s run">執行中</span>`;
+    sub.appendChild(row);
+    if (!card.classList.contains("open")) card.querySelector(".args").textContent = `${m.label} ${toolSummary(e.name, e.arguments)}`;
+  } else {
+    const row = e.id ? sub.querySelector(`.subrow[data-id="${CSS.escape(e.id)}"]`) : null;
+    if (row) { const s = row.querySelector(".s"); s.className = "s " + (e.ok === false ? "err" : "ok"); s.textContent = (e.ok === false ? "失敗" : "完成") + (e.duration_ms != null ? ` · ${fmtDur(e.duration_ms)}` : ""); }
+  }
+}
+// 執行中的卡片：每秒更新經過時間
+setInterval(() => {
+  $$('.toolcard[data-live="1"][data-state="run"] .dur, .toolcard[data-live="1"][data-state="wait"] .dur').forEach((d) => {
+    const c = d.closest(".toolcard");
+    d.textContent = fmtDur(Date.now() - Number(c.dataset.t0));
+  });
+}, 1000);
 function addApprovalCard(bubble, ev) {
   const div = document.createElement("div");
   div.className = "toolcard approvalcard open";
@@ -1630,7 +1960,7 @@ function renderHistory(msgs) {
       }
       continue;
     }
-    if (m.role === "tool") setToolResult(cards[m.tool_call_id], m.content || "");
+    if (m.role === "tool") setToolResult(cards[m.tool_call_id], m.content || "", undefined, m.kite_ms);
   }
   $$(".text.errtext").forEach((t) => (t.style.color = "var(--err)"));
 }
@@ -1649,30 +1979,170 @@ function renderTodos() {
   $("#todoCount").textContent = `${t.filter((x) => x.status === "completed").length}/${t.length}`;
 }
 function cidQuery() { return state.mode === "browser" && state.clientId ? `?client_id=${encodeURIComponent(state.clientId)}` : ""; }
+/* 檔案面板（2.4.0）：預設只列資料夾（收合），點資料夾才載入裡面的檔案；根目錄不放檔案，
+   2.4.0 之前留在根目錄的舊檔放在虛擬群組「根目錄舊檔」，可一鍵移到資料夾。 */
+const FT = { open: new Set(), cache: {}, legacyOpen: false };
+function convTag(sid) { return sid ? "·" + String(sid).replace(/[^A-Za-z0-9]/g, "").slice(-8) : ""; }
+function isCurConvDir(path) {
+  const t = convTag(state.currentSessionId);
+  return !!t && /^對話\/[^/]+$/.test(path) && path.endsWith(t);
+}
+async function curConvDir(create) {
+  const sid = state.currentSessionId;
+  if (!sid || !state.modeInfo?.workspace) return null;
+  state.convDirs = state.convDirs || {};
+  if (state.convDirs[sid]) return state.convDirs[sid];
+  if (!create) return null;
+  const s = state.sessions.find((x) => x.id === sid);
+  try {
+    const d = await api("/api/files/conversation-dir", { method: "POST", body: J({ session_id: sid, title: s?.title || "", client_id: state.clientId }) });
+    state.convDirs[sid] = d.path;
+    return d.path;
+  } catch { return null; }
+}
+function dirQuery(p) { return withCid("/api/files", "dir=" + encodeURIComponent(p)); }
+async function fetchDir(p) {
+  const d = await api(dirQuery(p));
+  FT.cache[p] = d;
+  return d;
+}
+function ftFileRow(f, depth, legacy) {
+  return `<div class="fileItem ftFile" style="--d:${depth}" data-p="${esc(f.path)}"><span class="fic">${legacy ? "⚠️" : "📄"}</span>
+    <a href="${esc(f.url)}" data-ws="${esc(f.path)}" title="預覽 / 編輯：${esc(f.path)}">${esc(f.name)}</a>
+    <span class="sz">${fmtBytes(f.size)}</span>
+    <span class="acts">${legacy ? `<button class="ftAct" data-a="mv" title="移到資料夾">📦 移到資料夾</button>` : `<button class="ftAct" data-a="ren" title="重新命名 / 移動">✎</button>`}<a class="dl" href="${esc(f.url)}" download title="下載">⬇</a><span class="x" data-a="del" title="刪除">✕</span></span></div>`;
+}
+function ftDirRow(dd, depth) {
+  const open = FT.open.has(dd.path);
+  const cur = isCurConvDir(dd.path);
+  const top = depth === 0 && ["對話", "專案"].includes(dd.name);
+  const label = /^對話\/[^/]+$/.test(dd.path) ? dd.name.replace(/·[A-Za-z0-9]{1,8}$/, "") : dd.name;
+  return `<div class="fileItem ftDir${open ? " open" : ""}${cur ? " cur" : ""}" style="--d:${depth}" data-dir="${esc(dd.path)}" tabindex="0">
+    <span class="chev">›</span><span class="fic">${open ? "📂" : "📁"}</span><span class="dn" title="${esc(dd.path)}">${esc(label)}${cur ? '<span class="tag">目前對話</span>' : ""}</span>
+    <span class="sz">${dd.items ? dd.items + " 項" : "空"}</span>
+    <span class="acts">${top ? (dd.name === "專案" ? `<button class="ftAct" data-a="mk" title="新增專案資料夾">＋</button>` : "") : `<button class="ftAct" data-a="mk" title="新增子資料夾">＋</button><button class="ftAct" data-a="ren" title="重新命名">✎</button><span class="x" data-a="del" title="刪除資料夾">✕</span>`}</span></div>`;
+}
+function ftRender(p, depth) {
+  const d = FT.cache[p];
+  if (!d) return "";
+  let h = "";
+  for (const dd of d.dirs || []) {
+    h += ftDirRow(dd, depth);
+    if (FT.open.has(dd.path)) h += FT.cache[dd.path] ? ftRender(dd.path, depth + 1) : `<div class="ftLoading" style="--d:${depth + 1}">載入中…</div>`;
+  }
+  for (const f of d.files || []) h += ftFileRow(f, depth, false);
+  if (depth > 0 && !(d.dirs || []).length && !(d.files || []).length) h += `<div class="ftEmpty" style="--d:${depth}">（空資料夾）</div>`;
+  if (d.truncated) h += `<div class="ftEmpty" style="--d:${depth}">…（檔案太多，只列出前 2000 個）</div>`;
+  return h;
+}
+function ftDraw() {
+  const box = $("#fileList");
+  const root = FT.cache[""];
+  if (!root) return;
+  let h = ftRender("", 0);
+  const legacy = root.root_files || [];
+  if (legacy.length) {
+    h += `<div class="fileItem ftDir ftLegacy${FT.legacyOpen ? " open" : ""}" style="--d:0" data-legacy="1" title="2.4.0 之前直接放在工作區根目錄的檔案；根目錄已不允許新增檔案">
+      <span class="chev">›</span><span class="fic">🗂</span><span class="dn">根目錄舊檔</span><span class="sz">${legacy.length} 項</span>
+      <span class="acts"><button class="ftAct" data-a="mvall" title="全部移到一個資料夾">📦 全部移走</button></span></div>`;
+    if (FT.legacyOpen) for (const f of legacy) h += ftFileRow(f, 1, true);
+  }
+  box.innerHTML = h || '<div class="spEmpty">（工作區是空的）</div>';
+}
+async function ftToggle(p) {
+  if (FT.open.has(p)) { FT.open.delete(p); ftDraw(); return; }
+  FT.open.add(p);
+  ftDraw();
+  try { await fetchDir(p); } catch (e) { FT.open.delete(p); alert(e.message); }
+  ftDraw();
+}
 async function loadFiles() {
   if (!state.modeInfo?.workspace) return;
   const box = $("#fileList");
   try {
-    const d = await api("/api/files" + cidQuery());
-    if (!d.files.length) { box.innerHTML = '<div class="spEmpty">（工作區是空的）</div>'; return; }
-    box.innerHTML = d.files.map((f) => `<div class="fileItem"><a href="${esc(f.url)}" data-ws="${esc(f.path)}" title="預覽 / 編輯：${esc(f.path)}">${esc(f.path)}</a>
-      <span class="sz">${fmtBytes(f.size)}</span><a class="dl" href="${esc(f.url)}" download title="下載">⬇</a><span class="x" data-p="${esc(f.path)}" title="刪除">✕</span></div>`).join("");
-    $$(".fileItem .x", box).forEach((x) => x.onclick = async () => {
-      if (!confirm(`刪除 ${x.dataset.p}？`)) return;
-      try { await api("/api/files/" + x.dataset.p.split("/").map(encodeURIComponent).join("/") + cidQuery(), { method: "DELETE" }); loadFiles(); }
-      catch (e) { alert(e.message); }
-    });
+    await fetchDir("");
+    // 重新載入已展開的資料夾（已不存在的就收起來）
+    const opened = [...FT.open].sort((a, b) => a.split("/").length - b.split("/").length);
+    await Promise.all(opened.map((p) => fetchDir(p).catch(() => { FT.open.delete(p); delete FT.cache[p]; })));
+    ftDraw();
   } catch (e) { box.innerHTML = `<div class="spEmpty">${esc(e.message)}</div>`; }
 }
+async function ftMoveTo(path, defDir) {
+  const name = path.split("/").pop();
+  let dir = prompt(`把「${name}」移到哪個資料夾？（相對於工作區根目錄）`, defDir || "專案/舊檔");
+  if (dir == null) return false;
+  dir = dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!dir || dir.split("/").includes("..")) { alert("請輸入資料夾，例如 專案/舊檔"); return false; }
+  await api(withCid(fileApiPath(path)), { method: "PATCH", body: J({ to: dir + "/" + name, client_id: state.clientId }) });
+  FT.open.add(dir.split("/")[0]);
+  return true;
+}
+async function ftAction(a, row) {
+  const p = row.dataset.p || row.dataset.dir;
+  try {
+    if (a === "del") {
+      const isDir = !!row.dataset.dir;
+      if (!confirm(isDir ? `刪除資料夾「${p}」以及裡面所有檔案？` : `刪除 ${p}？`)) return;
+      await api(withCid(fileApiPath(p)), { method: "DELETE" });
+      FT.open.delete(p);
+    } else if (a === "ren") {
+      let to = prompt("新的路徑（相對於工作區根目錄，可移到其他資料夾）", p);
+      if (!to || (to = to.trim().replace(/\\/g, "/").replace(/^\/+/, "")) === p) return;
+      await api(withCid(fileApiPath(p)), { method: "PATCH", body: J({ to, client_id: state.clientId }) });
+      if (row.dataset.dir && FT.open.delete(p)) FT.open.add(to);
+    } else if (a === "mk") {
+      const n = prompt(p === "專案" ? "新專案資料夾名稱" : `在「${p}」裡新增資料夾`, "");
+      if (!n || !n.trim()) return;
+      await api(withCid("/api/files/mkdir"), { method: "POST", body: J({ path: p + "/" + n.trim().replace(/^\/+/, ""), client_id: state.clientId }) });
+      FT.open.add(p);
+    } else if (a === "mv") {
+      if (!(await ftMoveTo(p, (await curConvDir(false)) || "專案/舊檔"))) return;
+    } else if (a === "mvall") {
+      const files = FT.cache[""]?.root_files || [];
+      let dir = prompt(`把 ${files.length} 個根目錄舊檔全部移到哪個資料夾？`, "專案/舊檔");
+      if (dir == null) return;
+      dir = dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (!dir || dir.split("/").includes("..")) return alert("請輸入資料夾，例如 專案/舊檔");
+      const bad = [];
+      for (const f of files) {
+        try { await api(withCid(fileApiPath(f.path)), { method: "PATCH", body: J({ to: dir + "/" + f.name, client_id: state.clientId }) }); }
+        catch (e) { bad.push(`${f.name}：${e.message}`); }
+      }
+      FT.open.add(dir.split("/")[0]);
+      if (bad.length) alert("部分檔案沒有移動：\n" + bad.join("\n"));
+    }
+  } catch (e) { alert(e.message); }
+  loadFiles();
+}
+$("#fileList").addEventListener("click", (e) => {
+  const act = e.target.closest(".ftAct, .x");
+  const row = e.target.closest(".fileItem");
+  if (!row) return;
+  if (act) { e.preventDefault(); e.stopPropagation(); ftAction(act.dataset.a, row); return; }
+  if (row.dataset.legacy) { FT.legacyOpen = !FT.legacyOpen; ftDraw(); return; }
+  if (row.dataset.dir && !e.target.closest("a")) ftToggle(row.dataset.dir);
+});
+$("#fileList").addEventListener("keydown", (e) => {
+  const row = e.target.closest(".ftDir");
+  if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); }
+});
 async function uploadFiles(fileList) {
   if (!fileList || !fileList.length) return;
   const fd = new FormData();
   for (const f of fileList) fd.append("files", f);
-  fd.append("dir", "uploads");
+  const sid = state.currentSessionId;
+  if (sid) {
+    // 有對話：存到這個對話的資料夾
+    fd.append("session_id", sid);
+    const s = state.sessions.find((x) => x.id === sid);
+    if (s?.title) fd.append("session_title", s.title);
+  } else fd.append("dir", "uploads");
   if (state.clientId) fd.append("client_id", state.clientId);
   try {
     const r = await api("/api/files/upload", { method: "POST", body: fd });
-    const names = r.files.map((f) => f.path).join("、");
+    if (sid && r.dir) { state.convDirs = state.convDirs || {}; state.convDirs[sid] = r.dir; FT.open.add("對話"); FT.open.add(r.dir); }
+    else FT.open.add("uploads");
+    const names = r.files.map((f) => "/" + f.path).join("、");
     const input = $("#input");
     input.value = (input.value ? input.value + "\n" : "") + `（已上傳到工作區：${names}）`;
     input.dispatchEvent(new Event("input"));
@@ -2113,10 +2583,12 @@ async function openViewer(path, opts = {}) {
 function newFileInViewer() {
   if (!state.modeInfo?.workspace) return;
   if (V.open && !confirmDiscard()) return;
-  let p = prompt("新檔案路徑（工作區內，例如 notes/todo.md）", "notes/new.md");
+  const cd = state.currentSessionId && state.convDirs?.[state.currentSessionId];
+  let p = prompt("新檔案路徑（相對於工作區根目錄；根目錄不能直接放檔案）", (cd || "專案/筆記") + "/new.md");
   if (!p) return;
   p = p.trim().replace(/\\/g, "/").replace(/^\/+/, "");
   if (!p || p.endsWith("/") || p.split("/").includes("..")) return alert("路徑不正確");
+  if (!p.includes("/")) return alert("工作區根目錄不能直接放檔案，請放到資料夾內，例如 專案/筆記/" + p);
   const name = p.split("/").pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
   const kind = { md: "markdown", markdown: "markdown", html: "html", htm: "html", svg: "svg", csv: "csv", tsv: "tsv", json: "json" }[ext] || "text";
   V.info = { path: p, name, ext, kind, size: 0, mtime: 0, editable: true, etag: null, eol: "lf", bom: false, limits: state.modeInfo.limits || {} };
@@ -2240,13 +2712,13 @@ function fileChipsFromResult(card, output, ok) {
   let j;
   try { j = JSON.parse(output); } catch { return; }
   if (!j || typeof j !== "object" || j.ok === false) return;
-  const name = card.querySelector(".head .name")?.textContent || "";
+  const name = card.dataset.name || "";
   let p = null;
   if (typeof j.download_url === "string") p = wsPathFromUrl(j.download_url);
-  if (!p && (name === "write_file" || name === "edit_file") && typeof j.path === "string") p = j.path;
+  if (!p && ["read_file", "read_document", "write_file", "edit_file"].includes(name) && typeof j.ws_path === "string") p = j.ws_path;
   if (!p) return;
   fileChip(card, p);
-  viewerFileChanged(p);
+  if (!["read_file", "read_document", "file_info"].includes(name)) viewerFileChanged(p);
 }
 
 /* ================= SSE 解析器 ================= */
@@ -2503,6 +2975,7 @@ async function handleEvent(ev, ctx) {
     if (ev.permission_mode) showPerm(ev.permission_mode);
     if ("model_selected" in ev) showModel(ev.model_provider_id, ev.model_selected);
     if (ev.model) $("#chatMeta").textContent = "模型：" + ev.model;
+    if (ev.workspace_dir && ctx.sid) { state.convDirs = state.convDirs || {}; state.convDirs[ctx.sid] = ev.workspace_dir; }
     return;
   }
   await S.onEvent(ev, ctx.sid);
@@ -2524,24 +2997,15 @@ async function handleEvent(ev, ctx) {
       b.querySelector(".typing")?.remove();
       ctx.text = null; ctx.acc = "";
       ctx.cards[ev.id] = addToolCard(b, ev.id, ev.name, ev.arguments);
+      ctx.cards[ev.id].dataset.live = "1";
       autoScroll();
       break;
     case "tool_result":
-      setToolResult(ctx.cards[ev.id], ev.output, ev.ok);
+      setToolResult(ctx.cards[ev.id], ev.output, ev.ok, ev.duration_ms);
       autoScroll();
       break;
     case "subagent_event": {
-      const card = ctx.cards[ev.parent];
-      const e = ev.event || {};
-      if (card && (e.type === "tool_call" || e.type === "tool_result")) {
-        const sub = card.querySelector(".sub");
-        sub.classList.remove("hidden");
-        const line = document.createElement("div");
-        line.textContent = e.type === "tool_call"
-          ? `↳ [${ev.agent || "子代理"}] 呼叫 ${e.name} ${shortArgs(e.arguments)}`
-          : `  ↳ ${e.name} ${e.ok === false ? "失敗" : "完成"}`;
-        sub.appendChild(line);
-      }
+      addSubEvent(ctx.cards[ev.parent], ev);
       break;
     }
     case "todos":
@@ -2553,12 +3017,12 @@ async function handleEvent(ev, ctx) {
       b.querySelector(".typing")?.remove();
       ctx.approvals = ctx.approvals || {};
       ctx.approvals[ev.call_id] = addApprovalCard(b, ev);
-      { const tc = ctx.cards[ev.call_id]; if (tc) { const st = tc.querySelector(".st"); st.className = "st wait"; st.textContent = "等待核准…"; } }
+      setCardState(ctx.cards[ev.call_id], "wait", "等待核准");
       autoScroll(true);
       break;
     case "approval_result":
       setApprovalResult(ctx.approvals?.[ev.call_id], ev);
-      { const tc = ctx.cards[ev.call_id]; if (tc && ev.allow) { const st = tc.querySelector(".st"); st.className = "st run"; st.textContent = "執行中…"; } }
+      if (ev.allow) setCardState(ctx.cards[ev.call_id], "run", "執行中");
       break;
     case "approval_remembered":
       showNotice(b, `✅ 本對話之後都允許此類操作（${ev.category}）`);

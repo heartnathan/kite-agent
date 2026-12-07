@@ -27,6 +27,7 @@ import json
 import os
 import queue
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -338,7 +339,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
               workspace: str | None = None, disabled: dict | None = None,
               find_agent=None, file_url=None, summary: str = "",
               history_offset: int = 0, depth: int = 0, url_check=None,
-              permission_mode: str | None = None, approval_gate=None) -> dict:
+              permission_mode: str | None = None, approval_gate=None,
+              workspace_cwd: str = "") -> dict:
     cancel = cancel or CancelToken()
     mode = perm_mod.normalize_mode(permission_mode)
     disabled = dict(disabled or {})
@@ -387,13 +389,14 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                         cancel=cancel, skills=skills, mcp_servers=mcp_servers,
                         workspace=workspace, disabled=disabled, find_agent=find_agent,
                         file_url=file_url, depth=depth + 1, url_check=url_check,
-                        permission_mode=mode, approval_gate=approval_gate)   # 子代理繼承權限模式，不能提權
+                        permission_mode=mode, approval_gate=approval_gate,   # 子代理繼承權限模式，不能提權
+                        workspace_cwd=workspace_cwd)
         return {"ok": res["ok"], "agent": target.get("name", ""), "status": res["status"],
                 "result": res["content"]}
 
     ctx = tools_mod.ToolContext(workspace=workspace, cancel=cancel, store=store,
                                 skills=skills_map, spawn=spawn, emit=emit,
-                                file_url=file_url)
+                                file_url=file_url, cwd=workspace_cwd)
 
     # ---- 工具清單 ----
     if not workspace:
@@ -448,8 +451,16 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         env = [f"目前時間：{now}"]
         if workspace and any(n in allowed for n in ("write_file", "read_file", "run_shell")):
-            env.append("你有一個工作區資料夾，檔案工具與 run_shell / run_python 都以它為根目錄。"
-                       f"使用者可從下載連結取得檔案，格式：{(file_url or (lambda r: '/api/files/' + r))('路徑')}")
+            if workspace_cwd:
+                env.append(f"你有一個工作區。本對話的資料夾是 /{workspace_cwd}：檔案工具的相對路徑、"
+                           "run_shell / run_python 的工作目錄都是它，產出的檔案請放在這裡。"
+                           f"以 / 開頭的路徑代表工作區根目錄（例如 /{tools_mod.PROJ_DIR}/<名稱>/ 是跨對話共用的專案資料夾）。"
+                           "工作區根目錄只能放資料夾，不能直接放檔案。")
+            else:
+                env.append("你有一個工作區資料夾，檔案工具與 run_shell / run_python 都以它為根目錄；"
+                           f"根目錄只能放資料夾，檔案請放在資料夾內（例如 /{tools_mod.PROJ_DIR}/<名稱>/）。")
+            env.append("使用者可從下載連結取得檔案，格式："
+                       f"{(file_url or (lambda r: '/api/files/' + r))('工作區路徑')}")
         env.append(perm_mod.prompt_note(mode))
         if depth:
             env.append(f"你是子代理（第 {depth} 層），完成交代的任務後直接回報結果。")
@@ -565,7 +576,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         is_mcp = mcp is not None and name in mcp.routes
         decision, info = perm_mod.evaluate(
             mode, name, args, is_mcp=is_mcp,
-            annotations=mcp.annotations.get(name) if is_mcp else None, workspace=workspace)
+            annotations=mcp.annotations.get(name) if is_mcp else None, workspace=workspace,
+            cwd=workspace_cwd)
         if decision == "allow":
             return None
         if decision == "deny":
@@ -676,6 +688,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                       "arguments": c["arguments"]})
 
             results: dict[str, str] = {}
+            t_start = {c["id"]: time.monotonic() for c in round_calls}
+            durations: dict[str, int] = {}
 
             def finish(call, text):
                 results[call["id"]] = text
@@ -683,8 +697,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                     ok = bool(json.loads(text).get("ok", True))
                 except Exception:  # noqa: BLE001
                     ok = True
+                dur = int((time.monotonic() - t_start.get(call["id"], time.monotonic())) * 1000)
+                durations[call["id"]] = dur
                 emit({"type": "tool_result", "id": call["id"], "name": call["name"],
-                      "output": text[:8000], "ok": ok})
+                      "output": text[:8000], "ok": ok, "duration_ms": dur})
 
             if len(round_calls) == 1:
                 finish(round_calls[0], exec_call(round_calls[0]))
@@ -702,6 +718,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             for c in round_calls:
                 tmsg = {"role": "tool", "tool_call_id": c["id"], "name": c["name"],
                         "content": results.get(c["id"], '{"ok": false}')}
+                if c["id"] in durations:
+                    tmsg["kite_ms"] = durations[c["id"]]   # 只給介面顯示耗時（送給 LLM 前會去掉）
                 store.add_message(tmsg)
                 msgs.append(tmsg)
             pending_calls = []
@@ -740,7 +758,8 @@ def _cancelled(store, emit, pending_calls):
 def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
                       folder_skills=None, workspace=None, disabled=None,
                       file_url=None, url_check=None, permission_mode=None,
-                      approval_gate=None, provider=None, model=None) -> dict:
+                      approval_gate=None, provider=None, model=None,
+                      workspace_cwd: str = "") -> dict:
     """從資料庫組出 run_agent 參數（伺服器模式）。
 
     provider / model：本次對話選的模型（聊天框的模型選單）；不給就用全域預設。
@@ -761,7 +780,8 @@ def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
                 skills=list(skills.values()), mcp_servers=db.list_mcp(),
                 workspace=workspace or tools_mod.WORKSPACE, disabled=disabled,
                 find_agent=db.find_agent, file_url=file_url, url_check=url_check,
-                permission_mode=permission_mode, approval_gate=approval_gate)
+                permission_mode=permission_mode, approval_gate=approval_gate,
+                workspace_cwd=workspace_cwd)
 
 
 def run_agent_stream(db, agent: dict, session_id: str, user_message: str,
