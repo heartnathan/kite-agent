@@ -109,7 +109,7 @@
 | 🔁 Agent 迴圈 | 預設最多 30 輪（可調到 500）、同一輪多個工具呼叫**平行執行**、LLM 錯誤自動重試（網路錯誤 / 429 / 5xx，指數退避）、對話過長自動摘要較早的內容 |
 | 🔧 內建工具 | 見下表；對話中的每個工具呼叫是一張可收合的卡片：圖示、正體中文名稱、一行參數摘要（網址 / 路徑 / 指令）、狀態（執行中轉圈 / 完成 / 失敗）與耗時；展開後顯示完整參數與結果（語法上色、長內容截斷可「顯示全部」、複製按鈕、shell 輸出用終端機樣式），產生的檔案可直接在預覽面板開啟；連續的工具呼叫自動分成一組 |
 | 🧩 Skills | `SKILL.md` 格式（front matter `name` / `description` + 本文），系統提示只放名稱與描述，agent 用 `load_skill` 取全文；可上傳 `.md` 或 `.zip`（含 SKILL.md 的資料夾，附帶文字檔一起收錄）；啟動時自動匯入 `data/skills/` 與 `skills/` 資料夾 |
-| 🔗 遠端 MCP | Streamable HTTP 與 SSE 兩種傳輸（自動偵測），可設自訂標頭（如 `Authorization`），工具以 `mcp__<伺服器>__<工具>` 提供；**不支援 stdio**；有「測試連線」 |
+| 🔗 遠端 MCP | Streamable HTTP 與 SSE 兩種傳輸（自動偵測）；表單只要填名稱、URL、類型，需要時勾「需要認證」貼 Token，自訂標頭為選填（見「遠端 MCP 設定」）；工具以 `mcp__<伺服器>__<工具>` 提供；**不支援 stdio**；有「測試連線」 |
 | 📝 待辦清單 | agent 用 `todo_write` 維護計畫，即時顯示在右側面板，並注入系統提示 |
 | 🧠 長期記憶 | `memory_save` / `memory_search` / `memory_delete`，相關記憶自動注入系統提示，可在設定面板管理 |
 | 🤖 子代理 | `spawn_subagent` 把子任務交給另一個 agent（獨立工具迴圈），預設最多 2 層 |
@@ -167,6 +167,26 @@
 - 下載一律 `Content-Disposition: attachment`；`?inline=1` 只讓點陣圖、PDF、音訊、視訊用原本的 MIME，HTML、SVG、JS 等一律當 `text/plain` 送出；所有檔案回應都帶 `X-Content-Type-Options: nosniff`，除 PDF 外另加 `Content-Security-Policy: sandbox`（就算直接在分頁打開也是不透明來源、無法執行腳本）。
 - 權限模式（只讀 / 智能 / root）只限制 agent 的工具；你在檢視器中的手動編輯不受對話權限模式影響。
 - 限制：HTML 預覽在獨立的不透明來源中執行，相對路徑的圖片 / CSS / JS 不會載入（外部網址可以）；PDF 為了讓 Chrome 內建檢視器能顯示，沒有加 CSP sandbox。
+
+## 遠端 MCP 設定（v2.4.2）
+
+設定 → 🔗 MCP → ＋ 新增，欄位和其他 agent 一樣：
+
+| 欄位 | 說明 |
+|---|---|
+| 名稱 | 工具會叫 `mcp__<名稱>__<工具>` |
+| URL | 例如 `https://example.com/mcp`；前後空白、零寬字元會自動去掉，結尾斜線照你輸入的保留 |
+| 類型 | 自動（預設）/ Streamable HTTP / SSE（舊版） |
+| 需要認證 + Token | 勾選後貼上 token，Kite 自動送 `Authorization: Bearer <token>`；貼成 `Bearer xxx` 或整行 `Authorization: Bearer xxx` 也只會送一個 Bearer。編輯時 Token 留空＝保留原本的 token；取消勾選＝移除 |
+| 自訂標頭（選填） | 收在進階區，一般不用填。每行一個 `Key: Value`（也接受全形冒號）或 JSON；名稱不分大小寫去重，空值不送，引號 / BOM / 換行會清掉。可用 `User-Agent` 覆寫預設 UA |
+
+連線行為：
+
+- **User-Agent**：送 `Kite-Agent/<版本> (MCP client)`，不再用 httpx 預設的 `python-httpx/x`（部分主機的 WAF 會直接回 403）。
+- **轉址**：自行處理。307 / 308 照原方法重送；MCP 的 POST 遇到 301 / 302 / 303 也**重新 POST** 到新位置，不會被偷偷改成 GET；跨網域轉址不帶 `Authorization`；每個轉址目標都過 SSRF 檢查；之後的請求直接用最終網址。
+- **自動類型**：先 POST（Streamable HTTP）初始化；只有回 400 / 404 / 405 / 406 才改試舊版 SSE（GET）。401 / 403 等不會退回。兩種都失敗時，錯誤訊息同時列出兩次嘗試。
+- **錯誤訊息**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字，例如 `MCP HTTP 403（POST https://host/mcp）：403 Forbidden Error: Forbidden …（請確認是否需要認證、Token 是否正確）`。
+- **相容性**：舊版存在 `headers` 裡的 `Authorization` 照常使用，編輯時會顯示為「需要認證」已勾選、token 遮罩。伺服器模式（資料庫）與瀏覽器模式（IndexedDB）規則相同。
 
 ## 快速開始（本機）
 
@@ -256,8 +276,8 @@ python test_smoke.py
 | POST | `/api/skills`、`/api/skills/upload`、`/api/skills/parse` | 兩者 | 新增 / 上傳 .md、.zip / 只解析（瀏覽器模式只解析回傳，不保存） |
 | GET/PATCH/DELETE | `/api/skills/{name}` | 伺服器 | 讀取、編輯（可改名）、啟用 / 停用、刪除 |
 | GET | `/api/skills/builtin/{name}` | 兩者 | 讀取資料夾內建 skill |
-| GET/POST | `/api/mcp`、PATCH/DELETE `/api/mcp/{id}` | 伺服器 | 遠端 MCP 伺服器（標頭遮罩；PATCH 標頭留空＝保留） |
-| POST | `/api/mcp/test`、`/api/mcp/{id}/test` | 兩者 / 伺服器 | 測試連線並列出工具 |
+| GET/POST | `/api/mcp`、PATCH/DELETE `/api/mcp/{id}` | 伺服器 | 遠端 MCP 伺服器（`name` / `url` / `transport` / `auth` / `auth_token` / `headers` / `clear_headers`；標頭與 token 遮罩；PATCH 的 token、標頭留空＝保留） |
+| POST | `/api/mcp/test`、`/api/mcp/{id}/test` | 兩者 / 伺服器 | 測試連線並列出工具（`/api/mcp/test` 帶 `id` 時，留空的 token / 標頭沿用已存的值） |
 | GET/POST | `/api/memories`、DELETE `/api/memories/{id}` | 伺服器 | 長期記憶（`?q=` 搜尋） |
 | GET | `/api/files?dir=<資料夾>` | 需工作區 | 只列出一層：`dirs`、`files`；`dir=`（空字串）＝根目錄，另回傳 `root_files`（根目錄舊檔）。不帶 `dir` 則回傳全部檔案的扁平清單（相容舊版）。瀏覽器模式加 `client_id` |
 | POST | `/api/files/upload` | 需工作區 | 上傳（multipart：`files`、`client_id`、`session_id` + `session_title`＝存到該對話資料夾，或 `dir`）；目的地是根目錄 → `400` |

@@ -748,17 +748,24 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
         <div class="spSecHead"><b id="mcpEditTitle">新增 MCP 伺服器</b></div>
         <div class="row2" style="grid-template-columns:1fr 1fr">
           <div class="field"><label>名稱 *</label><input id="mName" maxlength="64" placeholder="例如 github"></div>
-          <div class="field"><label>傳輸方式</label>
+          <div class="field"><label>類型</label>
             <select id="mTransport">
               <option value="auto">自動（先 Streamable HTTP，再 SSE）</option>
               <option value="streamable_http">Streamable HTTP</option>
               <option value="sse">SSE（舊版）</option>
             </select></div>
         </div>
-        <div class="field"><label>網址 *</label><input id="mUrl" placeholder="https://example.com/mcp"></div>
-        <div class="field"><label>標頭（每行一個 Key: Value，或 JSON）</label>
-          <textarea id="mHeaders" class="code" style="min-height:70px" placeholder="Authorization: Bearer xxx"></textarea>
-          <div class="spHint" id="mHeadersHint"></div></div>
+        <div class="field"><label>URL *</label><input id="mUrl" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false"></div>
+        <div class="field inline"><input type="checkbox" id="mAuth"><label for="mAuth">需要認證</label></div>
+        <div class="field hidden" id="mTokenField"><label>Token</label>
+          <input id="mToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="貼上 token（Kite 會自動加上 Authorization: Bearer）">
+          <div class="spHint">直接貼 token 即可；已含「Bearer 」也不會重複。</div></div>
+        <details id="mAdv" class="field">
+          <summary class="spHint" style="cursor:pointer">自訂標頭（選填）</summary>
+          <textarea id="mHeaders" class="code" style="min-height:70px;margin-top:6px" placeholder="X-Api-Key: xxx（每行一個 Key: Value，或 JSON）"></textarea>
+          <div class="spHint" id="mHeadersHint">一般不需要填。認證請用上面的「需要認證」。</div>
+          <div class="field inline hidden" id="mClearHdrRow" style="margin-top:4px"><input type="checkbox" id="mClearHeaders"><label for="mClearHeaders">清除已存的自訂標頭</label></div>
+        </details>
         <div class="field inline"><input type="checkbox" id="mEnabled" checked><label for="mEnabled">啟用</label></div>
         <div class="actions">
           <button class="btn" id="mCancel">取消</button>
@@ -1297,30 +1304,30 @@ const BrowserStore = {
   },
   async deleteSkill(name) { await KV.set("skills", (await KV.get("skills", [])).filter((s) => s.name !== name)); },
   async listMcp() {
-    return (await KV.get("mcp", [])).map((s) => ({ ...s, headers: Object.fromEntries(Object.entries(s.headers || {}).map(([k, v]) => [k, maskKey(v)])) }));
+    return (await KV.get("mcp", [])).map(mcpPublic);
   },
   async saveMcp(cfg, id) {
     const list = await KV.get("mcp", []);
     if (list.some((x) => x.name === cfg.name && x.id !== id)) throw new Error("名稱重複");
+    const { auth, auth_token, clear_headers, ...rest } = cfg;
     let out;
     if (id) {
       const i = list.findIndex((x) => x.id === id);
       const cur = list[i];
-      out = list[i] = { ...cur, ...cfg, headers: cfg.headers && Object.keys(cfg.headers).length ? cfg.headers : cur.headers };
+      out = list[i] = { ...cur, ...rest, headers: mergeMcpHeaders(cur.headers, cfg) };
     } else {
-      out = { ...cfg, id: uid("mcp"), created_at: nowIso() };
+      out = { ...rest, headers: mergeMcpHeaders({}, cfg), id: uid("mcp"), created_at: nowIso() };
       list.push(out);
     }
     await KV.set("mcp", list);
-    return out;
+    return mcpPublic(out);
   },
   async deleteMcp(id) { await KV.set("mcp", (await KV.get("mcp", [])).filter((x) => x.id !== id)); },
   async testMcp(cfg, id) {
-    if (id && (!cfg.headers || !Object.keys(cfg.headers).length)) {
-      const cur = (await KV.get("mcp", [])).find((x) => x.id === id);
-      if (cur) cfg = { ...cfg, headers: cur.headers };
-    }
-    return api("/api/mcp/test", { method: "POST", body: J(cfg) });
+    // 瀏覽器模式：已存的 token / 自訂標頭只在這個瀏覽器，先合併再送去測試
+    const cur = id ? (await KV.get("mcp", [])).find((x) => x.id === id) : null;
+    const { auth, auth_token, clear_headers, ...rest } = cfg;
+    return api("/api/mcp/test", { method: "POST", body: J({ ...rest, headers: mergeMcpHeaders(cur ? cur.headers : {}, cfg) }) });
   },
   async listMemories(q) {
     const all = await KV.get("memories", []);
@@ -3283,28 +3290,92 @@ $("#skillFile").onchange = async (e) => {
 };
 
 /* ---------- MCP ---------- */
+const INVISIBLE_RE = /[\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\ufeff\u00ad]/g;
+const QUOTE_PAIRS = { '"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "`": "`" };
+function cleanVal(v) {
+  v = String(v ?? "").replace(INVISIBLE_RE, "").replace(/[\r\n]/g, "").replace(/[\u3000\u00a0]/g, " ").trim();
+  while (v.length >= 2 && QUOTE_PAIRS[v[0]] && v[v.length - 1] === QUOTE_PAIRS[v[0]]) v = v.slice(1, -1).trim();
+  return v;
+}
+// token（含或不含 Bearer）→ 單一「Bearer xxx」
+function bearerValue(t) {
+  t = cleanVal(t);
+  const m = t.match(/^authorization\s*[:：]\s*(.*)$/i);
+  if (m) t = cleanVal(m[1]);
+  let b;
+  while ((b = t.match(/^bearer\s+(.*)$/i))) t = cleanVal(b[1]);
+  return t ? "Bearer " + t : "";
+}
 function parseHeaders(text) {
-  text = (text || "").trim();
+  text = (text || "").replace(INVISIBLE_RE, "").trim();
   if (!text) return {};
-  if (text.startsWith("{")) return JSON.parse(text);
+  if (text.startsWith("{")) {
+    try { return JSON.parse(text); } catch (e) { throw new Error("自訂標頭 JSON 格式錯誤：" + e.message); }
+  }
   const out = {};
-  for (const line of text.split("\n")) {
-    const i = line.indexOf(":");
-    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  for (let line of text.split("\n")) {
+    line = line.trim();
+    const m = line.match(/^([^:：]+)[:：](.*)$/);
+    if (m && m[1].trim()) out[cleanVal(m[1])] = cleanVal(m[2]);
+    else if (/^bearer\s+\S/i.test(line)) out.Authorization = line;
   }
   return out;
 }
+// 名稱不分大小寫去重、不送空值、Authorization 統一成單一 Bearer
+function cleanHeaders(h) {
+  const out = {}, lower = {};
+  for (const [k0, v0] of Object.entries(h || {})) {
+    let k = cleanVal(k0).replace(/[:：]+$/, "").trim(); let v = cleanVal(v0);
+    if (!k) continue;
+    if (k.toLowerCase() === "authorization") {
+      k = "Authorization";
+      if (v && (/^bearer(\s|$)/i.test(v) || !v.includes(" "))) v = bearerValue(v);
+    }
+    if (!v) continue;
+    if (lower[k.toLowerCase()]) delete out[lower[k.toLowerCase()]];
+    out[k] = v; lower[k.toLowerCase()] = k;
+  }
+  return out;
+}
+const hGet = (h, n) => Object.entries(h || {}).find(([k]) => k.toLowerCase() === n.toLowerCase())?.[1];
+const hDel = (h, n) => Object.fromEntries(Object.entries(h || {}).filter(([k]) => k.toLowerCase() !== n.toLowerCase()));
+// 與伺服器端 mcp_client.merge_headers 相同的合併規則（瀏覽器模式用）
+function mergeMcpHeaders(stored, cfg) {
+  stored = cleanHeaders(stored || {});
+  const typedObj = cfg.headers && typeof cfg.headers === "object" ? cfg.headers : parseHeaders(cfg.headers || "");
+  const hasNew = Object.keys(typedObj).length > 0;
+  let custom = hasNew ? cleanHeaders(typedObj) : (cfg.clear_headers ? {} : hDel(stored, "authorization"));
+  const typedAuth = hGet(custom, "authorization");
+  custom = hDel(custom, "authorization");
+  const tok = cfg.auth_token ? bearerValue(cfg.auth_token) : "";
+  const authVal = tok || (cfg.auth === false ? "" : (typedAuth || hGet(stored, "authorization")));
+  return authVal ? { ...custom, Authorization: authVal } : custom;
+}
+function mcpPublic(s) {
+  const auth = hGet(s.headers, "authorization") || "";
+  return { ...s, headers: Object.fromEntries(Object.entries(s.headers || {}).map(([k, v]) => [k, maskKey(v)])),
+    has_auth: !!auth, auth_masked: auth ? maskKey(auth) : "",
+    custom_headers: Object.fromEntries(Object.entries(hDel(s.headers, "authorization")).map(([k, v]) => [k, maskKey(v)])) };
+}
+const TOKEN_PH = "貼上 token（Kite 會自動加上 Authorization: Bearer）";
+const HDR_HINT = "一般不需要填。認證請用上面的「需要認證」。";
+function syncAuthField() { $("#mTokenField").classList.toggle("hidden", !$("#mAuth").checked); }
+$("#mAuth").onchange = syncAuthField;
 async function loadMcp() {
   try {
     const list = await S.listMcp();
-    $("#mcpList").innerHTML = list.length ? list.map((s) => `<div class="item"><div class="l1">
+    $("#mcpList").innerHTML = list.length ? list.map((s) => {
+      const custom = s.custom_headers || hDel(s.headers, "authorization");
+      return `<div class="item"><div class="l1">
         <span class="nm">🔗 ${esc(s.name)}</span><span class="tag">${esc(s.transport || "auto")}</span>
         <span class="tag ${s.enabled ? "on" : ""}">${s.enabled ? "啟用" : "停用"}</span>
+        ${s.has_auth ? '<span class="tag">🔒 認證</span>' : ""}
         <span class="acts"><button class="btn sm" data-test="${esc(s.id)}">🧪</button>
           <button class="btn sm" data-edit="${esc(s.id)}">✏️</button>
           <button class="btn sm danger" data-del="${esc(s.id)}">🗑</button></span></div>
-        <div class="ds">${esc(s.url)}${Object.keys(s.headers || {}).length ? " · 標頭：" + esc(Object.entries(s.headers).map(([k, v]) => `${k}: ${v}`).join("、")) : ""}</div>
-        <div class="spMsg" id="mcpres_${esc(s.id)}"></div></div>`).join("")
+        <div class="ds">${esc(s.url)}${s.has_auth ? " · Token：" + esc(s.auth_masked) : ""}${Object.keys(custom).length ? " · 自訂標頭：" + esc(Object.keys(custom).join("、")) : ""}</div>
+        <div class="spMsg" id="mcpres_${esc(s.id)}"></div></div>`;
+    }).join("")
       : '<div class="spEmpty">（尚無 MCP 伺服器）</div>';
     $$("#mcpList button[data-del]").forEach((b) => b.onclick = async () => {
       if (!confirm("刪除這個 MCP 伺服器？")) return;
@@ -3312,11 +3383,17 @@ async function loadMcp() {
     });
     $$("#mcpList button[data-edit]").forEach((b) => b.onclick = () => {
       const s = list.find((x) => x.id === b.dataset.edit);
+      const custom = s.custom_headers || hDel(s.headers, "authorization");
+      const hasCustom = Object.keys(custom).length > 0;
       state.editingMcp = s.id;
       $("#mcpEditTitle").textContent = `編輯 MCP：${s.name}`;
       $("#mName").value = s.name; $("#mUrl").value = s.url; $("#mTransport").value = s.transport || "auto";
-      $("#mHeaders").value = ""; $("#mEnabled").checked = !!s.enabled;
-      $("#mHeadersHint").textContent = Object.keys(s.headers || {}).length ? `目前標頭：${Object.keys(s.headers).join("、")}（留空＝保留原標頭）` : "";
+      $("#mHeaders").value = ""; $("#mEnabled").checked = !!s.enabled; $("#mToken").value = "";
+      $("#mAuth").checked = !!s.has_auth; syncAuthField();
+      $("#mToken").placeholder = s.has_auth ? `已儲存：${s.auth_masked}（留空＝保留原 token）` : TOKEN_PH;
+      $("#mHeadersHint").textContent = hasCustom ? `目前自訂標頭：${Object.keys(custom).join("、")}（留空＝保留原標頭）` : HDR_HINT;
+      $("#mClearHeaders").checked = false; $("#mClearHdrRow").classList.toggle("hidden", !hasCustom);
+      $("#mAdv").open = hasCustom;
       $("#mMsg").textContent = "";
       $("#mcpEditSec").classList.remove("hidden");
     });
@@ -3335,19 +3412,28 @@ async function loadMcp() {
 $("#mcpNewBtn").onclick = () => {
   state.editingMcp = null;
   $("#mcpEditTitle").textContent = "新增 MCP 伺服器";
-  ["mName", "mUrl", "mHeaders"].forEach((i) => ($("#" + i).value = ""));
-  $("#mTransport").value = "auto"; $("#mEnabled").checked = true; $("#mHeadersHint").textContent = ""; $("#mMsg").textContent = "";
+  ["mName", "mUrl", "mHeaders", "mToken"].forEach((i) => ($("#" + i).value = ""));
+  $("#mTransport").value = "auto"; $("#mEnabled").checked = true; $("#mMsg").textContent = "";
+  $("#mAuth").checked = false; syncAuthField(); $("#mAdv").open = false;
+  $("#mToken").placeholder = TOKEN_PH; $("#mHeadersHint").textContent = HDR_HINT;
+  $("#mClearHeaders").checked = false; $("#mClearHdrRow").classList.add("hidden");
   $("#mcpEditSec").classList.remove("hidden");
 };
 $("#mCancel").onclick = () => $("#mcpEditSec").classList.add("hidden");
 function mcpForm() {
-  return { name: $("#mName").value.trim(), url: $("#mUrl").value.trim(), transport: $("#mTransport").value,
-    headers: parseHeaders($("#mHeaders").value), enabled: $("#mEnabled").checked };
+  const auth = $("#mAuth").checked;
+  const cfg = { name: $("#mName").value.trim(), url: cleanVal($("#mUrl").value), transport: $("#mTransport").value,
+    headers: parseHeaders($("#mHeaders").value), auth, enabled: $("#mEnabled").checked,
+    clear_headers: $("#mClearHeaders").checked };
+  const tok = auth ? cleanVal($("#mToken").value) : "";
+  if (tok) cfg.auth_token = tok;
+  return cfg;
 }
 $("#mSave").onclick = async () => {
   try {
     const cfg = mcpForm();
-    if (!cfg.name || !cfg.url) throw new Error("名稱與網址必填");
+    if (!cfg.name || !cfg.url) throw new Error("名稱與 URL 必填");
+    if (cfg.auth && !cfg.auth_token && !state.editingMcp && !hGet(cfg.headers, "authorization")) throw new Error("已勾選「需要認證」，請填 Token");
     await S.saveMcp(cfg, state.editingMcp);
     $("#mcpEditSec").classList.add("hidden");
     loadMcp();

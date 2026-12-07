@@ -44,7 +44,8 @@ import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.4.1"
+VERSION = "2.4.2"
+mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定
 
@@ -1174,7 +1175,10 @@ class MCPIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     url: str = Field(..., min_length=1, max_length=1000)
     transport: str = "auto"
-    headers: dict | str | None = None
+    headers: dict | str | None = None   # 自訂標頭（選填）
+    auth: bool | None = None            # 「需要認證」開關；False = 移除 Authorization
+    auth_token: str | None = Field(None, max_length=8000)  # Kite 自動加上 Authorization: Bearer <token>
+    clear_headers: bool = False         # 編輯時清除已存的自訂標頭
     enabled: bool = True
     command: str | None = None    # 只為了明確拒絕 stdio
     args: list | None = None
@@ -1184,13 +1188,22 @@ class MCPPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=64)
     url: str | None = None
     transport: str | None = None
-    headers: dict | str | None = None   # 不送 / 空白 = 保留原本的標頭
+    headers: dict | str | None = None   # 不送 / 空白 = 保留原本的自訂標頭
+    auth: bool | None = None            # None = 不變；False = 移除認證
+    auth_token: str | None = Field(None, max_length=8000)  # 留空 = 保留原本的 token
+    clear_headers: bool = False
     enabled: bool | None = None
 
 
 def _public_mcp(s: dict) -> dict:
     out = dict(s)
-    out["headers"] = {k: db_mod.mask_key(v) for k, v in (s.get("headers") or {}).items()}
+    hdrs = s.get("headers") or {}
+    auth = next((v for k, v in hdrs.items() if k.lower() == "authorization"), "")
+    out["headers"] = {k: db_mod.mask_key(v) for k, v in hdrs.items()}
+    out["has_auth"] = bool(auth)
+    out["auth_masked"] = db_mod.mask_key(auth) if auth else ""
+    out["custom_headers"] = {k: db_mod.mask_key(v) for k, v in hdrs.items()
+                             if k.lower() != "authorization"}
     return out
 
 
@@ -1201,6 +1214,20 @@ def _validate_mcp(cfg: dict) -> dict:
         raise HTTPException(400, str(exc))
 
 
+def _merged_headers(stored: dict | None, data: dict) -> dict:
+    """表單（自訂標頭 + 認證開關 / token）與已存標頭合併。"""
+    try:
+        return mcp_client.merge_headers(stored, data.get("headers"), auth=data.get("auth"),
+                                        auth_token=data.get("auth_token"),
+                                        clear_headers=bool(data.get("clear_headers")))
+    except (mcp_client.MCPError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+def _strip_auth_fields(d: dict) -> dict:
+    return {k: v for k, v in d.items() if k not in ("auth", "auth_token", "clear_headers")}
+
+
 @app.get("/api/mcp")
 def list_mcp():
     return {"servers": [_public_mcp(s) for s in need_db().list_mcp()]}
@@ -1209,7 +1236,9 @@ def list_mcp():
 @app.post("/api/mcp", status_code=201)
 def create_mcp(body: MCPIn):
     d = need_db()
-    cfg = _validate_mcp(body.model_dump())
+    data = body.model_dump()
+    data["headers"] = _merged_headers({}, data)
+    cfg = _validate_mcp(_strip_auth_fields(data))
     try:
         s = d.create_mcp(f"mcp_{uuid.uuid4().hex[:12]}", cfg)
     except Exception as exc:  # noqa: BLE001
@@ -1224,13 +1253,15 @@ def update_mcp(sid: str, body: MCPPatch):
     if not cur:
         raise HTTPException(404, "MCP 伺服器不存在")
     data = body.model_dump(exclude_unset=True)
-    if "headers" in data and (data["headers"] in (None, "", {}) ):
-        data.pop("headers")
-    merged = {**cur, **data}
+    touches_headers = any(data.get(k) not in (None, "", {}, False)
+                          for k in ("headers", "auth_token", "clear_headers")) or data.get("auth") is False
+    hdrs = _merged_headers(cur.get("headers") or {}, data) if touches_headers else None
+    data = _strip_auth_fields({k: v for k, v in data.items() if k != "headers"})
+    merged = {**cur, **data, **({"headers": hdrs} if hdrs is not None else {})}
     cfg = _validate_mcp(merged)
     try:
         s = d.update_mcp(sid, {k: cfg[k] for k in ("name", "url", "transport", "enabled")} |
-                         ({"headers": cfg["headers"]} if "headers" in data else {}))
+                         ({"headers": cfg["headers"]} if hdrs is not None else {}))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"更新失敗：{exc}")
     return {"server": _public_mcp(s)}
@@ -1263,18 +1294,21 @@ def test_mcp_stored(sid: str):
 
 
 class MCPTestIn(MCPIn):
-    id: str | None = None   # 伺服器模式：標頭留空時使用已存的標頭
+    id: str | None = None   # 伺服器模式：沿用已存的標頭 / token（表單留空時）
 
 
 @app.post("/api/mcp/test")
 def test_mcp(body: MCPTestIn):
-    """用請求帶來的設定測試連線（兩種模式皆可）。"""
-    cfg = body.model_dump()
-    if db is not None and body.id and not cfg.get("headers"):
-        stored = db.get_mcp(body.id)
-        if stored:
-            cfg["headers"] = stored.get("headers") or {}
-    cfg = _validate_mcp(cfg)
+    """用表單的設定測試連線（兩種模式皆可）。伺服器模式帶 id 時，留空的 token / 自訂標頭沿用已存的值；
+    瀏覽器模式由前端先把已存的標頭合併好再送來。"""
+    data = body.model_dump()
+    stored = {}
+    if db is not None and body.id:
+        cur = db.get_mcp(body.id)
+        if cur:
+            stored = cur.get("headers") or {}
+    data["headers"] = _merged_headers(stored, data)
+    cfg = _validate_mcp(_strip_auth_fields({k: v for k, v in data.items() if k != "id"}))
     return _run_mcp_test(cfg)
 
 

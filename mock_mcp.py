@@ -151,3 +151,51 @@ async def messages(request: Request):
 @app.get("/legacy")
 async def legacy(request: Request):
     return await sse(request)
+
+
+# ---- 2.4.2：User-Agent / 轉址 / auto 順序 測試 ----
+from fastapi.responses import HTMLResponse, RedirectResponse  # noqa: E402
+
+LOG: list[dict] = []   # 每個請求：method / path / user-agent / authorization 標頭（全部值）
+GFE_403 = ("<html><head><meta charset=utf-8><title>403 Forbidden</title></head><body>"
+           "<h1>Error: Forbidden</h1><h2>Your client does not have permission to get URL "
+           "<code>/gfe/mcp</code> from this server.</h2></body></html>")
+
+
+class _LogMiddleware:
+    """純 ASGI 中介層（不包住串流回應，避免影響 SSE）。"""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            hs = [(k.decode().lower(), v.decode("latin-1")) for k, v in scope.get("headers", [])]
+            LOG.append({"method": scope["method"], "path": scope["path"],
+                        "ua": next((v for k, v in hs if k == "user-agent"), ""),
+                        "auth": [v for k, v in hs if k == "authorization"]})
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(_LogMiddleware)
+
+
+@app.api_route("/r{code}/mcp", methods=["GET", "POST", "DELETE"])
+async def redirect_mcp(code: int):
+    # 例如 /mcp → /mcp/ 這類轉址；301/302 若被當成 GET 會打到沒有 GET 的 /mcp
+    return RedirectResponse("/mcp", status_code=code)
+
+
+@app.api_route("/gfe/mcp", methods=["GET", "POST", "DELETE"])
+async def gfe(request: Request):
+    """模擬前端 WAF：GET 或 python-httpx 的 User-Agent 一律 403（HTML 頁面）。"""
+    if request.method == "GET" or request.headers.get("user-agent", "").lower().startswith("python-httpx"):
+        return HTMLResponse(GFE_403, status_code=403)
+    if request.method == "DELETE":
+        return await mcp_delete(request)
+    return await mcp_post(request)
+
+
+@app.api_route("/gone", methods=["GET", "POST"])
+async def gone():
+    return JSONResponse({"error": "nope"}, status_code=404)

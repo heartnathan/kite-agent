@@ -398,6 +398,129 @@ except Exception:  # Cancelled
 check("MCP 呼叫可被停止（不設逾時）", ok and time.time() - t0 < 5)
 mgr.close()
 
+# ---- 2.4.2：User-Agent、轉址保留 POST、認證 token、auto 順序、錯誤訊息 ----
+MCP_BASE = f"http://127.0.0.1:{MCP_PORT}"
+mock_mcp.LOG.clear()
+r = mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": MCP_HDR})
+uas = {e["ua"] for e in mock_mcp.LOG}
+check("MCP 送出 Kite User-Agent（不是 python-httpx）", r["ok"] and uas == {mcp_client.user_agent()}
+      and mcp_client.user_agent().startswith("Kite-Agent/"), uas)
+mock_mcp.LOG.clear()
+mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": {**MCP_HDR, "user-agent": "MyUA/1"}})
+check("自訂標頭可覆寫 User-Agent（不分大小寫、只送一個）", {e["ua"] for e in mock_mcp.LOG} == {"MyUA/1"})
+r = mcp_client.test_server({"name": "m", "url": MCP_BASE + "/gfe/mcp", "headers": MCP_HDR})
+check("WAF 擋 python-httpx 的主機可連（模擬 403 情境）", r["ok"] and r["transport"] == "streamable_http", r)
+for code in (301, 302, 303, 307, 308):
+    mock_mcp.LOG.clear()
+    url = f"{MCP_BASE}/r{code}/mcp"
+    try:
+        r = mcp_client.test_server({"name": "m", "url": url, "transport": "streamable_http", "headers": MCP_HDR})
+    except mcp_client.MCPError as e:
+        r = {"ok": False, "error": str(e)}
+    to_mcp = [e["method"] for e in mock_mcp.LOG if e["path"] == "/mcp"]
+    check(f"轉址 {code} 後仍以 POST 送到新位置", r["ok"] and to_mcp and "GET" not in to_mcp
+          and set(to_mcp) <= {"POST", "DELETE"}, (r, [(e["method"], e["path"]) for e in mock_mcp.LOG]))
+with mcp_client.MCPClient({"name": "m", "url": MCP_BASE + "/r301/mcp", "headers": MCP_HDR}) as cl:
+    mock_mcp.LOG.clear()
+    out = mcp_client.tool_result_text(cl.call_tool("add", {"a": 1, "b": 1}))
+    check("轉址後沿用最終網址（之後不再繞轉址）", out["content"] == "2" and
+          [e["path"] for e in mock_mcp.LOG] == ["/mcp"], [e["path"] for e in mock_mcp.LOG])
+blocked = []
+def _deny_redirect(u):
+    if "/mcp" in u and "/r301/" not in u:
+        blocked.append(u)
+        raise mcp_client.MCPError("blocked " + u)
+try:
+    mcp_client.test_server({"name": "m", "url": MCP_BASE + "/r301/mcp", "headers": MCP_HDR}, url_check=_deny_redirect)
+    ok = False
+except mcp_client.MCPError:
+    ok = True
+check("轉址目標也要過網址檢查（SSRF）", ok and blocked)
+
+# 認證：toggle + token → 只有一個 Bearer；已含 Bearer 不重複；各種髒字元
+for tokin in ("t0k", "Bearer t0k", "bearer  t0k", ' "Bearer t0k" ', "\ufeffBearer t0k\u200b\r\n",
+              "Authorization: Bearer t0k", "Bearer Bearer t0k"):
+    mock_mcp.LOG.clear()
+    r = mcp_client.test_server({"name": "m", "url": MCP_URL, "auth": True, "auth_token": tokin})
+    auths = [e["auth"] for e in mock_mcp.LOG]
+    check(f"認證 token {tokin!r} → 單一 Authorization: Bearer t0k",
+          r["ok"] and auths and all(a == ["Bearer t0k"] for a in auths), auths)
+check("自訂標頭 Authorization 只填 token 也補 Bearer、名稱不分大小寫去重、空值不送",
+      mcp_client.clean_headers({"authorization": "x", "AUTHORIZATION": "'t0k'", "X-Empty": "  ", "x-a": "1", "X-A": "2"})
+      == {"Authorization": "Bearer t0k", "X-A": "2"})
+check("Basic 等其他 scheme 保持原樣", mcp_client.clean_headers({"Authorization": "Basic YTpi"}) == {"Authorization": "Basic YTpi"})
+check("全形冒號 / 單行 Bearer 的標頭文字也能解析",
+      mcp_client.parse_headers_text("Authorization：Bearer a\nX-B: c") == {"Authorization": "Bearer a", "X-B": "c"}
+      and mcp_client.parse_headers_text("Bearer z") == {"Authorization": "Bearer z"})
+try:
+    mcp_client.clean_headers({"Authorization": "Bearer 中文"})
+    ok = False
+except mcp_client.MCPError as e:
+    ok = "非 ASCII" in str(e)
+check("標頭值含非 ASCII 字元給出清楚錯誤", ok)
+check("網址修剪空白 / 零寬字元、保留結尾斜線",
+      mcp_client.validate_config({"name": "x", "url": " \u200bhttps://a.b/mcp/ \n"})["url"] == "https://a.b/mcp/")
+M = mcp_client.merge_headers
+check("合併：token 留空＝保留已存 token；auth=False 移除；清除自訂標頭",
+      M({"Authorization": "Bearer old", "X-A": "1"}, None, auth=True) == {"X-A": "1", "Authorization": "Bearer old"}
+      and M({"Authorization": "Bearer old", "X-A": "1"}, {}, auth=False) == {"X-A": "1"}
+      and M({"Authorization": "Bearer old", "X-A": "1"}, "", auth=True, clear_headers=True) == {"Authorization": "Bearer old"}
+      and M({"Authorization": "Bearer old"}, "X-B: 2", auth_token="Bearer new") == {"X-B": "2", "Authorization": "Bearer new"})
+
+# auto：先 Streamable HTTP POST；只有 400/404/405/406 才退回 SSE GET；兩者都失敗回報兩個錯誤
+mock_mcp.LOG.clear()
+r = mcp_client.test_server({"name": "m", "url": MCP_BASE + "/legacy", "headers": MCP_HDR})
+first = mock_mcp.LOG[0]
+check("auto 先試 Streamable HTTP POST，再退回 SSE", r["ok"] and r["transport"] == "sse"
+      and (first["method"], first["path"]) == ("POST", "/legacy")
+      and any(e["method"] == "GET" and e["path"] == "/legacy" for e in mock_mcp.LOG), [(e["method"], e["path"]) for e in mock_mcp.LOG])
+mock_mcp.LOG.clear()
+try:
+    mcp_client.test_server({"name": "m", "url": MCP_BASE + "/gfe/mcp"})   # 沒帶 token：POST 401
+    msg = ""
+except mcp_client.MCPError as e:
+    msg = str(e)
+check("auto 遇到 401/403 不退回 SSE（不改用 GET）", "401" in msg and not any(e["method"] == "GET" for e in mock_mcp.LOG), msg)
+try:
+    mcp_client.test_server({"name": "m", "url": MCP_BASE + "/gone?key=secret"})
+    msg = ""
+except mcp_client.MCPError as e:
+    msg = str(e)
+check("auto 兩種都失敗時同時回報兩個錯誤（方法 + 網址 + 狀態）",
+      "Streamable HTTP" in msg and "POST http://127.0.0.1" in msg and "GET http://127.0.0.1" in msg
+      and msg.count("HTTP 404") == 2 and "secret" not in msg, msg)
+mock_mcp.LOG.clear()
+try:
+    mcp_client.test_server({"name": "m", "url": MCP_BASE + "/gfe/mcp", "transport": "sse", "headers": MCP_HDR})
+    msg = ""
+except mcp_client.MCPError as e:
+    msg = str(e)
+check("403 HTML 錯誤頁轉成純文字、含方法與網址",
+      msg.startswith("SSE HTTP 403（GET http://127.0.0.1") and "Your client does not have permission" in msg
+      and "<" not in msg and "認證" in msg, msg)
+
+import shutil, subprocess  # noqa: E401,E402
+if shutil.which("node"):
+    _html = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+    _js = "\n".join(re.findall(r"<script[^>]*>(.*?)</script>", _html, re.S))
+    _a, _b = _js.index("const INVISIBLE_RE"), _js.index("function mcpPublic")
+    _cases = [
+        [{}, {"headers": {}, "auth": True, "auth_token": "Bearer abc"}],
+        [{}, {"headers": {}, "auth": True, "auth_token": " \ufeff\"abc\"\n"}],
+        [{"Authorization": "Bearer old", "X-A": "1"}, {"headers": {}, "auth": True}],
+        [{"Authorization": "Bearer old", "X-A": "1"}, {"headers": {}, "auth": False}],
+        [{"Authorization": "Bearer old", "X-A": "1"}, {"headers": {}, "auth": True, "clear_headers": True}],
+        [{"Authorization": "Bearer old"}, {"headers": {"X-B": "2", "x-b": "3"}, "auth_token": "bearer Bearer new"}],
+        [{}, {"headers": "Authorization：Bearer t\n", "auth": None}],
+    ]
+    _prog = _js[_a:_b] + "\nconst C=" + json.dumps(_cases) + ";console.log(JSON.stringify(C.map(([s,c])=>mergeMcpHeaders(s,c))));"
+    _out = json.loads(subprocess.run(["node", "-e", _prog], capture_output=True, text=True, timeout=30).stdout or "null")
+    _py = [mcp_client.merge_headers(st, cf.get("headers"), auth=cf.get("auth"), auth_token=cf.get("auth_token"),
+                                    clear_headers=bool(cf.get("clear_headers"))) for st, cf in _cases]
+    check("瀏覽器模式（JS）與伺服器端標頭合併規則一致", _out == _py, (_out, _py))
+else:
+    print("SKIP 瀏覽器模式 JS 標頭合併（沒有 node）")
+
 # ================================================================ 資料庫
 section("資料庫（本機 sqlite 單元測試 + Turso 協定）")
 import db as db_mod  # noqa: E402
@@ -898,6 +1021,10 @@ r, evs = chat(c, "[[count]]", history=[{"role": "user", "content": "a"}, {"role"
 check("history_offset / summary 被使用", "共 4 則訊息" in [e for e in evs if e["type"] == "done"][0]["content"])
 r = c.post("/api/mcp/test", json=mcp_cfg)
 check("MCP 測試連線 API", r.json().get("ok") and len(r.json()["tools"]) == len(mock_mcp.TOOLS) and r.json()["tools"][0]["annotations"] == {"readOnlyHint": True}, r.text[:200])
+r = c.post("/api/mcp/test", json={"name": "mock", "url": MCP_URL, "auth": True, "auth_token": "Bearer t0k"})
+check("MCP 測試連線 API：認證開關 + token（瀏覽器模式）", r.json().get("ok") is True, r.text[:300])
+r = c.post("/api/mcp/test", json={"name": "mock", "url": MCP_URL, "auth": False, "headers": MCP_HDR})
+check("MCP 測試連線 API：關閉認證就不送 Authorization", r.json().get("ok") is False and "401" in r.json().get("error", ""), r.text[:300])
 r = c.post("/api/mcp/test", json={"name": "s", "url": "http://x", "transport": "stdio"})
 check("MCP API 拒絕 stdio", r.status_code == 400 and "stdio" in r.json()["detail"])
 r = c.post("/api/skills/upload", files={"file": ("p.zip", ZIP_BYTES, "application/zip")})
@@ -1985,6 +2112,23 @@ r = c.patch(f"/api/mcp/{ms['id']}", json={"transport": "streamable_http", "heade
 check("編輯 MCP 標頭留空＝保留", web.db.get_mcp(ms["id"])["headers"] == {"Authorization": "Bearer t0k"} and r.json()["server"]["transport"] == "streamable_http")
 check("測試已存的 MCP", c.post(f"/api/mcp/{ms['id']}/test").json()["ok"] is True)
 check("表單測試可沿用已存標頭", c.post("/api/mcp/test", json={"id": ms["id"], "name": "mock", "url": MCP_URL}).json()["ok"] is True)
+pub = [x for x in c.get("/api/mcp").json()["servers"] if x["id"] == ms["id"]][0]
+check("舊設定（標頭裡的 Authorization）顯示為已開啟認證、token 遮罩",
+      pub["has_auth"] is True and pub["auth_masked"].startswith("Bearer") and "t0k" not in pub["auth_masked"]
+      and pub["custom_headers"] == {})
+r = c.post("/api/mcp/test", json={"id": ms["id"], "name": "mock", "url": MCP_URL, "auth": True, "headers": {}})
+check("表單測試：勾認證、token 留空＝沿用已存 token（伺服器模式）", r.json()["ok"] is True, r.text[:300])
+r = c.post("/api/mcp/test", json={"id": ms["id"], "name": "mock", "url": MCP_URL, "auth": False})
+check("表單測試：取消認證就不送已存 token", r.json()["ok"] is False and "401" in r.json()["error"], r.text[:300])
+r = c.patch(f"/api/mcp/{ms['id']}", json={"auth": True, "auth_token": "", "headers": "X-Extra: 1"})
+check("編輯：token 留空保留、新增自訂標頭", web.db.get_mcp(ms["id"])["headers"] == {"X-Extra": "1", "Authorization": "Bearer t0k"}, web.db.get_mcp(ms["id"]))
+r = c.patch(f"/api/mcp/{ms['id']}", json={"auth": True, "auth_token": "Bearer t0k", "clear_headers": True})
+check("編輯：貼「Bearer xxx」不重複、可清除自訂標頭", web.db.get_mcp(ms["id"])["headers"] == {"Authorization": "Bearer t0k"}, web.db.get_mcp(ms["id"]))
+r = c.post("/api/mcp", json={"name": "mock2", "url": " " + MCP_URL + " ", "auth": True, "auth_token": "t0k"})
+ms2 = r.json()["server"]
+check("新增：認證開關 + token 存成 Authorization: Bearer", r.status_code == 201 and web.db.get_mcp(ms2["id"])["headers"] == {"Authorization": "Bearer t0k"}
+      and web.db.get_mcp(ms2["id"])["url"] == MCP_URL and c.post(f"/api/mcp/{ms2['id']}/test").json()["ok"] is True, r.text[:300])
+c.delete(f"/api/mcp/{ms2['id']}")
 r = c.post("/api/chat", json={"agent_id": "builtin", "message": '[[tool:mcp__mock__echo {"text": "伺服器"}]]'})
 check("伺服器模式 MCP 工具", "echo:伺服器" in [e for e in parse_sse(r.text) if e["type"] == "tool_result"][0]["output"])
 # ---- 伺服器模式：權限模式存在 session 列、「本對話都允許」寫進資料庫 ----
