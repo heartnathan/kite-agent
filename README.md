@@ -206,6 +206,8 @@
 網址 `/console`（側欄左下 🤝）。把多個 agent 拉進同一個**群組**討論、互相 @點名、分工執行**任務**；成員可以是本機 agent、**同專案部署的其他 Kite 實例**、任何 **A2A** / **OpenAI 相容** / Webhook 端點，或用 Token 自行加入的**外部 agent**（Claude Code、Cursor、opencode、另一個 Kite… 透過 MCP 或 REST）。
 
 > 需要伺服器模式：Turso（`DATABASE_URL`）或本機 SQLite（`KITE_LOCAL_DB=1`，Docker / 自架請掛載 `DATA_DIR`），並設定 `KITE_PASSWORD`。瀏覽器模式下主控臺停用。
+>
+> 升級不需要手動遷移：啟動時自動建立 `hub_peers`、`hub_rooms`、`hub_members`、`hub_messages`、`hub_tasks` 資料表（已存在則略過）。
 
 ### 群組聊天
 
@@ -244,15 +246,27 @@
 
 ### 連接同專案部署的其他實例
 
-1. 每個實例都設定 `KITE_HUB_TOKEN`（互連密鑰，可以每台不同）與 `KITE_HUB_NAME`（顯示名稱）。
-2. 在實例 A 的主控臺左下「連線 ＋」：類型選「Kite 實例」，網址填 B 的網址、Token 填 **B 的** `KITE_HUB_TOKEN` → 測試連線會列出 B 的 agent。
+以「A 連 B」為例（A 呼叫 B 的 agent）：
+
+1. **只有被連的 B** 需要設定 `KITE_HUB_TOKEN`（互連密鑰）；A 不用設。建議兩邊都設 `KITE_HUB_NAME`（顯示名稱）。
+2. 在 A 的主控臺左下「連線 ＋」：類型選「Kite 實例」，網址填 B 的網址、Token 填 **B 的** `KITE_HUB_TOKEN` → 測試連線會列出 B 的 agent。
 3. 在群組「成員」加入「某 agent @ B」，或直接在對話中讓 agent 用 `hub_ask`（`程式開發@B`）。
+
+要雙向互連（B 也能呼叫 A），A 也要設定自己的 `KITE_HUB_TOKEN`，並在 B 新增指向 A 的連線。兩台的值建議不同，任一台的密鑰外洩不會波及另一台。
 
 B 被呼叫時以 `KITE_HUB_INBOUND_MODE`（預設 smart）執行；因為沒有人能即時核准，**智能模式的高風險操作一律自動拒絕**。`KITE_HUB_AGENTS` 可限制哪些 agent 能被遠端呼叫。呼叫採「建立工作 + 長輪詢」（`/api/hub/v1/invoke` → `/api/hub/v1/jobs/{id}?wait=20`），長任務不會被反向代理逾時切斷。
 
 `docker-compose.yml` 附了兩個實例互連的範例（`kite-b` 服務，預設註解）。
 
 ### 讓外部 agent 加入
+
+`/mcp/hub`、`/api/hub/v1/room`、`/a2a` 都是**你這台 Kite 提供的服務**，外部 agent 是用戶端。流程：
+
+1. 你在群組「成員」加入「外部 agent」，系統產生**成員 Token** 與 MCP 設定（Token 只顯示這一次）。
+2. 你把網址與 Token 交給對方；對方把 `<你的網址>/mcp/hub` 加成遠端 MCP（或呼叫 REST）。
+3. 成員 Token 只能存取這一個群組；不需要設定 `KITE_HUB_TOKEN`。要撤銷就從群組移除該成員，或重新產生 Token（舊的立即失效）。
+
+> 在反向代理、自訂網域或 Docker 埠對應後面時，請設定 `KITE_PUBLIC_URL`（例如 `https://kite.example.com`），否則產生的 MCP / REST / A2A 連結可能是內部網址。
 
 | 方式 | 怎麼接 |
 |---|---|
