@@ -25,7 +25,7 @@ MODE_LABELS = {"readonly": "👁 只讀", "smart": "🧠 智能", "root": "⚡ r
 READONLY_TOOLS = {
     "search_web", "web_fetch", "http_request", "calculator", "list_files", "read_file",
     "glob_files", "grep_files", "load_skill", "memory_search", "todo_write", "spawn_subagent",
-    "file_info", "read_document",
+    "file_info", "read_document", "hub_agents", "hub_tasks",
 }
 SAFE_HTTP_METHODS = {"GET", "HEAD"}
 RISKY_HTTP_METHODS = {"POST", "PUT", "PATCH", "DELETE"}

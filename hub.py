@@ -1,0 +1,1693 @@
+"""Kite 協作主控臺（Hub）：多 agent 群組聊天、任務分派、跨實例 / 外部 agent 協作。
+
+只在伺服器模式（資料庫）啟用。核心概念：
+
+  Peer（連線）   另一個可呼叫的 agent 端點：
+                   kite    同專案部署的其他 Kite 實例（/api/hub/v1，Bearer = 對方的 KITE_HUB_TOKEN）
+                   a2a     任何支援 A2A 協定（JSON-RPC message/send）的 agent
+                   openai  任何 OpenAI 相容 Chat Completions 端點（當作純 LLM 成員）
+                   webhook 任意 HTTP 端點（POST JSON，回傳 {"reply": "..."}）
+  Room（群組）   多個成員的聊天室，發言模式：
+                   mention    點名制：@名稱 才回覆（群組只有一個 agent 時自動回覆）
+                   roundrobin 輪流：使用者每則訊息，所有 agent 依序發言（看得到前面的回覆）
+                   parallel   平行：所有 agent 同時各自回答
+                   moderated  主持人：由主持人 agent 決定下一位發言者，直到 END 或達上限
+                 所有模式下，agent 回覆中的 @名稱 會讓被點名者接著發言（受 max_turns 限制）。
+  Member（成員） local（本機 agent）、peer（Peer 上的 agent）、external（外部 agent 用成員 Token 自行加入，
+                 透過 MCP 或 REST 讀寫訊息、認領任務）
+  Task（任務）   指派給成員 / agent 的工作；支援相依（depends_on）、目標拆解（協調者規劃子任務並彙整）。
+
+對外協定（本實例也能被別人呼叫）：
+  /api/hub/v1/*       Kite 實例互連 + 外部 agent 的 REST
+  /mcp/hub            MCP 伺服器（Streamable HTTP，JSON 回應）：任何支援 MCP 的 agent 都能加入群組
+  /a2a + /.well-known/agent-card.json   A2A 協定
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+import httpx
+
+import agent as agent_mod
+import llm as llm_mod
+import tools as tools_mod
+from runctl import RUNS, ApprovalGate, Cancelled, CancelToken, RunLog
+
+# ---------------------------------------------------------------- 設定
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+HUB_TOKEN = os.environ.get("KITE_HUB_TOKEN", "").strip()
+HUB_NAME = os.environ.get("KITE_HUB_NAME", "").strip()
+PUBLIC_URL = os.environ.get("KITE_PUBLIC_URL", "").strip().rstrip("/")
+MAX_DEPTH = _env_int("KITE_HUB_MAX_DEPTH", 3)
+CONTEXT_MSGS = _env_int("KITE_HUB_CONTEXT_MSGS", 30)
+CONTEXT_CHARS = _env_int("KITE_HUB_CONTEXT_CHARS", 60000)
+TASK_WORKERS = _env_int("KITE_HUB_TASK_WORKERS", 4)
+DEFAULT_MAX_TURNS = _env_int("KITE_HUB_MAX_TURNS", 6)
+JOB_TTL = 3600
+PEER_HTTP_TIMEOUT = float(os.environ.get("KITE_HUB_PEER_TIMEOUT_SEC", "60") or 60)
+# 遠端（其他實例 / A2A / MCP）呼叫本機 agent 時的權限模式；沒人能即時核准，智能模式的高風險操作一律拒絕
+INBOUND_MODE = (os.environ.get("KITE_HUB_INBOUND_MODE", "smart").strip().lower() or "smart")
+if INBOUND_MODE not in ("readonly", "smart", "root"):
+    INBOUND_MODE = "smart"
+# 允許遠端呼叫的本機 agent（id 或名稱，逗號分隔；空 = 全部）
+EXPOSED_AGENTS = [x.strip() for x in (os.environ.get("KITE_HUB_AGENTS") or "").split(",") if x.strip()]
+DEFAULT_AGENT = os.environ.get("KITE_HUB_DEFAULT_AGENT", "").strip() or "builtin"
+
+ROOM_MODES = ("mention", "roundrobin", "parallel", "moderated")
+PEER_KINDS = ("kite", "a2a", "openai", "webhook")
+MEMBER_KINDS = ("local", "peer", "external")
+TASK_STATUSES = ("pending", "running", "waiting", "done", "failed", "cancelled")
+PASS_RE = re.compile(r"^\s*\[?\s*PASS\s*\]?\s*[。.]?\s*$", re.I)
+ALL_RE = re.compile(r"@(all|所有人|全體|大家)(?![\w])", re.I)
+COLLAB_DIR = "協作"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS hub_peers (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, url TEXT NOT NULL,
+    token TEXT DEFAULT '', config TEXT DEFAULT '{}', enabled INTEGER DEFAULT 1,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_rooms (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, topic TEXT DEFAULT '', mode TEXT DEFAULT 'mention',
+    max_turns INTEGER DEFAULT 6, config TEXT DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_members (
+    id TEXT PRIMARY KEY, room_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT DEFAULT '',
+    peer_id TEXT DEFAULT '', name TEXT NOT NULL, avatar TEXT DEFAULT '', role TEXT DEFAULT '',
+    config TEXT DEFAULT '{}', token_hash TEXT DEFAULT '', position INTEGER DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_hub_members_room ON hub_members(room_id);
+CREATE TABLE IF NOT EXISTS hub_messages (
+    id TEXT PRIMARY KEY, room_id TEXT NOT NULL, seq INTEGER NOT NULL, sender_id TEXT DEFAULT '',
+    sender_name TEXT NOT NULL, sender_kind TEXT DEFAULT 'user', content TEXT NOT NULL,
+    mentions TEXT DEFAULT '[]', task_id TEXT DEFAULT '', status TEXT DEFAULT 'ok', created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_hub_messages_room ON hub_messages(room_id, seq);
+CREATE TABLE IF NOT EXISTS hub_tasks (
+    id TEXT PRIMARY KEY, room_id TEXT DEFAULT '', parent_id TEXT DEFAULT '', title TEXT NOT NULL,
+    description TEXT DEFAULT '', assignee TEXT DEFAULT '', assignee_name TEXT DEFAULT '',
+    status TEXT DEFAULT 'pending', result TEXT DEFAULT '', depends_on TEXT DEFAULT '[]',
+    created_by TEXT DEFAULT '', run_id TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    max_mode TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_hub_tasks_room ON hub_tasks(room_id);
+"""
+
+
+_MODE_RANK = {"readonly": 0, "smart": 1, "root": 2}
+
+
+def cap_mode(mode, cap):
+    """權限上限：回傳 mode 與 cap 中較低的一個（cap 空 = 不限制）。被呼叫者不能比呼叫者權限高。"""
+    mode = mode if mode in _MODE_RANK else "smart"
+    if not cap or cap not in _MODE_RANK:
+        return mode
+    return mode if _MODE_RANK[mode] <= _MODE_RANK[cap] else cap
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def _j(v, default):
+    if isinstance(v, (dict, list)):
+        return v
+    try:
+        out = json.loads(v or "")
+        return out if isinstance(out, type(default)) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def hash_token(tok: str) -> str:
+    return hashlib.sha256(("kite-hub:" + (tok or "")).encode()).hexdigest()
+
+
+def mask(tok: str) -> str:
+    tok = tok or ""
+    return "" if not tok else ("••••" if len(tok) < 12 else tok[:4] + "…" + tok[-4:])
+
+
+def _clip(text: str, n: int) -> str:
+    text = text or ""
+    return text if len(text) <= n else text[:n] + f"…（已截斷，原長 {len(text)} 字）"
+
+
+def extract_json(text: str):
+    """從模型輸出取出第一個 JSON 陣列 / 物件（容忍 ```json 包裝與前後說明）。"""
+    text = text or ""
+    m = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)
+    cands = [m.group(1)] if m else []
+    cands.append(text)
+    for c in cands:
+        for opener, closer in (("[", "]"), ("{", "}")):
+            i, k = c.find(opener), c.rfind(closer)
+            if i != -1 and k > i:
+                try:
+                    return json.loads(c[i:k + 1])
+                except ValueError:
+                    continue
+    return None
+
+
+class DenyGate:
+    """沒有人能即時核准時（遠端呼叫 / 背景任務）：智能模式的高風險操作直接拒絕。"""
+
+    def __init__(self, emit):
+        self.emit = emit
+
+    def is_remembered(self, category):
+        return False
+
+    def request(self, call_id, tool, arguments, reason, category, **extra):
+        self.emit({"type": "notice", "level": "warn",
+                   "text": f"協作任務沒有人可即時核准，已自動拒絕高風險操作：{tool}（{reason}）"})
+        return False
+
+    def resolve(self, *a, **k):
+        return False
+
+    def pending(self):
+        return []
+
+
+class HubStore(agent_mod.Store):
+    """協作回合：訊息不落地（群組訊息另存），長期記憶與資料庫共用。"""
+
+    def __init__(self, db, emit):
+        super().__init__(emit)
+        self.db = db
+
+    def list_memories(self):
+        return self.db.list_memories()
+
+    def save_memory(self, content, tags=""):
+        m = self.db.add_memory(content, tags)
+        self.emit({"type": "memory_saved", "memory": m})
+        return m
+
+    def delete_memory(self, mid):
+        ok = self.db.delete_memory(mid)
+        if ok:
+            self.emit({"type": "memory_deleted", "id": mid})
+        return ok
+
+
+class HubError(Exception):
+    def __init__(self, msg, status=400):
+        super().__init__(msg)
+        self.status = status
+
+
+# ---------------------------------------------------------------- Hub
+
+
+class Hub:
+    def __init__(self, db, *, workspace, disabled, url_check, folder_skills=None,
+                 file_url=None, version=""):
+        self.db = db
+        self.workspace = workspace
+        self.disabled = dict(disabled or {})
+        self.url_check = url_check
+        self.folder_skills = folder_skills or []
+        self.file_url = file_url
+        self.version = version
+        self.token = HUB_TOKEN
+        self._lock = threading.RLock()
+        self._cv = threading.Condition(self._lock)
+        self._ver = 0
+        self._seq_lock = threading.Lock()
+        self._queues: dict[str, list] = {}       # room_id -> 待處理的觸發訊息
+        self._workers: set[str] = set()          # 有 worker 執行中的 room
+        self._room_cancel: dict[str, CancelToken] = {}
+        self.activity: dict[str, dict] = {}      # room_id -> {member_id: {...}}
+        self._task_cancel: dict[str, CancelToken] = {}
+        self._task_sem = threading.Semaphore(max(1, TASK_WORKERS))
+        self.jobs: dict[str, dict] = {}          # 遠端呼叫本機 agent 的工作
+        self._peer_cards: dict[str, dict] = {}
+        self._init_schema()
+        self._recover()
+
+    # ---------- 基礎 ----------
+    def _init_schema(self):
+        for stmt in [s.strip() for s in SCHEMA.split(";") if s.strip()]:
+            self.db.execute(stmt)
+        try:      # 舊資料表補欄位：任務的權限上限（建立者的權限，不能提權）
+            self.db.execute("ALTER TABLE hub_tasks ADD COLUMN max_mode TEXT DEFAULT ''")
+        except Exception:  # noqa: BLE001  欄位已存在
+            pass
+
+    def _recover(self):
+        """重新啟動後：執行中的任務已中斷，標記為失敗（可重試）。"""
+        self.db.execute("UPDATE hub_tasks SET status='failed', result=?, updated_at=? WHERE status='running'",
+                        ("（伺服器重新啟動，任務中斷；可按重試）", _now()))
+
+    def bump(self):
+        with self._cv:
+            self._ver += 1
+            self._cv.notify_all()
+
+    @property
+    def version_counter(self) -> int:
+        return self._ver
+
+    def wait_change(self, since: int, timeout: float) -> int:
+        deadline = time.time() + max(0.0, timeout)
+        with self._cv:
+            while self._ver <= since:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                self._cv.wait(min(left, 5.0))
+            return self._ver
+
+    def public_name(self) -> str:
+        return HUB_NAME or "Kite"
+
+    # ---------- Peers ----------
+    @staticmethod
+    def _peer_row(r):
+        r = dict(r)
+        r["config"] = _j(r.get("config"), {})
+        r["enabled"] = bool(r.get("enabled", 1))
+        return r
+
+    def public_peer(self, p):
+        out = {k: v for k, v in p.items() if k != "token"}
+        out["token_masked"] = mask(p.get("token"))
+        out["has_token"] = bool(p.get("token"))
+        card = self._peer_cards.get(p["id"])
+        if card:
+            out["card"] = card
+        return out
+
+    def list_peers(self):
+        return [self._peer_row(r) for r in self.db.query("SELECT * FROM hub_peers ORDER BY created_at")]
+
+    def get_peer(self, pid):
+        rows = self.db.query("SELECT * FROM hub_peers WHERE id = ? OR name = ?", (pid, pid))
+        return self._peer_row(rows[0]) if rows else None
+
+    def save_peer(self, data: dict, pid: str | None = None):
+        kind = str(data.get("kind") or (self.get_peer(pid) or {}).get("kind") or "kite").strip()
+        if kind not in PEER_KINDS:
+            raise HubError(f"不支援的類型：{kind}（可用：{', '.join(PEER_KINDS)}）")
+        now = _now()
+        if pid:
+            cur = self.get_peer(pid)
+            if not cur:
+                raise HubError("連線不存在", 404)
+            name = str(data.get("name") or cur["name"]).strip()[:64]
+            url = str(data.get("url") or cur["url"]).strip()
+            token = cur["token"]
+            if data.get("clear_token"):
+                token = ""
+            elif data.get("token"):
+                token = str(data["token"]).strip()
+            cfg = {**cur["config"], **(data.get("config") or {})}
+            enabled = cur["enabled"] if data.get("enabled") is None else bool(data["enabled"])
+            self._check_url(url)
+            self.db.execute("UPDATE hub_peers SET name=?, kind=?, url=?, token=?, config=?, enabled=?, updated_at=? "
+                            "WHERE id=?", (name, kind, url, token, json.dumps(cfg, ensure_ascii=False),
+                                           int(enabled), now, cur["id"]))
+            self._peer_cards.pop(cur["id"], None)
+            pid = cur["id"]
+        else:
+            name = str(data.get("name") or "").strip()[:64]
+            url = str(data.get("url") or "").strip()
+            if not name or not url:
+                raise HubError("名稱與網址都必填")
+            if self.get_peer(name):
+                raise HubError("名稱已存在")
+            self._check_url(url)
+            pid = _id("peer")
+            self.db.execute("INSERT INTO hub_peers (id, name, kind, url, token, config, enabled, created_at, updated_at) "
+                            "VALUES (?,?,?,?,?,?,?,?,?)",
+                            (pid, name, kind, url, str(data.get("token") or "").strip(),
+                             json.dumps(data.get("config") or {}, ensure_ascii=False), 1, now, now))
+        self.bump()
+        return self.get_peer(pid)
+
+    def delete_peer(self, pid):
+        p = self.get_peer(pid)
+        if not p:
+            return False
+        self.db.execute("DELETE FROM hub_peers WHERE id = ?", (p["id"],))
+        self.db.execute("DELETE FROM hub_members WHERE peer_id = ?", (p["id"],))
+        self.bump()
+        return True
+
+    def _check_url(self, url):
+        if not re.match(r"^https?://", url or "", re.I):
+            raise HubError("網址必須是 http(s)://")
+        if self.url_check:
+            try:
+                self.url_check(url)
+            except Exception as exc:  # noqa: BLE001
+                raise HubError(f"網址被封鎖：{exc}")
+
+    def _client(self, timeout=None):
+        return httpx.Client(timeout=httpx.Timeout(timeout or PEER_HTTP_TIMEOUT, connect=15.0),
+                            follow_redirects=False, trust_env=False,
+                            headers={"User-Agent": f"KiteHub/{self.version}"})
+
+    def test_peer(self, pid) -> dict:
+        p = self.get_peer(pid)
+        if not p:
+            raise HubError("連線不存在", 404)
+        kind, url = p["kind"], p["url"].rstrip("/")
+        self._check_url(url)
+        try:
+            with self._client(30) as c:
+                if kind == "kite":
+                    r = c.get(url + "/api/hub/v1/card", headers=self._peer_headers(p))
+                    if r.status_code != 200:
+                        raise HubError(f"HTTP {r.status_code}：{r.text[:200]}")
+                    card = r.json()
+                elif kind == "a2a":
+                    card = self._a2a_card(c, p)
+                elif kind == "openai":
+                    models = llm_mod.list_models({"base_url": url, "api_key": p["token"]}, timeout=30)
+                    card = {"name": p["name"], "models": models[:200],
+                            "agents": [{"id": p["config"].get("model") or "", "name": p["config"].get("model") or "（未指定模型）"}]}
+                else:
+                    card = {"name": p["name"], "agents": [{"id": "", "name": p["name"]}]}
+        except HubError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise HubError(f"連線失敗：{exc}", 502)
+        self._peer_cards[p["id"]] = card
+        self.bump()
+        return card
+
+    def _peer_headers(self, p, depth: int = 0) -> dict:
+        h = {"Content-Type": "application/json", "X-Kite-Hub-Depth": str(depth),
+             "X-Kite-Hub-From": self.public_name()}
+        if p.get("token"):
+            h["Authorization"] = "Bearer " + p["token"]
+        for k, v in (p["config"].get("headers") or {}).items():
+            if isinstance(k, str) and isinstance(v, str) and k.lower() not in ("host", "content-length"):
+                h[k] = v
+        return h
+
+    def _a2a_card(self, c, p) -> dict:
+        url = p["url"].rstrip("/")
+        cands = [url] if url.endswith(".json") else [url + "/.well-known/agent-card.json",
+                                                      url + "/.well-known/agent.json"]
+        last = ""
+        for u in cands:
+            self._check_url(u)
+            r = c.get(u, headers={k: v for k, v in self._peer_headers(p).items() if k == "Authorization"})
+            if r.status_code == 200:
+                try:
+                    card = r.json()
+                except ValueError:
+                    last = "agent card 不是 JSON"
+                    continue
+                rpc = card.get("url") or url
+                cfg = dict(p["config"])
+                if cfg.get("rpc_url") != rpc:
+                    cfg["rpc_url"] = rpc
+                    self.db.execute("UPDATE hub_peers SET config=? WHERE id=?",
+                                    (json.dumps(cfg, ensure_ascii=False), p["id"]))
+                skills = card.get("skills") or []
+                card["agents"] = [{"id": s.get("id", ""), "name": s.get("name") or s.get("id", ""),
+                                   "description": s.get("description", "")} for s in skills] or \
+                                 [{"id": "", "name": card.get("name") or p["name"]}]
+                return card
+            last = f"HTTP {r.status_code}"
+        raise HubError(f"找不到 A2A agent card（{last}）")
+
+    # ---------- 可呼叫目標 ----------
+    def local_agents(self, exposed_only=False):
+        out = []
+        for a in self.db.list_agents():
+            if exposed_only and not self.agent_exposed(a):
+                continue
+            out.append({"id": a["id"], "name": a["name"], "avatar": a.get("avatar") or "🤖",
+                        "description": a.get("description") or ""})
+        return out
+
+    def agent_exposed(self, a) -> bool:
+        return not EXPOSED_AGENTS or a["id"] in EXPOSED_AGENTS or a["name"] in EXPOSED_AGENTS
+
+    def targets(self) -> dict:
+        peers = []
+        for p in self.list_peers():
+            pp = self.public_peer(p)
+            pp["agents"] = (self._peer_cards.get(p["id"]) or {}).get("agents") or []
+            peers.append(pp)
+        return {"local": self.local_agents(), "peers": peers}
+
+    def resolve_target(self, spec: str, room_id: str = "") -> dict:
+        """把「名稱」「agent@連線」「成員 id」解析成可呼叫目標。"""
+        spec = str(spec or "").strip().lstrip("@")
+        if not spec:
+            raise HubError("沒有指定對象")
+        if room_id:
+            for m in self.members(room_id):
+                if spec in (m["id"], m["name"]):
+                    return {"kind": "member", "member": m, "name": m["name"]}
+        a = self.db.find_agent(spec)
+        if a:
+            return {"kind": "local", "agent_ref": a["id"], "name": a["name"]}
+        if "@" in spec:
+            ag, _, pname = spec.rpartition("@")
+            p = self.get_peer(pname)
+            if p:
+                return {"kind": "peer", "peer": p, "ref": ag, "name": f"{ag or p['name']}@{p['name']}"}
+        p = self.get_peer(spec)
+        if p:
+            return {"kind": "peer", "peer": p, "ref": p["config"].get("agent") or "", "name": p["name"]}
+        raise HubError(f"找不到對象：{spec}（可用本機 agent 名稱、群組成員名稱、或 agent@連線名稱）", 404)
+
+    # ---------- 呼叫 ----------
+    def run_local(self, agent_ref: str, prompt: str, *, cancel: CancelToken | None = None,
+                  extra_system: str = "", permission_mode: str | None = None,
+                  interactive: bool = False, depth: int = 0, room_id: str = "",
+                  member_id: str = "", on_run=None, no_tools: bool = False,
+                  model: str = "", provider_id: str = "", max_mode: str | None = None) -> dict:
+        a = self.db.find_agent(agent_ref or "builtin")
+        if not a:
+            return {"ok": False, "content": f"找不到本機 agent：{agent_ref}", "status": "error"}
+        a = dict(a)
+        if extra_system:
+            a["system_prompt"] = (a.get("system_prompt") or "").rstrip() + "\n\n" + extra_system.strip()
+        if no_tools:
+            a["enabled_tools"] = []
+            a["max_iterations"] = 1
+        provider, mdl = agent_mod.resolve_default(self.db)
+        if provider_id:
+            provider = self.db.get_provider(provider_id) or provider
+        if model:
+            mdl = model
+        cancel = cancel or CancelToken()
+        mode = cap_mode(permission_mode or a.get("default_permission_mode") or "smart", max_mode)
+        run_id = f"run_{uuid.uuid4().hex[:16]}"
+        log = RunLog(run_id, None)
+        log.append({"type": "run_started", "run_id": run_id, "hub": True, "agent": a["name"],
+                    "model": mdl or "", "permission_mode": mode, "room_id": room_id})
+        if mode == "smart":
+            gate = ApprovalGate(run_id, log.append, cancel) if interactive else DenyGate(log.append)
+        else:
+            gate = None
+        RUNS.add(run_id, cancel, gate if isinstance(gate, ApprovalGate) else None, log)
+        RUNS.start_reaper()
+        if on_run:
+            try:
+                on_run(run_id)
+            except Exception:  # noqa: BLE001
+                pass
+        cwd = self.room_dir(room_id) if room_id else ""
+        try:
+            skills = {s["name"]: s for s in self.folder_skills}
+            for s in self.db.list_skills():
+                skills[s["name"]] = s
+            res = agent_mod.run_agent(
+                provider=provider, model=mdl, agent=a, history=[], user_message=prompt,
+                store=HubStore(self.db, log.append), emit=log.append, cancel=cancel,
+                skills=list(skills.values()), mcp_servers=[] if no_tools else self.db.list_mcp(),
+                workspace=self.workspace, disabled=self.disabled, find_agent=self.db.find_agent,
+                file_url=self.file_url, url_check=self.url_check, permission_mode=mode,
+                approval_gate=gate, workspace_cwd=cwd,
+                hub_ctx={"hub": self, "room_id": room_id, "member_id": member_id, "depth": depth})
+        except Cancelled:
+            res = {"ok": False, "content": "（已停止）", "status": "cancelled"}
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "content": f"內部錯誤：{exc}", "status": "error"}
+        finally:
+            RUNS.remove(run_id)
+            log.append({"type": "stream_end", "run_id": run_id})
+            log.finish()
+        res["run_id"] = run_id
+        if cancel.is_set():
+            res["status"] = "cancelled"
+            res["ok"] = False
+        return res
+
+    def call_peer(self, p: dict, ref: str, prompt: str, *, instructions: str = "",
+                  cancel: CancelToken | None = None, depth: int = 0, sender: str = "",
+                  room_name: str = "") -> dict:
+        if not p.get("enabled", True):
+            return {"ok": False, "content": f"連線「{p['name']}」已停用", "status": "error"}
+        if depth + 1 > MAX_DEPTH:
+            return {"ok": False, "content": f"協作呼叫層數已達上限（{MAX_DEPTH}）", "status": "error"}
+        cancel = cancel or CancelToken()
+        try:
+            self._check_url(p["url"])
+            kind = p["kind"]
+            if kind == "kite":
+                return self._call_kite(p, ref, prompt, instructions, cancel, depth, sender, room_name)
+            if kind == "a2a":
+                return self._call_a2a(p, ref, prompt, instructions, cancel, depth)
+            if kind == "openai":
+                return self._call_openai(p, ref, prompt, instructions, cancel)
+            return self._call_webhook(p, ref, prompt, instructions, depth, sender, room_name)
+        except Cancelled:
+            return {"ok": False, "content": "（已停止）", "status": "cancelled"}
+        except HubError as exc:
+            return {"ok": False, "content": str(exc), "status": "error"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "content": f"呼叫「{p['name']}」失敗：{exc}", "status": "error"}
+
+    def _call_kite(self, p, ref, prompt, instructions, cancel, depth, sender, room_name):
+        base = p["url"].rstrip("/")
+        h = self._peer_headers(p, depth + 1)
+        with self._client() as c:
+            r = c.post(base + "/api/hub/v1/invoke?wait=20", headers=h,
+                       json={"agent": ref or "", "message": prompt, "instructions": instructions,
+                             "sender": sender, "room": room_name, "depth": depth + 1})
+            if r.status_code != 200:
+                raise HubError(f"「{p['name']}」回應 HTTP {r.status_code}：{r.text[:300]}")
+            job = r.json()
+            jid = job.get("job_id")
+            while job.get("status") in ("queued", "running"):
+                if cancel.is_set():
+                    try:
+                        c.post(f"{base}/api/hub/v1/jobs/{jid}/cancel", headers=h)
+                    except httpx.HTTPError:
+                        pass
+                    raise Cancelled()
+                try:
+                    r = c.get(f"{base}/api/hub/v1/jobs/{jid}?wait=20", headers=h)
+                except httpx.TimeoutException:
+                    continue
+                if r.status_code != 200:
+                    raise HubError(f"查詢「{p['name']}」工作失敗：HTTP {r.status_code}")
+                job = r.json()
+        ok = job.get("status") == "done"
+        return {"ok": ok, "content": job.get("reply") or job.get("error") or "", "status": "ok" if ok else "error",
+                "agent": job.get("agent", "")}
+
+    def _call_openai(self, p, ref, prompt, instructions, cancel):
+        model = ref or p["config"].get("model") or ""
+        if not model:
+            raise HubError(f"連線「{p['name']}」沒有指定模型")
+        msgs = []
+        sysmsg = "\n\n".join(x for x in (p["config"].get("system_prompt") or "", instructions) if x)
+        if sysmsg:
+            msgs.append({"role": "system", "content": sysmsg})
+        msgs.append({"role": "user", "content": prompt})
+        text = ""
+        for ev in llm_mod.chat_stream({"base_url": p["url"], "api_key": p["token"]}, model, msgs,
+                                      temperature=p["config"].get("temperature"), cancel=cancel):
+            if ev["type"] == "delta":
+                text += ev["content"]
+            if cancel.is_set():
+                raise Cancelled()
+        return {"ok": True, "content": text, "status": "ok"}
+
+    def _call_webhook(self, p, ref, prompt, instructions, depth, sender, room_name):
+        with self._client() as c:
+            r = c.post(p["url"], headers=self._peer_headers(p, depth + 1),
+                       json={"agent": ref, "message": prompt, "instructions": instructions,
+                             "sender": sender, "room": room_name, "depth": depth + 1})
+        if r.status_code >= 400:
+            raise HubError(f"Webhook 回應 HTTP {r.status_code}：{r.text[:300]}")
+        try:
+            data = r.json()
+        except ValueError:
+            return {"ok": True, "content": r.text, "status": "ok"}
+        if isinstance(data, dict):
+            for k in ("reply", "content", "text", "output", "message"):
+                if isinstance(data.get(k), str):
+                    return {"ok": True, "content": data[k], "status": "ok"}
+        return {"ok": True, "content": json.dumps(data, ensure_ascii=False), "status": "ok"}
+
+    @staticmethod
+    def a2a_text(obj) -> str:
+        """從 A2A 的 Message / Task 取出文字。"""
+        if not isinstance(obj, dict):
+            return ""
+
+        def parts_text(parts):
+            out = []
+            for pt in parts or []:
+                if not isinstance(pt, dict):
+                    continue
+                if pt.get("kind", pt.get("type")) in ("text", None) and isinstance(pt.get("text"), str):
+                    out.append(pt["text"])
+                elif pt.get("kind") == "data" and pt.get("data") is not None:
+                    out.append(json.dumps(pt["data"], ensure_ascii=False))
+            return "\n".join(out)
+
+        if obj.get("kind") == "message" or "parts" in obj:
+            return parts_text(obj.get("parts"))
+        texts = [parts_text(a.get("parts")) for a in obj.get("artifacts") or [] if isinstance(a, dict)]
+        texts = [t for t in texts if t]
+        if texts:
+            return "\n\n".join(texts)
+        st = (obj.get("status") or {}).get("message")
+        return parts_text((st or {}).get("parts")) if isinstance(st, dict) else ""
+
+    def _call_a2a(self, p, ref, prompt, instructions, cancel, depth):
+        rpc = p["config"].get("rpc_url")
+        with self._client() as c:
+            if not rpc:
+                rpc = self._a2a_card(c, p).get("url") or p["url"]
+            self._check_url(rpc)
+            h = self._peer_headers(p, depth + 1)
+            text = (instructions + "\n\n" + prompt) if instructions else prompt
+            msg = {"role": "user", "kind": "message", "messageId": uuid.uuid4().hex,
+                   "parts": [{"kind": "text", "text": text}]}
+            if ref:
+                msg["metadata"] = {"skill": ref, "agent": ref}
+            body = {"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": "message/send",
+                    "params": {"message": msg, "configuration": {"blocking": True,
+                                                                  "acceptedOutputModes": ["text/plain", "text"]}}}
+            r = c.post(rpc, headers=h, json=body, timeout=httpx.Timeout(None, connect=15.0))
+            data = r.json()
+            if data.get("error"):
+                raise HubError(f"A2A 錯誤：{data['error'].get('message')}")
+            res = data.get("result") or {}
+            while res.get("kind") == "task" and (res.get("status") or {}).get("state") in (
+                    "submitted", "working", "unknown"):
+                if cancel.wait(2.0):
+                    try:
+                        c.post(rpc, headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tasks/cancel",
+                                                     "params": {"id": res.get("id")}})
+                    except httpx.HTTPError:
+                        pass
+                    raise Cancelled()
+                r = c.post(rpc, headers=h, json={"jsonrpc": "2.0", "id": uuid.uuid4().hex,
+                                                 "method": "tasks/get", "params": {"id": res.get("id")}})
+                res = r.json().get("result") or res
+            state = (res.get("status") or {}).get("state", "completed") if res.get("kind") == "task" else "completed"
+            text = self.a2a_text(res)
+            ok = state in ("completed", "input-required")
+            return {"ok": ok, "content": text or f"（A2A 任務狀態：{state}）", "status": "ok" if ok else "error"}
+
+    def invoke(self, target: dict, prompt: str, *, cancel=None, depth=0, room_id="",
+               interactive=False, on_run=None, sender="", extra_role="", max_mode=None) -> dict:
+        """呼叫一個解析好的目標（resolve_target 的結果）。"""
+        if depth > MAX_DEPTH:
+            return {"ok": False, "content": f"協作呼叫層數已達上限（{MAX_DEPTH}）", "status": "error"}
+        kind = target["kind"]
+        if kind == "member":
+            m = target["member"]
+            role = "\n\n".join(x for x in (m.get("role") or "", extra_role) if x)
+            cfg = m.get("config") or {}
+            if m["kind"] == "local":
+                return self.run_local(m["ref"], prompt, cancel=cancel, extra_system=self._role_block(m, role),
+                                      permission_mode=cfg.get("permission_mode") or None,
+                                      interactive=interactive, depth=depth, room_id=m["room_id"],
+                                      member_id=m["id"], on_run=on_run, model=cfg.get("model") or "",
+                                      provider_id=cfg.get("provider_id") or "", max_mode=max_mode)
+            if m["kind"] == "peer":
+                p = self.get_peer(m["peer_id"])
+                if not p:
+                    return {"ok": False, "content": "這個成員的連線已被刪除", "status": "error"}
+                room = self.get_room(m["room_id"]) or {}
+                return self.call_peer(p, m["ref"], prompt, instructions=self._role_block(m, role),
+                                      cancel=cancel, depth=depth, sender=sender, room_name=room.get("name", ""))
+            return {"ok": False, "content": f"{m['name']} 是外部成員，需由它自行透過 MCP / REST 回覆",
+                    "status": "external"}
+        if kind == "local":
+            return self.run_local(target["agent_ref"], prompt, cancel=cancel, extra_system=extra_role,
+                                  interactive=interactive, depth=depth, room_id=room_id, on_run=on_run,
+                                  max_mode=max_mode)
+        return self.call_peer(target["peer"], target.get("ref", ""), prompt, instructions=extra_role,
+                              cancel=cancel, depth=depth, sender=sender)
+
+    @staticmethod
+    def _role_block(m, role) -> str:
+        return f"## 你在協作群組中的角色\n你的名字是「{m['name']}」。" + (f"\n{role}" if role else "")
+
+    # ---------- Rooms ----------
+    @staticmethod
+    def _room_row(r):
+        r = dict(r)
+        r["config"] = _j(r.get("config"), {})
+        return r
+
+    def list_rooms(self):
+        rooms = [self._room_row(r) for r in self.db.query("SELECT * FROM hub_rooms ORDER BY updated_at DESC")]
+        counts = {r["room_id"]: r["n"] for r in self.db.query(
+            "SELECT room_id, COUNT(*) AS n FROM hub_members GROUP BY room_id")}
+        for r in rooms:
+            r["member_count"] = counts.get(r["id"], 0)
+            r["busy"] = r["id"] in self._workers
+        return rooms
+
+    def get_room(self, rid):
+        rows = self.db.query("SELECT * FROM hub_rooms WHERE id = ?", (rid,))
+        return self._room_row(rows[0]) if rows else None
+
+    def find_room(self, ref):
+        r = self.get_room(ref)
+        if r:
+            return r
+        rows = self.db.query("SELECT * FROM hub_rooms WHERE name = ? ORDER BY created_at LIMIT 1", (ref,))
+        return self._room_row(rows[0]) if rows else None
+
+    def save_room(self, data: dict, rid: str | None = None):
+        now = _now()
+        mode = data.get("mode")
+        if mode is not None and mode not in ROOM_MODES:
+            raise HubError(f"發言模式只能是：{', '.join(ROOM_MODES)}")
+        mt = data.get("max_turns")
+        if mt is not None:
+            mt = max(1, min(int(mt), 50))
+        if rid:
+            cur = self.get_room(rid)
+            if not cur:
+                raise HubError("群組不存在", 404)
+            cfg = {**cur["config"], **(data.get("config") or {})}
+            self.db.execute("UPDATE hub_rooms SET name=?, topic=?, mode=?, max_turns=?, config=?, updated_at=? WHERE id=?",
+                            (str(data.get("name") or cur["name"])[:80],
+                             cur["topic"] if data.get("topic") is None else str(data["topic"])[:4000],
+                             mode or cur["mode"], mt or cur["max_turns"],
+                             json.dumps(cfg, ensure_ascii=False), now, rid))
+        else:
+            name = str(data.get("name") or "").strip()[:80]
+            if not name:
+                raise HubError("群組名稱必填")
+            rid = _id("room")
+            self.db.execute("INSERT INTO hub_rooms (id, name, topic, mode, max_turns, config, created_at, updated_at) "
+                            "VALUES (?,?,?,?,?,?,?,?)",
+                            (rid, name, str(data.get("topic") or "")[:4000], mode or "mention",
+                             mt or DEFAULT_MAX_TURNS, json.dumps(data.get("config") or {}, ensure_ascii=False),
+                             now, now))
+            for a in data.get("agents") or []:
+                try:
+                    self.add_member(rid, {"kind": "local", "ref": a})
+                except HubError:
+                    pass
+        self.bump()
+        return self.get_room(rid)
+
+    def delete_room(self, rid):
+        self.stop_room(rid)
+        for t in ("hub_members", "hub_messages"):
+            self.db.execute(f"DELETE FROM {t} WHERE room_id = ?", (rid,))
+        self.db.execute("DELETE FROM hub_tasks WHERE room_id = ?", (rid,))
+        n = self.db.execute("DELETE FROM hub_rooms WHERE id = ?", (rid,))
+        self.bump()
+        return bool(n)
+
+    def room_dir(self, rid) -> str:
+        room = self.get_room(rid)
+        if not room or not self.workspace:
+            return ""
+        name = tools_mod.clean_folder_name(room["name"], "群組")
+        rel = f"{tools_mod.PROJ_DIR}/{COLLAB_DIR}/{name}·{rid[-8:]}"
+        try:
+            os.makedirs(os.path.join(self.workspace, rel), exist_ok=True)
+        except OSError:
+            return ""
+        return rel
+
+    # ---------- Members ----------
+    @staticmethod
+    def _member_row(r):
+        r = dict(r)
+        r["config"] = _j(r.get("config"), {})
+        r["has_token"] = bool(r.pop("token_hash", ""))
+        return r
+
+    def members(self, rid):
+        return [self._member_row(r) for r in self.db.query(
+            "SELECT * FROM hub_members WHERE room_id = ? ORDER BY position, created_at", (rid,))]
+
+    def get_member(self, mid):
+        rows = self.db.query("SELECT * FROM hub_members WHERE id = ?", (mid,))
+        return self._member_row(rows[0]) if rows else None
+
+    def member_by_token(self, tok: str):
+        if not tok:
+            return None
+        rows = self.db.query("SELECT * FROM hub_members WHERE token_hash = ?", (hash_token(tok),))
+        return self._member_row(rows[0]) if rows else None
+
+    def add_member(self, rid, data: dict) -> dict:
+        room = self.get_room(rid)
+        if not room:
+            raise HubError("群組不存在", 404)
+        kind = str(data.get("kind") or "local")
+        if kind not in MEMBER_KINDS:
+            raise HubError(f"成員類型只能是：{', '.join(MEMBER_KINDS)}")
+        ref, peer_id = str(data.get("ref") or "").strip(), ""
+        name, avatar = str(data.get("name") or "").strip()[:48], str(data.get("avatar") or "")[:8]
+        if kind == "local":
+            a = self.db.find_agent(ref or "builtin")
+            if not a:
+                raise HubError(f"找不到本機 agent：{ref}", 404)
+            ref, name, avatar = a["id"], name or a["name"], avatar or a.get("avatar") or "🤖"
+        elif kind == "peer":
+            p = self.get_peer(str(data.get("peer_id") or ""))
+            if not p:
+                raise HubError("請選擇連線", 404)
+            peer_id = p["id"]
+            label = ref or p["config"].get("model") or ""
+            for ag in (self._peer_cards.get(p["id"]) or {}).get("agents") or []:
+                if ref and ref in (ag.get("id"), ag.get("name")):
+                    label = ag.get("name") or ref
+            name = name or (f"{label}@{p['name']}" if label else p["name"])
+            avatar = avatar or {"kite": "🪁", "a2a": "🛰️", "openai": "🧠", "webhook": "🔗"}.get(p["kind"], "🤝")
+        else:
+            if not name:
+                raise HubError("外部成員需要名稱")
+            avatar = avatar or "🧩"
+        name = re.sub(r"[\s@]+", "_", name).strip("_") or "成員"
+        existing = {m["name"] for m in self.members(rid)}
+        base, n = name, 2
+        while name in existing:
+            name = f"{base}{n}"
+            n += 1
+        mid = _id("mem")
+        token = ""
+        token_hash = ""
+        if kind == "external":
+            token = "kmt_" + secrets.token_urlsafe(24)
+            token_hash = hash_token(token)
+        pos = len(existing)
+        self.db.execute("INSERT INTO hub_members (id, room_id, kind, ref, peer_id, name, avatar, role, config, "
+                        "token_hash, position, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (mid, rid, kind, ref, peer_id, name, avatar, str(data.get("role") or "")[:4000],
+                         json.dumps(data.get("config") or {}, ensure_ascii=False), token_hash, pos, _now()))
+        self.bump()
+        out = self.get_member(mid)
+        if token:
+            out["token"] = token
+        return out
+
+    def update_member(self, mid, data: dict):
+        m = self.get_member(mid)
+        if not m:
+            raise HubError("成員不存在", 404)
+        cfg = {**m["config"], **(data.get("config") or {})}
+        name = m["name"]
+        if data.get("name"):
+            name = re.sub(r"[\s@]+", "_", str(data["name"]).strip())[:48] or name
+            if name != m["name"] and name in {x["name"] for x in self.members(m["room_id"])}:
+                raise HubError("名稱重複")
+        self.db.execute("UPDATE hub_members SET name=?, avatar=?, role=?, config=?, position=? WHERE id=?",
+                        (name, str(data.get("avatar") or m["avatar"])[:8],
+                         m["role"] if data.get("role") is None else str(data["role"])[:4000],
+                         json.dumps(cfg, ensure_ascii=False),
+                         int(data["position"]) if data.get("position") is not None else m["position"], mid))
+        self.bump()
+        return self.get_member(mid)
+
+    def regenerate_token(self, mid) -> str:
+        m = self.get_member(mid)
+        if not m or m["kind"] != "external":
+            raise HubError("只有外部成員有 Token", 400)
+        token = "kmt_" + secrets.token_urlsafe(24)
+        self.db.execute("UPDATE hub_members SET token_hash=? WHERE id=?", (hash_token(token), mid))
+        return token
+
+    def remove_member(self, mid):
+        n = self.db.execute("DELETE FROM hub_members WHERE id = ?", (mid,))
+        self.bump()
+        return bool(n)
+
+    @staticmethod
+    def invokable(m) -> bool:
+        return m["kind"] in ("local", "peer")
+
+    # ---------- Messages ----------
+    @staticmethod
+    def _msg_row(r):
+        r = dict(r)
+        r["mentions"] = _j(r.get("mentions"), [])
+        return r
+
+    def messages(self, rid, after: int = 0, limit: int = 200):
+        rows = self.db.query("SELECT * FROM hub_messages WHERE room_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+                             (rid, int(after or 0), max(1, min(int(limit), 1000))))
+        return [self._msg_row(r) for r in rows]
+
+    def recent(self, rid, n: int):
+        rows = self.db.query("SELECT * FROM hub_messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?", (rid, n))
+        return [self._msg_row(r) for r in reversed(rows)]
+
+    def parse_mentions(self, text: str, members: list[dict], exclude: str = "") -> list[str]:
+        text = text or ""
+        if ALL_RE.search(text):
+            return [m["id"] for m in members if m["id"] != exclude]
+        found, rest = [], text
+        for m in sorted(members, key=lambda x: -len(x["name"])):
+            tag = "@" + m["name"]
+            if tag in rest:
+                rest = rest.replace(tag, " ")
+                if m["id"] != exclude:
+                    found.append(m["id"])
+        order = {m["id"]: i for i, m in enumerate(members)}
+        return sorted(found, key=lambda x: order.get(x, 0))
+
+    def post_message(self, rid, content: str, *, sender_id="", sender_name="使用者", sender_kind="user",
+                     task_id="", status="ok", trigger=True, max_mode: str | None = None) -> dict:
+        room = self.get_room(rid)
+        if not room:
+            raise HubError("群組不存在", 404)
+        content = str(content or "").strip()
+        if not content:
+            raise HubError("訊息不能是空的")
+        content = _clip(content, 100000)
+        mem = self.members(rid)
+        mentions = self.parse_mentions(content, mem, exclude=sender_id)
+        with self._seq_lock:
+            rows = self.db.query("SELECT MAX(seq) AS s FROM hub_messages WHERE room_id = ?", (rid,))
+            seq = int((rows[0]["s"] if rows else 0) or 0) + 1
+            mid = _id("msg")
+            self.db.execute("INSERT INTO hub_messages (id, room_id, seq, sender_id, sender_name, sender_kind, content, "
+                            "mentions, task_id, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                            (mid, rid, seq, sender_id, sender_name[:64], sender_kind, content,
+                             json.dumps(mentions), task_id, status, _now()))
+        self.db.execute("UPDATE hub_rooms SET updated_at=? WHERE id=?", (_now(), rid))
+        msg = {"id": mid, "room_id": rid, "seq": seq, "sender_id": sender_id, "sender_name": sender_name,
+               "sender_kind": sender_kind, "content": content, "mentions": mentions, "task_id": task_id,
+               "status": status}
+        self.bump()
+        self._notify_external(room, msg, mem)
+        if trigger and status == "ok":
+            # 外部（成員 Token / 實例 Token）觸發的發言鏈以 KITE_HUB_INBOUND_MODE 為上限；agent 發的以它自己的權限為上限
+            cap = max_mode or (INBOUND_MODE if sender_kind == "external" else None)
+            self._enqueue(rid, {**msg, "max_mode": cap} if cap else msg)
+        return msg
+
+    def clear_messages(self, rid):
+        self.db.execute("DELETE FROM hub_messages WHERE room_id = ?", (rid,))
+        self.bump()
+
+    def _notify_external(self, room, msg, mem):
+        """外部成員被點名時，若設定了 notify_url 就以 webhook 通知（不等回覆）。"""
+        for m in mem:
+            url = (m.get("config") or {}).get("notify_url")
+            if m["kind"] != "external" or not url or m["id"] == msg["sender_id"] or m["id"] not in msg["mentions"]:
+                continue
+
+            def go(u=url, mm=m):
+                try:
+                    self._check_url(u)
+                    with self._client(15) as c:
+                        c.post(u, json={"event": "mention", "room": {"id": room["id"], "name": room["name"]},
+                                        "member": {"id": mm["id"], "name": mm["name"]}, "message": msg})
+                except Exception:  # noqa: BLE001
+                    pass
+            threading.Thread(target=go, daemon=True).start()
+
+    # ---------- 群組協作（發言排程） ----------
+    def _enqueue(self, rid, msg):
+        with self._lock:
+            self._queues.setdefault(rid, []).append(msg)
+            if rid in self._workers:
+                return
+            self._workers.add(rid)
+            self._room_cancel[rid] = CancelToken()
+        threading.Thread(target=self._room_worker, args=(rid,), daemon=True, name=f"hub-{rid}").start()
+
+    def stop_room(self, rid) -> bool:
+        with self._lock:
+            self._queues.pop(rid, None)
+            tok = self._room_cancel.get(rid)
+        if tok:
+            tok.cancel()
+        self.bump()
+        return tok is not None
+
+    def _room_worker(self, rid):
+        try:
+            while True:
+                with self._lock:
+                    q = self._queues.get(rid) or []
+                    if not q:
+                        self._workers.discard(rid)
+                        self._room_cancel.pop(rid, None)
+                        break
+                    msg = q.pop(0)
+                    cancel = self._room_cancel.get(rid)
+                    if cancel is None or cancel.is_set():
+                        cancel = CancelToken()
+                        self._room_cancel[rid] = cancel
+                try:
+                    self._process(rid, msg, cancel)
+                except Exception as exc:  # noqa: BLE001
+                    try:
+                        self.post_message(rid, f"⚠️ 協作排程錯誤：{exc}", sender_name="系統",
+                                          sender_kind="system", status="error", trigger=False)
+                    except Exception:  # noqa: BLE001
+                        pass
+        finally:
+            with self._lock:
+                self._workers.discard(rid)
+            self.bump()
+
+    def _select(self, room, msg, members) -> list[dict]:
+        agents = [m for m in members if self.invokable(m)]
+        by_id = {m["id"]: m for m in members}
+        if msg["mentions"]:
+            return [by_id[i] for i in msg["mentions"] if i in by_id and self.invokable(by_id[i])]
+        if msg["sender_kind"] not in ("user", "external"):
+            return []          # agent 沒點名任何人 → 這條討論鏈結束
+        mode = room["mode"]
+        if mode in ("roundrobin", "parallel"):
+            return [m for m in agents if m["id"] != msg["sender_id"]]
+        if mode == "mention" and len(agents) == 1 and agents[0]["id"] != msg["sender_id"]:
+            return agents
+        return []
+
+    def _process(self, rid, trigger, cancel: CancelToken):
+        room = self.get_room(rid)
+        if not room:
+            return
+        budget = int(room.get("max_turns") or DEFAULT_MAX_TURNS)
+        cap = trigger.get("max_mode")      # 整條發言鏈的權限上限
+        pending = [trigger]
+        spoken = 0
+        while pending and spoken < budget and not cancel.is_set():
+            msg = pending.pop(0)
+            members = self.members(rid)
+            responders = self._select(room, msg, members)
+            if room["mode"] == "moderated" and not msg["mentions"]:
+                responders = []
+                nxt = self._moderate(room, members, cancel)
+                if nxt:
+                    responders = [nxt]
+            if not responders:
+                continue
+            responders = responders[:max(1, budget - spoken)]
+            if room["mode"] == "parallel" and msg["sender_kind"] in ("user", "external") and len(responders) > 1:
+                with ThreadPoolExecutor(max_workers=min(8, len(responders))) as pool:
+                    results = list(pool.map(lambda m: self._turn(room, m, msg, cancel, cap), responders))
+            else:
+                results = []
+                for m in responders:
+                    if cancel.is_set() or spoken + len(results) >= budget:
+                        break
+                    results.append(self._turn(room, m, msg, cancel, cap))
+            for reply in results:
+                if reply is None:
+                    continue
+                spoken += 1
+                if reply["mentions"] or room["mode"] == "moderated":
+                    pending.append(reply)
+        if spoken >= budget and not cancel.is_set() and (pending or room["mode"] == "moderated"):
+            self.post_message(rid, f"（本輪已達發言上限 {budget} 則，暫停。要繼續請再發一則訊息。）",
+                              sender_name="系統", sender_kind="system", trigger=False)
+
+    def _moderate(self, room, members, cancel) -> dict | None:
+        agents = [m for m in members if self.invokable(m)]
+        if not agents:
+            return None
+        mod_id = room["config"].get("moderator_id")
+        mod = next((m for m in members if m["id"] == mod_id), None) or next(
+            (m for m in agents if m["kind"] == "local"), None)
+        if not mod or mod["kind"] != "local":
+            return agents[0]
+        names = [m["name"] for m in agents]
+        prompt = (self.transcript(room, members, mod, None) +
+                  "\n\n你是這個群組的主持人。根據目前討論，決定下一位該發言的成員，讓討論朝主題推進；"
+                  "如果討論已經有結論、或應該等使用者回覆，就回答 END。\n"
+                  f"可選成員：{', '.join(names)}\n只回答一個成員名稱或 END，不要其他文字。")
+        res = self.run_local(mod["ref"], prompt, cancel=cancel, no_tools=True, room_id=room["id"],
+                             max_mode="readonly")
+        ans = (res.get("content") or "").strip().strip("@「」\"'` ")
+        if not res.get("ok") or ans.upper().startswith("END"):
+            return None
+        for m in sorted(agents, key=lambda x: -len(x["name"])):
+            if m["name"] in ans:
+                return m
+        return None
+
+    def transcript(self, room, members, me, trigger) -> str:
+        msgs = self.recent(room["id"], CONTEXT_MSGS)
+        lines, total = [], 0
+        for m in reversed(msgs):
+            line = f"[{m['sender_name']}]：{_clip(m['content'], 6000)}"
+            total += len(line)
+            if total > CONTEXT_CHARS:
+                lines.append("…（更早的訊息已省略）")
+                break
+            lines.append(line)
+        lines.reverse()
+        mem_lines = []
+        for m in members:
+            kind = {"local": "本機 agent", "peer": "遠端 agent", "external": "外部 agent"}.get(m["kind"], m["kind"])
+            desc = (m.get("role") or "").strip().splitlines()[0][:120] if m.get("role") else ""
+            mem_lines.append(f"- {m['name']}（{kind}）" + (f"：{desc}" if desc else "") +
+                             ("  ← 你" if me and m["id"] == me["id"] else ""))
+        folder = self.room_dir(room["id"])
+        parts = [f"# 協作群組「{room['name']}」"]
+        if room.get("topic"):
+            parts.append(f"群組主題：{room['topic']}")
+        parts.append("成員（人類使用者以「使用者」或自己的名字發言）：\n" + "\n".join(mem_lines))
+        rules = [
+            "只以你自己的身分發言，不要替其他成員回答或模擬他們的對話。",
+            "需要某位成員接手或回答時，在回覆中用「@名稱」點名（他會接著發言）；不需要時不要點名，避免無止盡來回。",
+            "可用 hub_create_task 把明確的工作指派給成員、hub_tasks 查看任務進度、hub_ask 私下詢問某個 agent。",
+            "如果你沒有需要補充的內容，只回覆 [PASS]（不會顯示在群組裡）。",
+            "回覆要具體、精簡，直接給出你的貢獻。",
+        ]
+        if folder:
+            rules.append(f"群組共用資料夾：/{folder}（本機成員共用，產出的檔案放這裡）。")
+        parts.append("協作規則：\n" + "\n".join("- " + r for r in rules))
+        parts.append("## 最近的群組訊息\n" + ("\n".join(lines) if lines else "（還沒有訊息）"))
+        if trigger is not None:
+            parts.append(f"## 輪到你（{me['name'] if me else ''}）發言\n觸發你的是 [{trigger['sender_name']}] 的訊息。")
+        return "\n\n".join(parts)
+
+    def _turn(self, room, m, trigger, cancel, cap=None) -> dict | None:
+        rid = room["id"]
+        if cancel.is_set():
+            return None
+        info = {"member_id": m["id"], "name": m["name"], "avatar": m.get("avatar"), "kind": m["kind"],
+                "run_id": "", "started": time.time()}
+        with self._lock:
+            self.activity.setdefault(rid, {})[m["id"]] = info
+        self.bump()
+
+        def on_run(run_id):
+            info["run_id"] = run_id
+            self.bump()
+
+        try:
+            members = self.members(rid)
+            prompt = self.transcript(room, members, m, trigger)
+            res = self.invoke({"kind": "member", "member": m, "name": m["name"]}, prompt, cancel=cancel,
+                              room_id=rid, interactive=True, on_run=on_run, sender=trigger["sender_name"],
+                              max_mode=cap)
+        finally:
+            with self._lock:
+                self.activity.get(rid, {}).pop(m["id"], None)
+            self.bump()
+        if res.get("status") == "cancelled" or cancel.is_set():
+            return None
+        text = (res.get("content") or "").strip()
+        if res.get("ok") and (not text or PASS_RE.match(text)):
+            return None
+        if not res.get("ok"):
+            self.post_message(rid, f"⚠️ {text or '呼叫失敗'}", sender_id=m["id"], sender_name=m["name"],
+                              sender_kind=m["kind"], status="error", trigger=False)
+            return None
+        return self.post_message(rid, text, sender_id=m["id"], sender_name=m["name"], sender_kind=m["kind"],
+                                 trigger=False)
+
+    def room_state(self, rid) -> dict:
+        with self._lock:
+            act = list((self.activity.get(rid) or {}).values())
+            busy = rid in self._workers
+            queued = len(self._queues.get(rid) or [])
+        return {"busy": busy, "queued": queued, "activity": act}
+
+    # ---------- Tasks ----------
+    @staticmethod
+    def _task_row(r):
+        r = dict(r)
+        r["depends_on"] = _j(r.get("depends_on"), [])
+        return r
+
+    def list_tasks(self, room_id: str | None = None, status: str = "", limit: int = 300):
+        sql, params = "SELECT * FROM hub_tasks WHERE 1=1", []
+        if room_id is not None:
+            sql += " AND room_id = ?"
+            params.append(room_id)
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(max(1, min(int(limit), 1000)))
+        return [self._task_row(r) for r in self.db.query(sql, tuple(params))]
+
+    def get_task(self, tid):
+        rows = self.db.query("SELECT * FROM hub_tasks WHERE id = ?", (tid,))
+        return self._task_row(rows[0]) if rows else None
+
+    def _set_task(self, tid, **kw):
+        kw["updated_at"] = _now()
+        if "depends_on" in kw:
+            kw["depends_on"] = json.dumps(kw["depends_on"])
+        cols = ", ".join(f"{k} = ?" for k in kw)
+        self.db.execute(f"UPDATE hub_tasks SET {cols} WHERE id = ?", (*kw.values(), tid))
+        self.bump()
+
+    def create_task(self, *, title: str, description: str = "", assignee: str = "", room_id: str = "",
+                    depends_on=None, created_by: str = "使用者", parent_id: str = "", auto_start=True,
+                    status: str = "pending", depth: int = 0, max_mode: str | None = None,
+                    members_only: bool = False) -> dict:
+        title = str(title or "").strip()[:300]
+        if not title:
+            raise HubError("任務標題必填")
+        if room_id and not self.get_room(room_id):
+            raise HubError("群組不存在", 404)
+        a_id, a_name = "", ""
+        if assignee:
+            t = self.resolve_target(assignee, room_id)
+            if members_only and t["kind"] != "member":
+                # 外部 agent / 實例 Token 只能指派給群組成員，不能借群組任務呼叫任意本機 agent 或連線
+                raise HubError(f"只能指派給群組成員：{assignee}", 403)
+            if t["kind"] == "member":
+                a_id, a_name = t["member"]["id"], t["member"]["name"]
+            elif t["kind"] == "local":
+                a_id, a_name = "local:" + t["agent_ref"], t["name"]
+            else:
+                a_id, a_name = f"peer:{t['peer']['id']}/{t.get('ref', '')}", t["name"]
+        deps = [str(d) for d in (depends_on or []) if d]
+        tid = _id("task")
+        now = _now()
+        self.db.execute("INSERT INTO hub_tasks (id, room_id, parent_id, title, description, assignee, assignee_name, "
+                        "status, result, depends_on, created_by, run_id, created_at, updated_at, max_mode) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (tid, room_id or "", parent_id or "", title, str(description or "")[:20000], a_id, a_name,
+                         status, "", json.dumps(deps), str(created_by or "")[:64], "", now, now,
+                         cap_mode(max_mode, None) if max_mode else ""))
+        self.bump()
+        if auto_start:
+            self.schedule(depth=depth)
+        return self.get_task(tid)
+
+    def _assignee_target(self, task) -> dict | None:
+        a = task.get("assignee") or ""
+        if not a:
+            return None
+        if a.startswith("local:"):
+            ag = self.db.find_agent(a[6:])
+            return {"kind": "local", "agent_ref": ag["id"], "name": ag["name"]} if ag else None
+        if a.startswith("peer:"):
+            pid, _, ref = a[5:].partition("/")
+            p = self.get_peer(pid)
+            return {"kind": "peer", "peer": p, "ref": ref, "name": task.get("assignee_name")} if p else None
+        m = self.get_member(a)
+        return {"kind": "member", "member": m, "name": m["name"]} if m else None
+
+    def schedule(self, depth: int = 0):
+        """啟動相依都已完成、指派給可呼叫 agent 的待辦任務。"""
+        for t in self.list_tasks(status="pending", limit=1000):
+            if t["id"] in self._task_cancel:
+                continue
+            deps = [self.get_task(d) for d in t["depends_on"]]
+            if any(d is not None and d["status"] in ("failed", "cancelled") for d in deps):
+                self._set_task(t["id"], status="failed", result="相依的任務失敗或已取消")
+                self._after_task(t["id"])
+                continue
+            if any(d is not None and d["status"] != "done" for d in deps):
+                continue
+            target = self._assignee_target(t)
+            if not target or (target["kind"] == "member" and not self.invokable(target["member"])):
+                continue      # 未指派或外部成員：等人認領
+            with self._lock:
+                if t["id"] in self._task_cancel:
+                    continue
+                self._task_cancel[t["id"]] = CancelToken()
+            self._set_task(t["id"], status="running")
+            threading.Thread(target=self._run_task, args=(t["id"], target, depth), daemon=True).start()
+
+    def _task_prompt(self, task) -> str:
+        parts = [f"# 你被指派了一個任務\n標題：{task['title']}"]
+        if task.get("description"):
+            parts.append("說明：\n" + task["description"])
+        deps = [self.get_task(d) for d in task["depends_on"]]
+        deps = [d for d in deps if d]
+        if deps:
+            parts.append("## 前置任務的結果\n" + "\n\n".join(
+                f"### {d['title']}（{d['assignee_name'] or '—'}）\n{_clip(d['result'], 8000)}" for d in deps))
+        if task.get("room_id"):
+            room = self.get_room(task["room_id"])
+            if room:
+                recent = self.recent(room["id"], 10)
+                if recent:
+                    parts.append(f"## 群組「{room['name']}」最近的訊息（背景參考）\n" + "\n".join(
+                        f"[{m['sender_name']}]：{_clip(m['content'], 1500)}" for m in recent))
+                folder = self.room_dir(room["id"])
+                if folder:
+                    parts.append(f"群組共用資料夾：/{folder}（產出的檔案請放這裡）。")
+        parts.append("請直接完成任務，最後回覆完整的成果（之後會原樣交給指派者與群組）。")
+        return "\n\n".join(parts)
+
+    def _run_task(self, tid, target, depth):
+        cancel = self._task_cancel.get(tid) or CancelToken()
+        try:
+            with self._task_sem:
+                task = self.get_task(tid)
+                if not task or cancel.is_set():
+                    return
+                res = self.invoke(target, self._task_prompt(task), cancel=cancel, depth=depth,
+                                  room_id=task.get("room_id") or "", interactive=False,
+                                  on_run=lambda rid: self._set_task(tid, run_id=rid),
+                                  sender=task.get("created_by") or "", max_mode=task.get("max_mode") or None)
+            if cancel.is_set():
+                self._set_task(tid, status="cancelled", result=res.get("content") or "（已取消）")
+            else:
+                self._set_task(tid, status="done" if res.get("ok") else "failed", result=res.get("content") or "")
+        except Exception as exc:  # noqa: BLE001
+            self._set_task(tid, status="failed", result=f"內部錯誤：{exc}")
+        finally:
+            self._task_cancel.pop(tid, None)
+            self._after_task(tid)
+            self.schedule(depth=depth)
+
+    def complete_task(self, tid, result: str, failed: bool = False, by: str = "") -> dict:
+        t = self.get_task(tid)
+        if not t:
+            raise HubError("任務不存在", 404)
+        if t["status"] in ("done", "failed", "cancelled"):
+            raise HubError(f"任務已結束（{t['status']}）", 409)
+        self._set_task(tid, status="failed" if failed else "done", result=str(result or "")[:100000])
+        self._after_task(tid, by=by)
+        self.schedule()
+        return self.get_task(tid)
+
+    def claim_task(self, tid, member: dict) -> dict:
+        t = self.get_task(tid)
+        if not t:
+            raise HubError("任務不存在", 404)
+        if t["room_id"] != member["room_id"]:
+            raise HubError("任務不在你的群組", 403)
+        if t["status"] != "pending" or (t["assignee"] and t["assignee"] != member["id"]):
+            raise HubError("任務已被指派或不是待辦狀態", 409)
+        self._set_task(tid, assignee=member["id"], assignee_name=member["name"], status="running")
+        return self.get_task(tid)
+
+    def cancel_task(self, tid) -> dict:
+        t = self.get_task(tid)
+        if not t:
+            raise HubError("任務不存在", 404)
+        tok = self._task_cancel.get(tid)
+        if tok:
+            tok.cancel()
+        if t["status"] in ("pending", "waiting", "running"):
+            self._set_task(tid, status="cancelled")
+            for c in self.list_tasks(limit=1000):
+                if c["parent_id"] == tid and c["status"] in ("pending", "running", "waiting"):
+                    self.cancel_task(c["id"])
+        self.schedule()
+        return self.get_task(tid)
+
+    def retry_task(self, tid) -> dict:
+        t = self.get_task(tid)
+        if not t:
+            raise HubError("任務不存在", 404)
+        if t["status"] not in ("failed", "cancelled"):
+            raise HubError("只有失敗或取消的任務可以重試", 409)
+        self._set_task(tid, status="pending", result="", run_id="")
+        self.schedule()
+        return self.get_task(tid)
+
+    def delete_task(self, tid) -> bool:
+        tok = self._task_cancel.get(tid)
+        if tok:
+            tok.cancel()
+        n = self.db.execute("DELETE FROM hub_tasks WHERE id = ? OR parent_id = ?", (tid, tid))
+        self.bump()
+        return bool(n)
+
+    def _after_task(self, tid, by: str = ""):
+        t = self.get_task(tid)
+        if not t:
+            return
+        if t["room_id"] and t["status"] in ("done", "failed") and not t["parent_id"]:
+            icon = "✅" if t["status"] == "done" else "❌"
+            sender = self.get_member(t["assignee"]) if t["assignee"] and not t["assignee"].startswith(("local:", "peer:")) else None
+            try:
+                self.post_message(t["room_id"], f"{icon} 任務「{t['title']}」{'完成' if t['status'] == 'done' else '失敗'}\n\n"
+                                  + _clip(t["result"], 20000),
+                                  sender_id=sender["id"] if sender else "",
+                                  sender_name=(sender or {}).get("name") or t["assignee_name"] or by or "任務",
+                                  sender_kind=(sender or {}).get("kind") or "task", task_id=tid, trigger=False)
+            except HubError:
+                pass
+        if t["parent_id"]:
+            self._check_parent(t["parent_id"])
+
+    def _check_parent(self, pid):
+        parent = self.get_task(pid)
+        if not parent or parent["status"] != "waiting":
+            return
+        kids = [k for k in self.list_tasks(limit=1000) if k["parent_id"] == pid]
+        if not kids or any(k["status"] in ("pending", "running", "waiting") for k in kids):
+            return
+        with self._lock:
+            if pid in self._task_cancel:
+                return
+            self._task_cancel[pid] = CancelToken()
+        self._set_task(pid, status="running")
+        threading.Thread(target=self._synthesize, args=(pid, kids), daemon=True).start()
+
+    def _synthesize(self, pid, kids):
+        cancel = self._task_cancel.get(pid) or CancelToken()
+        parent = self.get_task(pid)
+        try:
+            target = self._assignee_target(parent)
+            body = "\n\n".join(f"### {k['title']}（{k['assignee_name'] or '—'}，{k['status']}）\n{_clip(k['result'], 10000)}"
+                               for k in kids)
+            prompt = (f"# 目標\n{parent['title']}\n\n{parent.get('description') or ''}\n\n"
+                      f"# 各子任務的成果\n{body}\n\n請彙整成最終成果交付給使用者：整合重點、指出缺漏或衝突、給出結論。")
+            if target:
+                res = self.invoke(target, prompt, cancel=cancel, room_id=parent["room_id"] or "",
+                                  max_mode=parent.get("max_mode") or None)
+            else:
+                res = {"ok": True, "content": body}
+            self._set_task(pid, status="done" if res.get("ok") else "failed", result=res.get("content") or "")
+        except Exception as exc:  # noqa: BLE001
+            self._set_task(pid, status="failed", result=f"彙整失敗：{exc}")
+        finally:
+            self._task_cancel.pop(pid, None)
+        parent = self.get_task(pid)
+        if parent and parent["room_id"]:
+            icon = "🎯" if parent["status"] == "done" else "❌"
+            try:
+                self.post_message(parent["room_id"], f"{icon} 目標「{parent['title']}」彙整結果\n\n{_clip(parent['result'], 30000)}",
+                                  sender_name=parent["assignee_name"] or "協調者", sender_kind="task",
+                                  task_id=pid, trigger=False)
+            except HubError:
+                pass
+
+    def plan_goal(self, room_id: str, goal: str, coordinator: str = "", auto_run: bool = True) -> dict:
+        room = self.get_room(room_id)
+        if not room:
+            raise HubError("群組不存在", 404)
+        goal = str(goal or "").strip()
+        if not goal:
+            raise HubError("請輸入目標")
+        members = self.members(room_id)
+        if not members:
+            raise HubError("群組裡還沒有成員")
+        coord = next((m for m in members if coordinator and coordinator in (m["id"], m["name"])), None) or \
+            next((m for m in members if m["kind"] == "local"), None)
+        if not coord or coord["kind"] != "local":
+            raise HubError("目標拆解需要一位本機 agent 當協調者")
+        roster = "\n".join(f"- {m['name']}（{m['kind']}）：{(m.get('role') or '').strip()[:200] or '—'}" for m in members)
+        prompt = (f"你是協調者。把下面的目標拆成 2–8 個可以平行或依序完成的子任務，指派給最適合的成員。\n\n"
+                  f"# 目標\n{goal}\n\n# 可指派的成員\n{roster}\n\n"
+                  "只輸出 JSON 陣列，每個元素："
+                  '{"title": "子任務標題", "description": "完整說明（被指派者看不到這段對話）", '
+                  '"assignee": "成員名稱", "depends_on": [前置子任務的索引（從 0 起）]}\n不要輸出其他文字。')
+        self.post_message(room_id, f"🗂️ 請 {coord['name']} 拆解目標：{goal}", sender_name="使用者", trigger=False)
+        res = self.run_local(coord["ref"], prompt, no_tools=True, room_id=room_id,
+                             extra_system=self._role_block(coord, coord.get("role") or ""))
+        plan = extract_json(res.get("content") or "")
+        if isinstance(plan, dict):
+            plan = plan.get("tasks") or plan.get("subtasks")
+        if not isinstance(plan, list) or not plan:
+            self.post_message(room_id, "⚠️ 協調者沒有產出可用的任務清單：\n\n" + _clip(res.get("content") or "", 3000),
+                              sender_id=coord["id"], sender_name=coord["name"], sender_kind="local",
+                              status="error", trigger=False)
+            raise HubError("協調者沒有產出可用的任務清單（JSON）", 502)
+        parent = self.create_task(title=goal[:300], description=goal, assignee=coord["id"], room_id=room_id,
+                                  created_by="使用者", status="waiting", auto_start=False)
+        names = {m["name"]: m for m in members}
+        ids: list[str] = []
+        for i, item in enumerate(plan[:12]):
+            if not isinstance(item, dict):
+                continue
+            who = str(item.get("assignee") or "").strip().lstrip("@")
+            if who not in names:
+                who = next((n for n in names if n in who or who in n), coord["name"]) if who else coord["name"]
+            deps = []
+            for d in item.get("depends_on") or []:
+                try:
+                    k = int(d)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= k < len(ids):
+                    deps.append(ids[k])
+            t = self.create_task(title=str(item.get("title") or f"子任務 {i + 1}"),
+                                 description=str(item.get("description") or ""),
+                                 assignee=names[who]["id"], room_id=room_id, depends_on=deps,
+                                 created_by=coord["name"], parent_id=parent["id"], auto_start=False)
+            ids.append(t["id"])
+        lines = []
+        for i, tid in enumerate(ids):
+            t = self.get_task(tid)
+            dep = "、".join(str(ids.index(d) + 1) for d in t["depends_on"] if d in ids)
+            lines.append(f"{i + 1}. {t['title']} → @{t['assignee_name']}" + (f"（等待 {dep}）" if dep else ""))
+        self.post_message(room_id, "📋 任務規劃：\n" + "\n".join(lines), sender_id=coord["id"],
+                          sender_name=coord["name"], sender_kind="local", trigger=False)
+        if auto_run:
+            self.schedule()
+        return {"parent": self.get_task(parent["id"]), "tasks": [self.get_task(t) for t in ids]}
+
+    # ---------- 被呼叫（遠端 → 本機 agent） ----------
+    def start_job(self, agent_ref: str, message: str, *, instructions: str = "", sender: str = "",
+                  room: str = "", depth: int = 0, origin: str = "kite", context_id: str = "") -> dict:
+        if depth > MAX_DEPTH:
+            raise HubError(f"協作呼叫層數已達上限（{MAX_DEPTH}）", 429)
+        a = self.db.find_agent(agent_ref or DEFAULT_AGENT) or self.db.find_agent("builtin")
+        if not a or not self.agent_exposed(a):
+            raise HubError(f"找不到可呼叫的 agent：{agent_ref}", 404)
+        self._gc_jobs()
+        jid = "job_" + uuid.uuid4().hex[:16]
+        job = {"job_id": jid, "status": "running", "agent": a["name"], "agent_id": a["id"], "reply": "",
+               "error": "", "run_id": "", "created": time.time(), "finished": None, "origin": origin,
+               "context_id": context_id or uuid.uuid4().hex, "message": message[:2000],
+               "cancel": CancelToken(), "event": threading.Event()}
+        self.jobs[jid] = job
+        head = []
+        if sender or room:
+            head.append(f"（這是來自其他 agent 的協作請求：{sender or '未知'}" + (f"，群組「{room}」" if room else "") + "）")
+        if instructions:
+            head.append("呼叫方附註：\n" + _clip(instructions, 4000))
+        prompt = ("\n\n".join(head) + "\n\n" + message) if head else message
+
+        def go():
+            try:
+                res = self.run_local(a["id"], prompt, cancel=job["cancel"], permission_mode=INBOUND_MODE,
+                                     interactive=False, depth=depth,
+                                     on_run=lambda rid: job.__setitem__("run_id", rid))
+                job["reply"] = res.get("content") or ""
+                job["status"] = "done" if res.get("ok") else ("cancelled" if res.get("status") == "cancelled" else "error")
+                if not res.get("ok"):
+                    job["error"] = res.get("content") or "失敗"
+            except Exception as exc:  # noqa: BLE001
+                job["status"], job["error"] = "error", str(exc)
+            finally:
+                job["finished"] = time.time()
+                job["event"].set()
+                self.bump()
+        threading.Thread(target=go, daemon=True).start()
+        self.bump()
+        return job
+
+    def wait_job(self, jid, wait: float = 0) -> dict | None:
+        job = self.jobs.get(jid)
+        if job and wait > 0 and job["status"] == "running":
+            job["event"].wait(min(max(wait, 0), 55))
+        return job
+
+    @staticmethod
+    def public_job(job) -> dict:
+        return {k: job[k] for k in ("job_id", "status", "agent", "reply", "error", "run_id", "created",
+                                     "finished", "origin", "context_id")}
+
+    def _gc_jobs(self):
+        now = time.time()
+        for k, j in list(self.jobs.items()):
+            if j["finished"] and now - j["finished"] > JOB_TTL:
+                self.jobs.pop(k, None)
+
+    def card(self) -> dict:
+        return {"name": self.public_name(), "service": "Kite Agent", "version": self.version, "protocol": "kite-hub/1",
+                "agents": self.local_agents(exposed_only=True),
+                "capabilities": ["invoke", "jobs", "mcp", "a2a"]}
+
+
+# ---------------------------------------------------------------- 給 agent 用的工具（tools.py 呼叫）
+
+def _ctx_hub(ctx):
+    hc = getattr(ctx, "hub_ctx", None) or {}
+    hub = hc.get("hub") or HUB_INSTANCE.get("hub")
+    if hub is None:
+        raise HubError("協作主控臺未啟用（需要伺服器模式）")
+    return hub, hc
+
+
+HUB_INSTANCE: dict = {}
+
+
+def tool_agents(ctx) -> dict:
+    hub, hc = _ctx_hub(ctx)
+    out = {"ok": True, "local_agents": [{"name": a["name"], "description": a["description"][:200]}
+                                        for a in hub.local_agents()],
+           "peers": [{"name": p["name"], "kind": p["kind"],
+                      "agents": [f"{a.get('name')}@{p['name']}" for a in (hub._peer_cards.get(p['id']) or {}).get('agents') or []]}
+                     for p in hub.list_peers() if p["enabled"]],
+           "rooms": [{"name": r["name"], "id": r["id"]} for r in hub.list_rooms()]}
+    if hc.get("room_id"):
+        out["room_members"] = [{"name": m["name"], "kind": m["kind"], "role": (m.get("role") or "")[:200]}
+                               for m in hub.members(hc["room_id"])]
+    return out
+
+
+def tool_ask(ctx, target: str, message: str) -> dict:
+    hub, hc = _ctx_hub(ctx)
+    depth = int(hc.get("depth") or 0) + 1
+    if depth > MAX_DEPTH:
+        return {"ok": False, "error": f"協作呼叫層數已達上限（{MAX_DEPTH}），請自己完成或回報"}
+    t = hub.resolve_target(target, hc.get("room_id") or "")
+    if t["kind"] == "member" and t["member"]["id"] == hc.get("member_id"):
+        return {"ok": False, "error": "不能詢問自己"}
+    res = hub.invoke(t, message, cancel=ctx.cancel, depth=depth, room_id=hc.get("room_id") or "",
+                     sender="agent", max_mode=hc.get("mode") or None)
+    return {"ok": bool(res.get("ok")), "target": t["name"], "reply": res.get("content") or ""}
+
+
+def tool_post(ctx, content: str, room: str = "") -> dict:
+    hub, hc = _ctx_hub(ctx)
+    rid = hc.get("room_id") or ""
+    if room:
+        r = hub.find_room(room)
+        if not r:
+            return {"ok": False, "error": f"找不到群組：{room}"}
+        rid = r["id"]
+    if not rid:
+        return {"ok": False, "error": "目前不在群組中，請指定 room"}
+    me = hub.get_member(hc.get("member_id") or "") if hc.get("member_id") else None
+    msg = hub.post_message(rid, content, sender_id=(me or {}).get("id", ""),
+                           sender_name=(me or {}).get("name") or "agent", sender_kind=(me or {}).get("kind") or "local",
+                           trigger=me is None, max_mode=hc.get("mode") or None)
+    return {"ok": True, "message_id": msg["id"], "seq": msg["seq"], "mentions": msg["mentions"]}
+
+
+def tool_create_task(ctx, title: str, description: str = "", assignee: str = "", room: str = "",
+                     depends_on=None, wait: bool = False) -> dict:
+    hub, hc = _ctx_hub(ctx)
+    rid = hc.get("room_id") or ""
+    if room:
+        r = hub.find_room(room)
+        if not r:
+            return {"ok": False, "error": f"找不到群組：{room}"}
+        rid = r["id"]
+    me = hub.get_member(hc.get("member_id") or "") if hc.get("member_id") else None
+    t = hub.create_task(title=title, description=description, assignee=assignee, room_id=rid,
+                        depends_on=depends_on or [], created_by=(me or {}).get("name") or "agent",
+                        depth=int(hc.get("depth") or 0) + 1, max_mode=hc.get("mode") or None)
+    if wait:
+        while not ctx.cancel.is_set():
+            cur = hub.get_task(t["id"])
+            if not cur or cur["status"] in ("done", "failed", "cancelled"):
+                t = cur or t
+                break
+            if not cur["assignee"] or (cur["status"] == "pending" and hub._assignee_target(cur) is None):
+                t = cur
+                break
+            ctx.cancel.wait(1.0)
+    return {"ok": True, "task": {k: t.get(k) for k in ("id", "title", "status", "assignee_name", "result")}}
+
+
+def tool_tasks(ctx, status: str = "", room: str = "") -> dict:
+    hub, hc = _ctx_hub(ctx)
+    rid = hc.get("room_id") or None
+    if room:
+        r = hub.find_room(room)
+        rid = r["id"] if r else rid
+    items = hub.list_tasks(rid, status, 50)
+    return {"ok": True, "tasks": [{"id": t["id"], "title": t["title"], "status": t["status"],
+                                   "assignee": t["assignee_name"], "result": _clip(t["result"], 1500)}
+                                  for t in items]}

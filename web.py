@@ -35,6 +35,8 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from pydantic import BaseModel, Field
 
 import db as db_mod
+import hub as hub_mod
+import hub_api
 import llm as llm_mod
 import mcp_client
 import netguard
@@ -44,7 +46,7 @@ import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.4.4"
+VERSION = "2.5.0"
 mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定
@@ -59,12 +61,15 @@ BROWSER_WS_ROOT = os.path.join(tempfile.gettempdir(), "kite_ws")
 
 KITE_PASSWORD = os.environ.get("KITE_PASSWORD", "")
 HAS_PASSWORD = bool(KITE_PASSWORD)
-MODE = "server" if os.environ.get("DATABASE_URL", "").strip() else "browser"
+# KITE_LOCAL_DB=1：不用 Turso，改用本機 SQLite（DATA_DIR/local.db 或 LIBSQL_PATH）的伺服器模式，
+# 適合 Docker / 自架（需掛載持久化磁碟）。協作主控臺需要伺服器模式。
+LOCAL_DB = os.environ.get("KITE_LOCAL_DB", "").strip().lower() in ("1", "true", "yes")
+MODE = "server" if (os.environ.get("DATABASE_URL", "").strip() or LOCAL_DB) else "browser"
 
 # 設定了資料庫（Turso）就一定要設密碼：資料庫裡有供應商 API 金鑰。
 # 密碼沒有長度 / 複雜度限制，任何非空字串都可以。
 if MODE == "server" and not HAS_PASSWORD:
-    raise RuntimeError("已設定 DATABASE_URL（Turso），必須一併設定 KITE_PASSWORD 才能啟動")
+    raise RuntimeError("伺服器模式（DATABASE_URL 或 KITE_LOCAL_DB）必須一併設定 KITE_PASSWORD 才能啟動")
 
 # ---------------------------------------------------------------- 初始化
 
@@ -84,6 +89,7 @@ if os.environ.get("CORS_ORIGIN"):
 SESSION_COOKIE = "kite_session"
 SESSION_MAX_AGE = 30 * 24 * 3600
 AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico"}
+
 
 
 def _session_token() -> str:
@@ -114,7 +120,8 @@ class _PasswordAuth:
             return await self.app(scope, receive, send)
         request = Request(scope)
         path = scope.get("path") or "/"
-        if path in AUTH_EXEMPT or _authed(request):
+        # 協作主控臺的對外端點（實例互連 / MCP / A2A）由 hub_api 自行以 Token 驗證
+        if path in AUTH_EXEMPT or hub_api.is_public_path(path) or _authed(request):
             return await self.app(scope, receive, send)
         if not path.startswith("/api/"):
             resp = RedirectResponse("/login", status_code=303)
@@ -295,6 +302,26 @@ def file_url_for(client_id: str | None):
     return f
 
 
+# ---------------------------------------------------------------- 協作主控臺（多 agent 協作）
+
+HUB = None
+if MODE == "server":
+    HUB = hub_mod.Hub(db, workspace=WORKSPACE, disabled=DISABLED, url_check=outbound_check,
+                      folder_skills=FOLDER_SKILLS, file_url=file_url_for(None), version=VERSION)
+    hub_mod.HUB_INSTANCE["hub"] = HUB
+    app.include_router(hub_api.make_router(HUB, authed=_authed, password=KITE_PASSWORD))
+else:
+    @app.get("/api/hub/info")
+    def hub_info_disabled():
+        return {"enabled": False, "reason": "協作主控臺需要伺服器模式：設定 DATABASE_URL（Turso）或 KITE_LOCAL_DB=1，並設定 KITE_PASSWORD"}
+
+
+@app.get("/console", include_in_schema=False)
+def console_page():
+    return FileResponse(os.path.join(BASE_DIR, "static", "console.html"),
+                        headers={"Cache-Control": "no-cache"})
+
+
 def _sse(event: dict, seq: int | None = None) -> str:
     """一個 SSE 事件。data 一律是單行 JSON（json.dumps 會把換行跳脫），以空白行結尾。"""
     head = f"id: {seq}\n" if seq is not None else ""
@@ -418,6 +445,7 @@ def _mode_info() -> dict:
         "version": VERSION,
         "permission_modes": list(perm_mod.MODES),
         "default_permission_mode": perm_mod.DEFAULT_MODE,
+        "hub": MODE == "server",
     }
 
 
@@ -1854,7 +1882,7 @@ if __name__ == "__main__":
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
     print(f"🚀 Kite Agent {VERSION} 啟動：http://{host}:{port}  "
-          f"(模式={'伺服器（Turso）' if MODE == 'server' else '瀏覽器儲存'}, "
+          f"(模式={('伺服器（本機 SQLite）' if db.mode == 'local' else '伺服器（Turso）') if MODE == 'server' else '瀏覽器儲存'}, "
           f"密碼={'已啟用' if HAS_PASSWORD else '未啟用'})")
     if DISABLED:
         print("ℹ️ 停用的工具：" + ", ".join(sorted(DISABLED)))

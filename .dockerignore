@@ -10,3 +10,4 @@ docs/
 fake_llm.py
 mock_mcp.py
 test_smoke.py
+test_hub.py

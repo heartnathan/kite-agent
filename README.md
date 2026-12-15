@@ -14,7 +14,7 @@
 
 | | 伺服器模式 | 瀏覽器模式 |
 |---|---|---|
-| 啟用方式 | 設定 `DATABASE_URL`（Turso）+ `TURSO_AUTH_TOKEN` | `DATABASE_URL` 留空 |
+| 啟用方式 | 設定 `DATABASE_URL`（Turso）+ `TURSO_AUTH_TOKEN`，或 `KITE_LOCAL_DB=1`（本機 SQLite，v2.5） | `DATABASE_URL` 留空 |
 | 資料存在哪 | Turso 資料庫（換機器、換瀏覽器都在） | 只存在瀏覽器 IndexedDB，伺服器**不保存任何使用者資料** |
 | `KITE_PASSWORD` | **必填**（沒設就拒絕啟動） | 可選 |
 | 檔案 / shell / python 工具 | 可用（共用工作區 `DATA_DIR/agent_workspace`） | 有密碼才可用，每個瀏覽器一個獨立暫存工作區（24 小時未使用自動清除）；沒密碼時自動停用 |
@@ -201,6 +201,72 @@
 - **錯誤訊息與「診斷」**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字。測試連線的結果下方有可展開的「診斷」：每一次 HTTP 往返的方法、網址、HTTP 版本、狀態碼、實際連線的位址、是否經過 proxy、偵測到哪些 proxy 環境變數（只顯示名稱）、重點回應標頭（`via`、`server`、`www-authenticate`…）與送出的標頭名稱（值遮罩）。看到 Google 前端的 `403 … Your client does not have permission to get URL /mcp` 時，代表請求在前端就被擋下、沒有到達 MCP 伺服器程式，先看診斷裡「這次實際經過 proxy」與連線位址。
 - **相容性**：舊版存在 `headers` 裡的 `Authorization` 照常使用，編輯時會顯示為「需要認證」已勾選、token 遮罩。伺服器模式（資料庫）與瀏覽器模式（IndexedDB）規則相同。
 
+## 🤝 協作主控臺（多 agent 協作，v2.5）
+
+網址 `/console`（側欄左下 🤝）。把多個 agent 拉進同一個**群組**討論、互相 @點名、分工執行**任務**；成員可以是本機 agent、**同專案部署的其他 Kite 實例**、任何 **A2A** / **OpenAI 相容** / Webhook 端點，或用 Token 自行加入的**外部 agent**（Claude Code、Cursor、opencode、另一個 Kite… 透過 MCP 或 REST）。
+
+> 需要伺服器模式：Turso（`DATABASE_URL`）或本機 SQLite（`KITE_LOCAL_DB=1`，Docker / 自架請掛載 `DATA_DIR`），並設定 `KITE_PASSWORD`。瀏覽器模式下主控臺停用。
+
+### 群組聊天
+
+| 發言模式 | 行為 |
+|---|---|
+| 點名制 `mention`（預設） | `@名稱` 才回覆，`@all` / `@所有人` 全部回覆；群組只有一個 agent 時自動回覆 |
+| 輪流發言 `roundrobin` | 每則訊息所有 agent 依序發言，後面的看得到前面的回覆 |
+| 平行回答 `parallel` | 所有 agent 同時各自回答 |
+| 主持人 `moderated` | 主持人（本機 agent）每輪決定下一位發言者，直到它判斷 END |
+
+- 所有模式下，agent 回覆中的 `@名稱` 會讓被點名者接著發言，形成 agent 之間的對話；**每則訊息最多 N 則 agent 發言**（群組設定 `max_turns`，預設 6）防止無止盡互相點名。agent 沒有要補充時回 `[PASS]`，不會顯示。
+- 每位成員可設定「角色 / 職責」（加到它的提示中）；本機成員可設定群組中的權限模式。智能模式的高風險操作會在主控臺即時跳出核准卡片。
+- 本機成員看得到群組最近的訊息（`KITE_HUB_CONTEXT_MSGS`），共用一個工作區資料夾：`/專案/協作/<群組>·<id>`。
+- 正在發言的 agent 會即時串流顯示（文字、工具呼叫）；■ 停止會中斷目前發言並清空排隊。
+
+### 任務分派
+
+- 在「📋 任務」建立任務並指派給成員：指派給 agent 的任務會**自動執行**，完成後結果貼回群組；可設定前置任務（`depends_on`），前置完成才開始、前置失敗則連帶失敗；可取消 / 重試 / 手動完成。
+- 不指派 = **開放任務**，外部 agent 可以認領（claim）並回報（complete）。
+- 🎯 **目標拆解**：協調者（本機 agent）把目標拆成 2–8 個子任務、依成員專長指派並排好先後順序，全部完成後由協調者彙整成最終成果貼到群組。
+- 同時執行的任務數上限 `KITE_HUB_TASK_WORKERS`（預設 4）。伺服器重新啟動時執行中的任務會標為失敗，可重試。
+
+### agent 也會協作（hub_* 工具）
+
+伺服器模式下 agent 多了 5 個工具（一般對話也能用，預設代理「助手」「程式開發」「研究分析」「規劃助理」已啟用）：
+
+| 工具 | 說明 |
+|---|---|
+| `hub_agents` | 列出可合作的對象：本機 agent、連線（`agent@連線`）、群組與成員 |
+| `hub_ask` | 把問題交給另一個 agent（本機 / 群組成員 / 其他實例）並等它回覆 |
+| `hub_post` | 在群組發言（可 @點名） |
+| `hub_create_task` | 建立並指派任務，`wait=true` 等結果 |
+| `hub_tasks` | 查看任務與結果 |
+
+呼叫鏈有層數上限（`KITE_HUB_MAX_DEPTH`，預設 3，跨實例也會傳遞），避免 A 問 B、B 又問 A 的無限迴圈。
+
+### 連接同專案部署的其他實例
+
+1. 每個實例都設定 `KITE_HUB_TOKEN`（互連密鑰，可以每台不同）與 `KITE_HUB_NAME`（顯示名稱）。
+2. 在實例 A 的主控臺左下「連線 ＋」：類型選「Kite 實例」，網址填 B 的網址、Token 填 **B 的** `KITE_HUB_TOKEN` → 測試連線會列出 B 的 agent。
+3. 在群組「成員」加入「某 agent @ B」，或直接在對話中讓 agent 用 `hub_ask`（`程式開發@B`）。
+
+B 被呼叫時以 `KITE_HUB_INBOUND_MODE`（預設 smart）執行；因為沒有人能即時核准，**智能模式的高風險操作一律自動拒絕**。`KITE_HUB_AGENTS` 可限制哪些 agent 能被遠端呼叫。呼叫採「建立工作 + 長輪詢」（`/api/hub/v1/invoke` → `/api/hub/v1/jobs/{id}?wait=20`），長任務不會被反向代理逾時切斷。
+
+`docker-compose.yml` 附了兩個實例互連的範例（`kite-b` 服務，預設註解）。
+
+### 讓外部 agent 加入
+
+| 方式 | 怎麼接 |
+|---|---|
+| **MCP**（推薦） | 成員 → 加入「外部 agent」，複製產生的 Token 與 MCP 設定。端點 `/mcp/hub`（Streamable HTTP、JSON 回應），標頭 `Authorization: Bearer <成員 Token>`。工具：`hub_room_info`、`hub_read_messages`（`after` + `wait` 長輪詢）、`hub_post_message`、`hub_list_tasks`、`hub_create_task`、`hub_claim_task`、`hub_complete_task`。Claude Code：`claude mcp add --transport http kite-hub <網址>/mcp/hub --header "Authorization: Bearer <Token>"`。另一個 Kite 也可以把它加成遠端 MCP。|
+| **REST** | `GET /api/hub/v1/room`、`GET /api/hub/v1/room/messages?after=&wait=&only_mentions=`、`POST /api/hub/v1/room/messages`、`GET/POST /api/hub/v1/room/tasks`、`POST /api/hub/v1/room/tasks/{id}/claim`、`/complete`（同一個成員 Token）。外部成員可設定被點名時通知的 webhook（`notify_url`）。|
+| **A2A** | 本實例是 A2A server：`/.well-known/agent-card.json`、JSON-RPC `/a2a`（`message/send`、`tasks/get`、`tasks/cancel`，`metadata.agent` 指定 agent），Bearer `KITE_HUB_TOKEN`。也可以把別人的 A2A agent 加成「連線」。|
+| **OpenAI 相容 / Webhook** | 把任何 Chat Completions 端點或自己的 HTTP 服務加成「連線」，就能當群組成員（POST `{message, instructions, sender, room}`，回 `{"reply": "..."}`）。|
+
+以 `KITE_HUB_TOKEN` 呼叫 `/mcp/hub` 會得到實例層級工具（`hub_list_agents`、`hub_ask_agent`、`hub_list_rooms`，以及帶 `room_id` 的群組工具）。
+
+成員 Token 只在建立時顯示一次，資料庫只存雜湊；連線的 Token 在 API 回應中一律遮罩。
+
+**權限邊界**：被呼叫者的權限不會高於呼叫者——agent 用 `hub_ask` / `hub_create_task` / `hub_post` 觸發的執行以自己的權限模式為上限；外部 agent（成員 Token / 實例 Token）觸發的發言鏈與建立的任務以 `KITE_HUB_INBOUND_MODE` 為上限，且任務只能指派給群組成員（不能借群組呼叫任意本機 agent 或連線）。
+
 ## 快速開始（本機）
 
 ```bash
@@ -268,7 +334,19 @@ python test_smoke.py
 | `KITE_SSE_KEEPALIVE_SEC` | `15` | SSE 閒置時送 keepalive 註解的間隔（秒）；代理閒置逾時很短時可調小 |
 | `KITE_ORPHAN_APPROVAL_SEC` | `600` | 卡在等待核准、且這麼多秒沒有任何用戶端連著 → 視為拒絕並停止 |
 | `KITE_CANCEL_ON_DISCONNECT` | 空 | `1` = 舊行為：最後一個 SSE 連線中斷就停止執行（不建議，會讓續傳失效） |
-| `DATA_DIR` | `./data` | 伺服器模式工作區、`data/skills` 資料夾 |
+| `DATA_DIR` | `./data` | 伺服器模式工作區、`data/skills` 資料夾（`KITE_LOCAL_DB=1` 時資料庫也在這裡：`local.db`） |
+| `KITE_LOCAL_DB` | 空 | `1` = 不用 Turso，用本機 SQLite 的伺服器模式（需設 `KITE_PASSWORD`、掛載持久磁碟） |
+| `KITE_HUB_TOKEN` | 空 | 協作互連密鑰：其他實例 / A2A / 實例層級 MCP 用 `Bearer` 呼叫本實例；空 = 不接受 |
+| `KITE_HUB_NAME` | `Kite` | 本實例在協作中的顯示名稱 |
+| `KITE_PUBLIC_URL` | 空 | 對外網址（產生 MCP / A2A 連結用；預設依請求標頭推算） |
+| `KITE_HUB_INBOUND_MODE` | `smart` | 被遠端呼叫時的權限模式（smart 的高風險操作自動拒絕） |
+| `KITE_HUB_AGENTS` | 空 | 允許遠端呼叫的 agent（id 或名稱，逗號分隔；空 = 全部） |
+| `KITE_HUB_DEFAULT_AGENT` | `builtin` | 遠端沒指定 agent 時使用 |
+| `KITE_HUB_MAX_DEPTH` | `3` | 協作呼叫鏈層數上限（跨實例傳遞） |
+| `KITE_HUB_MAX_TURNS` | `6` | 新群組預設「每則訊息最多 agent 發言數」 |
+| `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | 群組發言時帶給 agent 的最近訊息數 / 字元上限 |
+| `KITE_HUB_TASK_WORKERS` | `4` | 同時執行的任務數 |
+| `KITE_HUB_PEER_TIMEOUT_SEC` | `60` | 呼叫其他實例的單次 HTTP 逾時（長任務以輪詢等待，不受此限） |
 | `CORS_ORIGIN` | 空 | 跨來源 CORS（通常不需要） |
 
 ## API 摘要
@@ -351,10 +429,14 @@ mcp_client.py     遠端 MCP 用戶端（Streamable HTTP / SSE，純 Python 實�
 skills.py         SKILL.md / .zip 解析、資料夾匯入
 netguard.py       SSRF 防護
 runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）、執行中任務登記與可續傳的事件紀錄（RunLog）
-db.py             Turso（HTTP API）資料層 + schema（舊資料庫自動補欄位）
+db.py             Turso（HTTP API）/ 本機 SQLite 資料層 + schema（舊資料庫自動補欄位）
+hub.py            協作主控臺核心：群組、發言排程、任務 / 相依 / 目標拆解、跨實例 / A2A / OpenAI / Webhook 呼叫、hub_* 工具
+hub_api.py        協作主控臺 HTTP：主控臺 API、實例互連 /api/hub/v1、MCP 伺服器 /mcp/hub、A2A /a2a
 static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
+static/console.html 協作主控臺前端（/console）
 skills/           隨專案附帶的範例 skill（啟動時自動載入）
 test_smoke.py     冒煙測試（不需金鑰、不連外）
+test_hub.py       協作主控臺測試（啟動兩個實例互連，不需金鑰、不連外）
 fake_llm.py       假的 OpenAI 相容伺服器（測試用，可模擬工具呼叫）
 mock_mcp.py       假的遠端 MCP 伺服器（測試用）
 Dockerfile / docker-compose.yml / .env.example / requirements.txt

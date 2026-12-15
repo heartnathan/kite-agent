@@ -12,6 +12,7 @@
   [[chunky]]                    → 中速串流 60 個字（測試斷線續傳）
   [[model]]                     → 回傳請求中的 model（測試聊天框模型選單 / 子代理繼承）
   ((tool:名稱 {"參數": 值}))   → 同 [[tool:…]]，可包在另一個工具參數裡交給子代理
+  [[as:名稱:文字]]              → 協作測試：提示中有「你的名字是「名稱」」時回覆「文字」（同名多個取第一個；文字中的全形＠會轉成 @）
 最後一則若是工具結果，模型會回「工具結果：…」並結束。
 """
 import json
@@ -28,6 +29,7 @@ MODELS = ["gpt-4o", "gpt-4o-mini", "gpt-4.5-preview", "o3-mini",
           "llama-3.3-70b-versatile", "text-embedding-3-small"]
 FAIL_COUNTER: dict[str, int] = {}
 TOOL_RE = re.compile(r"\[\[tool:([\w\-]+)\s*(\{.*?\})?\]\]", re.S)
+AS_RE = re.compile(r"\[\[as:([^:\]]+):([^\]]*)\]\]")
 ALT_TOOL_RE = re.compile(r"\(\(tool:([\w\-]+)\s*(\{.*?\})?\)\)", re.S)
 
 
@@ -50,6 +52,18 @@ def _plan(messages, tools=None, model=None):
     if last.get("role") == "tool":
         return {"text": "工具結果：" + (last.get("content") or "")[:300]}
     text = last.get("content") or ""
+    if "## 輪到你" in text and ("[[as:" in text or "[[slow]]" in text):
+        # 只看最近一則帶指令的群組訊息
+        scope = [ln for ln in text.splitlines() if "[[as:" in ln or "[[slow]]" in ln][-1]
+        if "[[slow]]" in scope:
+            return {"text": "慢" * 200, "slow": True}
+        for name, said in AS_RE.findall(scope):
+            if f"你的名字是「{name}」" in system + text:
+                return {"text": said.replace("＠", "@")}   # 全形＠：避免指令本身被當成點名
+        return {"text": "[PASS]"}
+    if "[[plan]]" in text and "只輸出 JSON 陣列" in text:
+        return {"text": '```json\n[{"title": "查資料", "description": "查", "assignee": "A", "depends_on": []},'
+                        ' {"title": "寫報告", "description": "寫", "assignee": "B", "depends_on": [0]}]\n```'}
     calls = TOOL_RE.findall(text) or ALT_TOOL_RE.findall(text)
     if calls:
         return {"calls": [(n, a or "{}") for n, a in calls]}

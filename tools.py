@@ -219,7 +219,7 @@ class ToolContext:
     def __init__(self, workspace: str | None = WORKSPACE,
                  cancel: CancelToken | None = None, store=None,
                  skills: dict | None = None, spawn=None, emit=None,
-                 file_url=None, call_id: str = "", cwd: str = ""):
+                 file_url=None, call_id: str = "", cwd: str = "", hub_ctx: dict | None = None):
         self.workspace = os.path.abspath(workspace) if workspace else None
         # 目前對話的資料夾（相對於工作區根目錄，例如 "對話/報告·1a2b3c4d"）；空字串 = 根目錄
         self.cwd = (cwd or "").replace("\\", "/").strip("/")
@@ -230,6 +230,7 @@ class ToolContext:
         self.emit = emit or (lambda ev: None)
         self.file_url = file_url or (lambda rel: "/api/files/" + rel)
         self.call_id = call_id
+        self.hub_ctx = hub_ctx      # 協作主控臺：{hub, room_id, member_id, depth}
 
     def for_call(self, call_id: str) -> "ToolContext":
         c = ToolContext.__new__(ToolContext)
@@ -1745,6 +1746,18 @@ def spawn_subagent(ctx: ToolContext, task: str, agent: str = "") -> dict:
     return ctx.spawn(agent or "", task, ctx.call_id)
 
 
+# ---------------------------------------------------------------- 協作主控臺（hub.py）
+
+def _hub_call(fn_name):
+    def impl(ctx, **kw):
+        import hub as hub_mod      # 延遲匯入：hub.py 會匯入本模組
+        try:
+            return getattr(hub_mod, fn_name)(ctx, **kw)
+        except hub_mod.HubError as exc:
+            return {"ok": False, "error": str(exc)}
+    return impl
+
+
 # ---------------------------------------------------------------- 註冊表
 
 def _fn(name, desc, props, required=None):
@@ -1879,6 +1892,29 @@ CATALOG: list[dict] = [
                  {"task": {**_S, "description": "交代完整的子任務內容（子代理看不到目前對話）"},
                   "agent": {**_S, "description": "選填：要使用的 agent 名稱或 id，預設同目前 agent"}},
                  ["task"])},
+    {"group": "hub", "dangerous": False, "impl": _hub_call("tool_agents"),
+     "spec": _fn("hub_agents", "協作主控臺：列出可以合作的對象——本機 agent、其他實例 / 遠端 agent（名稱@連線）、群組與目前群組的成員。",
+                 {})},
+    {"group": "hub", "dangerous": False, "impl": _hub_call("tool_ask"),
+     "spec": _fn("hub_ask", "協作主控臺：把問題或子任務交給另一個 agent（本機 agent、群組成員、或其他實例的 agent@連線）並等待它的回覆。"
+                 "對方看不到目前對話，message 要寫完整。",
+                 {"target": {**_S, "description": "對象：agent 名稱、群組成員名稱、或 agent名稱@連線名稱"},
+                  "message": {**_S, "description": "完整的問題或任務內容"}}, ["target", "message"])},
+    {"group": "hub", "dangerous": False, "impl": _hub_call("tool_post"),
+     "spec": _fn("hub_post", "協作主控臺：在群組發一則訊息（可用 @名稱 點名成員，被點名的 agent 會回覆）。在群組中執行時預設發到目前群組。",
+                 {"content": _S, "room": {**_S, "description": "選填：群組名稱或 id（不在群組中執行時必填）"}}, ["content"])},
+    {"group": "hub", "dangerous": False, "impl": _hub_call("tool_create_task"),
+     "spec": _fn("hub_create_task", "協作主控臺：建立任務並指派給成員 / agent（指派給 agent 會自動開始執行，完成後結果會貼到群組）。"
+                 "不指派 = 開放任務，等外部 agent 認領。wait=true 會等任務結束並回傳結果。",
+                 {"title": _S, "description": {**_S, "description": "完整說明（被指派者看不到目前對話）"},
+                  "assignee": {**_S, "description": "成員名稱、agent 名稱或 agent@連線；留空 = 開放認領"},
+                  "room": {**_S, "description": "選填：群組名稱或 id"},
+                  "depends_on": {"type": "array", "items": _S, "description": "選填：前置任務 id"},
+                  "wait": _B}, ["title"])},
+    {"group": "hub", "dangerous": False, "impl": _hub_call("tool_tasks"),
+     "spec": _fn("hub_tasks", "協作主控臺：查看任務清單與結果（預設目前群組）。",
+                 {"status": {**_S, "description": "選填：pending / running / waiting / done / failed / cancelled"},
+                  "room": {**_S, "description": "選填：群組名稱或 id"}})},
 ]
 
 TOOL_INDEX = {t["spec"]["function"]["name"]: t for t in CATALOG}
@@ -1903,6 +1939,12 @@ def server_disabled_tools(mode: str, has_password: bool) -> dict[str, str]:
             if t["group"] in WORKSPACE_GROUPS:
                 off.setdefault(name, "瀏覽器模式未設定 KITE_PASSWORD：伺服器端檔案與程式執行工具停用")
     return off
+
+
+def hub_available() -> bool:
+    """協作主控臺（伺服器模式）是否已啟動；沒有時 hub_* 工具不提供給模型。"""
+    import hub as hub_mod
+    return hub_mod.HUB_INSTANCE.get("hub") is not None
 
 
 def agent_allows(enabled_tools, name: str) -> bool:

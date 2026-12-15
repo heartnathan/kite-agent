@@ -21,7 +21,31 @@ services:
       # ---- LLM ----
       # 不需要 LLM 環境變數：啟動後在網頁左下角 ⚙️ 設定供應商 / 模型
       DATA_DIR: /data
+      # ---- 協作主控臺（/console）：需要伺服器模式 ----
+      # 不用 Turso 時可改用本機 SQLite（資料在 ./data/local.db）：
+      # KITE_LOCAL_DB: "1"
+      # KITE_HUB_TOKEN: "change-me-a"     # 其他實例呼叫本實例用的密鑰
+      # KITE_HUB_NAME: "kite-a"
     volumes:
       # 伺服器模式的 agent 工作區、data/skills 資料夾
       - ./data:/data
     restart: unless-stopped
+
+  # ---- 範例：同專案部署第二個實例，與上面的實例互連協作 ----
+  # 在 kite-a 的主控臺「連線 ＋」→ Kite 實例，網址 http://kite-b:8000，Token = change-me-b
+  # kite-b:
+  #   image: kite-agent:latest
+  #   container_name: kite-b
+  #   ports:
+  #     - "8001:8000"
+  #   environment:
+  #     PORT: "8000"
+  #     HOST: 0.0.0.0
+  #     DATA_DIR: /data
+  #     KITE_LOCAL_DB: "1"
+  #     KITE_PASSWORD: "change-me"
+  #     KITE_HUB_TOKEN: "change-me-b"
+  #     KITE_HUB_NAME: "kite-b"
+  #   volumes:
+  #     - ./data-b:/data
+  #   restart: unless-stopped

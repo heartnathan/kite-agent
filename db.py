@@ -273,7 +273,7 @@ PRESET_AGENTS = [
         "temperature": 0.4, "max_tokens": 8192, "max_iterations": 40,
         "enabled_tools": ["search_web", "web_fetch", "http_request", "calculator", "todo_write",
                           "memory_*", "load_skill", "spawn_subagent", "read_file", "write_file",
-                          "list_files", "mcp__*"], "default_permission_mode": "smart",
+                          "list_files", "mcp__*", "hub_*"], "default_permission_mode": "smart",
     },
     {
         "id": "preset-writer", "name": "寫作編輯", "avatar": "✍️",
@@ -326,7 +326,7 @@ PRESET_AGENTS = [
         ),
         "temperature": 0.6, "max_tokens": 4096, "max_iterations": 30,
         "enabled_tools": ["todo_write", "memory_*", "search_web", "web_fetch", "calculator",
-                          "spawn_subagent", "write_file", "read_file", "list_files", "load_skill", "mcp__*"], "default_permission_mode": "smart",
+                          "spawn_subagent", "write_file", "read_file", "list_files", "load_skill", "mcp__*", "hub_*"], "default_permission_mode": "smart",
     },
 ]
 PRESETS_VERSION = "1"

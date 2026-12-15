@@ -340,7 +340,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
               find_agent=None, file_url=None, summary: str = "",
               history_offset: int = 0, depth: int = 0, url_check=None,
               permission_mode: str | None = None, approval_gate=None,
-              workspace_cwd: str = "") -> dict:
+              workspace_cwd: str = "", hub_ctx: dict | None = None) -> dict:
     cancel = cancel or CancelToken()
     mode = perm_mod.normalize_mode(permission_mode)
     disabled = dict(disabled or {})
@@ -390,13 +390,14 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                         workspace=workspace, disabled=disabled, find_agent=find_agent,
                         file_url=file_url, depth=depth + 1, url_check=url_check,
                         permission_mode=mode, approval_gate=approval_gate,   # 子代理繼承權限模式，不能提權
-                        workspace_cwd=workspace_cwd)
+                        workspace_cwd=workspace_cwd, hub_ctx=hub_ctx)
         return {"ok": res["ok"], "agent": target.get("name", ""), "status": res["status"],
                 "result": res["content"]}
 
     ctx = tools_mod.ToolContext(workspace=workspace, cancel=cancel, store=store,
                                 skills=skills_map, spawn=spawn, emit=emit,
-                                file_url=file_url, cwd=workspace_cwd)
+                                file_url=file_url, cwd=workspace_cwd,
+                                hub_ctx={**(hub_ctx or {}), "mode": mode})   # hub_* 工具：被呼叫者不能比自己權限高
 
     # ---- 工具清單 ----
     if not workspace:
@@ -405,6 +406,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 disabled.setdefault(name, "沒有工作區")
     if not skills_map:
         disabled.setdefault("load_skill", "沒有可用的 skill")
+    if not (hub_ctx or {}).get("hub") and not tools_mod.hub_available():
+        for name, t in tools_mod.TOOL_INDEX.items():
+            if t["group"] == "hub":
+                disabled.setdefault(name, "協作主控臺只在伺服器模式可用")
     if depth + 1 > SUBAGENT_DEPTH:
         disabled.setdefault("spawn_subagent", "子代理層數上限")
     # 權限模式：只讀時不提供會修改東西的工具（執行時另外再檢查一次）

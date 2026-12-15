@@ -551,6 +551,7 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
   <div id="sidebarFoot">
     <button class="btn primary" id="newChatBtn" style="flex:1">＋ 新對話</button>
     <button class="btn" id="settingsBtn" title="設定：模型 / Skills / MCP / 記憶 / 資料">⚙️</button>
+    <a class="btn" id="consoleBtn" href="/console" title="協作主控臺：多 agent 群組聊天、任務分派、跨實例協作" style="text-decoration:none">🤝</a>
     <button class="btn" id="logoutBtn" title="登出" style="display:none">⎋</button>
     <div id="statusDot" title="連線狀態"></div>
   </div>
@@ -1633,7 +1634,7 @@ function addText(bubble, text, cls) {
 }
 /* ---------- 工具呼叫卡片（2.4.0） ---------- */
 // 每個工具：圖示、正體中文名稱、一行參數摘要；同一段連續的工具呼叫放在同一組（.tgroup）。
-const TOOL_GROUP_IC = { web: "🌐", calc: "🧮", file: "📄", exec: "💻", plan: "📋", memory: "🧠", skill: "📘", agent: "🤖", mcp: "🔌" };
+const TOOL_GROUP_IC = { web: "🌐", calc: "🧮", file: "📄", exec: "💻", plan: "📋", memory: "🧠", skill: "📘", agent: "🤖", mcp: "🔌", hub: "🤝" };
 const TOOL_META = {
   search_web: ["web", "搜尋網路"], web_fetch: ["web", "讀取網頁"], http_request: ["web", "HTTP 請求"],
   download_file: ["web", "下載檔案", "⬇️"], calculator: ["calc", "計算"],
@@ -1646,6 +1647,8 @@ const TOOL_META = {
   run_shell: ["exec", "執行指令"], run_python: ["exec", "執行 Python", "🐍"],
   todo_write: ["plan", "更新待辦"], memory_save: ["memory", "存入記憶"], memory_search: ["memory", "搜尋記憶"],
   memory_delete: ["memory", "刪除記憶"], load_skill: ["skill", "載入 Skill"], spawn_subagent: ["agent", "子代理"],
+  hub_agents: ["hub", "協作對象"], hub_ask: ["hub", "詢問 agent", "💬"], hub_post: ["hub", "群組發言", "📣"],
+  hub_create_task: ["hub", "指派任務", "📋"], hub_tasks: ["hub", "查看任務", "📋"],
 };
 const TC_TRUNC_CHARS = 4000, TC_TRUNC_LINES = 60;
 function toolMeta(name) {
@@ -1688,6 +1691,9 @@ function toolSummary(name, args) {
     case "memory_search": return oneLine(a.query || "（最近）", 60);
     case "load_skill": return a.name || "";
     case "spawn_subagent": return (a.agent ? `[${a.agent}] ` : "") + firstLine(a.task);
+    case "hub_ask": return `→ ${a.target || ""}：${firstLine(a.message)}`;
+    case "hub_post": return firstLine(a.content);
+    case "hub_create_task": return (a.assignee ? `→ ${a.assignee}：` : "") + oneLine(a.title, 70);
     default:
       if (a.path !== undefined) return oneLine(a.path || ".");
       if (a.url) return oneLine(a.url);

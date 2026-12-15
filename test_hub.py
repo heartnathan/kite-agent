@@ -1,0 +1,332 @@
+"""協作主控臺測試：啟動兩個 Kite 實例（本機 SQLite 伺服器模式）＋ 假 LLM，測試
+群組聊天（點名 / 輪流 / 平行 / 鏈式點名 / 發言上限）、跨實例呼叫、任務分派與相依、目標拆解、
+外部 agent（REST + MCP）、A2A、agent 的 hub 工具。不需金鑰、不連外部服務。
+
+執行：python test_hub.py
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import httpx
+import uvicorn
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
+
+fails = []
+
+
+def check(name, cond, extra=""):
+    print(("PASS " if cond else "FAIL ") + name + (("  → " + str(extra)[:400]) if extra and not cond else ""))
+    if not cond:
+        fails.append(name)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+import fake_llm  # noqa: E402
+
+LLM_PORT = free_port()
+_srv = uvicorn.Server(uvicorn.Config(fake_llm.app, host="127.0.0.1", port=LLM_PORT, log_level="warning"))
+threading.Thread(target=_srv.run, daemon=True).start()
+while not _srv.started:
+    time.sleep(0.05)
+LLM = f"http://127.0.0.1:{LLM_PORT}/v1"
+
+PROCS = []
+
+
+def start_instance(name, token):
+    port = free_port()
+    d = tempfile.mkdtemp(prefix=f"kitehub_{name}_")
+    env = {**os.environ, "PORT": str(port), "HOST": "127.0.0.1", "DATA_DIR": d, "KITE_LOCAL_DB": "1",
+           "KITE_PASSWORD": "pw-" + name, "KITE_HUB_TOKEN": token, "KITE_HUB_NAME": name,
+           "KITE_LLM_RETRY_DELAY": "0.01", "PYTHONUNBUFFERED": "1"}
+    for k in ("DATABASE_URL", "TURSO_AUTH_TOKEN", "LIBSQL_PATH"):
+        env.pop(k, None)
+    log = open(os.path.join(d, "server.log"), "w")
+    p = subprocess.Popen([sys.executable, os.path.join(ROOT, "web.py")], env=env, stdout=log, stderr=log, cwd=ROOT)
+    PROCS.append(p)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(200):
+        try:
+            if httpx.get(base + "/api/health", timeout=1).status_code == 200:
+                break
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    c = httpx.Client(base_url=base, headers={"Authorization": "Bearer pw-" + name}, timeout=60, trust_env=False)
+    pr = c.post("/api/providers", json={"name": "fake", "base_url": LLM, "api_key": "x"}).json()["provider"]
+    c.put("/api/default", json={"provider_id": pr["id"], "model": "gpt-4o"})
+    return base, c, d
+
+
+def wait_for(fn, timeout=30, step=0.2):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        last = fn()
+        if last:
+            return last
+        time.sleep(step)
+    return last
+
+
+try:
+    A_BASE, A, A_DIR = start_instance("alpha", "tok-alpha")
+    B_BASE, B, B_DIR = start_instance("beta", "tok-beta")
+
+    print("\n===== 權限上限 cap_mode =====")
+    import hub as hub_mod  # noqa: E402
+    check("cap_mode lowers root to smart", hub_mod.cap_mode("root", "smart") == "smart")
+    check("cap_mode keeps lower mode", hub_mod.cap_mode("readonly", "root") == "readonly")
+    check("cap_mode no cap", hub_mod.cap_mode("root", None) == "root")
+
+    print("\n===== 基本資訊 =====")
+    info = A.get("/api/hub/info").json()
+    check("hub info enabled", info.get("enabled") is True and info.get("token_configured"), info)
+    check("console page", A.get("/console").status_code == 200 and "協作主控臺" in A.get("/console").text)
+    nologin = httpx.get(A_BASE + "/api/hub/rooms", trust_env=False)
+    check("console API needs login", nologin.status_code == 401)
+    check("v1 card needs hub token", httpx.get(A_BASE + "/api/hub/v1/card", trust_env=False).status_code == 401)
+    card = httpx.get(A_BASE + "/api/hub/v1/card", headers={"Authorization": "Bearer tok-alpha"}, trust_env=False).json()
+    check("v1 card lists agents", any(a["id"] == "builtin" for a in card.get("agents", [])), card)
+
+    print("\n===== 群組：點名制 / 鏈式點名 =====")
+    room = A.post("/api/hub/rooms", json={"name": "研發群", "topic": "測試", "mode": "mention",
+                                          "agents": ["builtin", "preset-coder"]}).json()
+    rid = room["id"]
+    mem = A.get(f"/api/hub/rooms/{rid}").json()["members"]
+    names = [m["name"] for m in mem]
+    check("room created with 2 local members", len(mem) == 2, names)
+    m1, m2 = names
+    A.patch(f"/api/hub/members/{mem[0]['id']}", json={"name": "A"})
+    A.patch(f"/api/hub/members/{mem[1]['id']}", json={"name": "B"})
+    r = A.post(f"/api/hub/rooms/{rid}/messages",
+               json={"content": "@A 請開始 [[as:A:收到，＠B 請接手]] [[as:B:B 完成了]]"})
+    check("post message", r.status_code == 201, r.text)
+
+    def msgs():
+        return A.get(f"/api/hub/rooms/{rid}/messages").json()
+    got = wait_for(lambda: [m for m in msgs() if m["content"] == "B 完成了"] and msgs())
+    seq = [(m["sender_name"], m["content"]) for m in (got or [])]
+    check("A replied then B replied via @mention chain",
+          ("A", "收到，@B 請接手") in seq and ("B", "B 完成了") in seq, seq)
+    check("mentions parsed", any(m["mentions"] for m in got or [] if m["sender_name"] == "A"))
+
+    print("\n===== 群組：沒點名不回覆、[PASS] 不顯示 =====")
+    n0 = len(msgs())
+    A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "大家好（沒有點名）"})
+    time.sleep(1.5)
+    check("mention mode: no reply without mention", len(msgs()) == n0 + 1)
+    A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "@all [[as:A:A 在]]"})
+    wait_for(lambda: any(m["content"] == "A 在" for m in msgs()))
+    time.sleep(1.0)
+    last = msgs()
+    check("@all: A replies, B [PASS] hidden", any(m["content"] == "A 在" for m in last)
+          and not any("PASS" in m["content"] for m in last), [m["content"] for m in last[-3:]])
+
+    print("\n===== 群組：輪流 / 平行 / 上限 =====")
+    A.patch(f"/api/hub/rooms/{rid}", json={"mode": "roundrobin"})
+    A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "輪流 [[as:A:A 第一]] [[as:B:B 第二]]"})
+    got = wait_for(lambda: [m for m in msgs() if m["content"] == "B 第二"] and msgs())
+    order = [m["content"] for m in got or []]
+    check("roundrobin order A then B", "A 第一" in order and order.index("A 第一") < order.index("B 第二"), order)
+    A.patch(f"/api/hub/rooms/{rid}", json={"mode": "parallel"})
+    A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "平行 [[as:A:A 平行]] [[as:B:B 平行]]"})
+    got = wait_for(lambda: {"A 平行", "B 平行"} <= {m["content"] for m in msgs()})
+    check("parallel both reply", bool(got))
+    A.patch(f"/api/hub/rooms/{rid}", json={"mode": "mention", "max_turns": 3})
+    A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "@A 乒乓 [[as:A:＠B 乒]] [[as:B:＠A 乓]]"})
+    got = wait_for(lambda: any("發言上限" in m["content"] for m in msgs()), timeout=40)
+    pp = [m for m in msgs() if m["content"] in ("@B 乒", "@A 乓")]
+    check("ping-pong stopped by max_turns", bool(got) and len(pp) == 3, len(pp))
+    A.patch(f"/api/hub/rooms/{rid}", json={"max_turns": 6})
+
+    print("\n===== 跨實例：beta 當成 alpha 的成員 =====")
+    pr = A.post("/api/hub/peers", json={"name": "beta", "kind": "kite", "url": B_BASE, "token": "tok-beta"}).json()
+    check("peer token masked", "token" not in pr and pr.get("has_token"), pr)
+    t = A.post(f"/api/hub/peers/{pr['id']}/test").json()
+    check("peer test returns card", t.get("ok") and t["card"]["name"] == "beta", t)
+    bad = A.post("/api/hub/peers", json={"name": "beta-bad", "kind": "kite", "url": B_BASE, "token": "nope"}).json()
+    tb = A.post(f"/api/hub/peers/{bad['id']}/test").json()
+    check("peer with wrong token fails", tb.get("ok") is False, tb)
+    A.delete(f"/api/hub/peers/{bad['id']}")
+    m = A.post(f"/api/hub/rooms/{rid}/members", json={"kind": "peer", "peer_id": pr["id"], "ref": "builtin",
+                                                      "name": "Remote"}).json()
+    check("peer member added", m.get("kind") == "peer" and m["name"] == "Remote", m)
+    A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "@Remote 你好 [[as:Remote:遠端在]]"})
+    got = wait_for(lambda: any(x["sender_name"] == "Remote" for x in msgs()), timeout=40)
+    rem = [x for x in msgs() if x["sender_name"] == "Remote"]
+    check("remote instance replied in room", bool(got) and rem and rem[-1]["status"] == "ok", rem[-1:] if rem else msgs()[-2:])
+    jobs = B.get("/api/hub/jobs").json()
+    check("beta recorded inbound job", any(j["status"] == "done" for j in jobs), jobs[:2])
+    ask = A.post("/api/hub/ask", json={"target": "builtin@beta", "message": "[[as:x:y]] 直接問"}).json()
+    check("direct ask agent@peer", ask.get("ok") and ask.get("reply"), ask)
+
+    print("\n===== 任務：指派、相依、取消、重試 =====")
+    t1 = A.post("/api/hub/tasks", json={"title": "第一步", "description": "做第一步", "assignee": "A", "room_id": rid}).json()
+    t2 = A.post("/api/hub/tasks", json={"title": "第二步", "description": "接著做", "assignee": "Remote",
+                                        "room_id": rid, "depends_on": [t1["id"]]}).json()
+    check("task assigned to member", t1["assignee_name"] == "A" and t2["assignee_name"] == "Remote")
+
+    def task(tid):
+        return A.get("/api/hub/tasks", params={"room_id": rid}).json()
+    done = wait_for(lambda: all(x["status"] == "done" for x in task(rid) if x["id"] in (t1["id"], t2["id"])), timeout=40)
+    tl = {x["id"]: x for x in task(rid)}
+    check("dependent tasks done", bool(done), [(x["title"], x["status"], x["result"][:60]) for x in tl.values()])
+    check("task result posted to room", any(x["task_id"] == t1["id"] for x in msgs()))
+    t3 = A.post("/api/hub/tasks", json={"title": "慢任務", "description": "[[slow]]", "assignee": "A", "room_id": rid}).json()
+    time.sleep(0.8)
+    A.post(f"/api/hub/tasks/{t3['id']}/cancel")
+    c3 = wait_for(lambda: next((x for x in task(rid) if x["id"] == t3["id"] and x["status"] == "cancelled"), None))
+    check("task cancel", bool(c3))
+    rr = A.post(f"/api/hub/tasks/{t3['id']}/retry").json()
+    check("task retry → pending/running", rr["status"] in ("pending", "running"), rr)
+    A.post(f"/api/hub/tasks/{t3['id']}/cancel")
+
+    print("\n===== 目標拆解 =====")
+    pl = A.post(f"/api/hub/rooms/{rid}/plan", json={"goal": "[[plan]] 做一份報告", "coordinator": "A"}).json()
+    check("plan created 2 subtasks", len(pl.get("tasks", [])) == 2, pl)
+    pid = pl.get("parent", {}).get("id")
+    fin = wait_for(lambda: next((x for x in task(rid) if x["id"] == pid and x["status"] == "done"), None), timeout=60)
+    check("goal synthesized after subtasks", bool(fin), [(x["title"], x["status"]) for x in task(rid)][:6])
+    check("goal summary posted", any("彙整結果" in x["content"] for x in msgs()))
+
+    print("\n===== 外部 agent（REST + MCP）=====")
+    ext = A.post(f"/api/hub/rooms/{rid}/members", json={"kind": "external", "name": "Claude"}).json()
+    tok = ext.get("token")
+    check("external member token shown once", tok and tok.startswith("kmt_") and ext["join"]["mcp_url"].endswith("/mcp/hub"))
+    check("token not listed later", all("token" not in x for x in A.get(f"/api/hub/rooms/{rid}").json()["members"]))
+    E = httpx.Client(base_url=A_BASE, headers={"Authorization": "Bearer " + tok}, timeout=60, trust_env=False)
+    info = E.get("/api/hub/v1/room").json()
+    check("external sees room", info["room"]["id"] == rid and info["me"]["name"] == "Claude", info)
+    check("external cannot use console API", E.get("/api/hub/rooms").status_code == 401)
+    r = E.post("/api/hub/v1/room/messages", json={"content": "@A 我是外部 agent [[as:A:歡迎 ＠Claude]]"})
+    check("external post", r.status_code == 201, r.text)
+    got = E.get("/api/hub/v1/room/messages", params={"after": r.json()["seq"], "wait": 20, "only_mentions": True}).json()
+    check("external long-poll gets mention", got["messages"] and got["messages"][0]["mentions_me"], got)
+    ot = A.post("/api/hub/tasks", json={"title": "開放任務", "room_id": rid}).json()
+    cl = E.post(f"/api/hub/v1/room/tasks/{ot['id']}/claim").json()
+    check("external claim task", cl.get("assigned_to_me") and cl["status"] == "running", cl)
+    cp = E.post(f"/api/hub/v1/room/tasks/{ot['id']}/complete", json={"result": "外部完成"}).json()
+    check("external complete task", cp.get("status") == "done", cp)
+
+    def rpc(client, method, params=None, i=1):
+        return client.post("/mcp/hub", json={"jsonrpc": "2.0", "id": i, "method": method, "params": params or {}}).json()
+    ini = rpc(E, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
+    check("mcp initialize", ini["result"]["serverInfo"]["name"] == "kite-hub", ini)
+    tl = rpc(E, "tools/list")
+    tn = {x["name"] for x in tl["result"]["tools"]}
+    check("mcp member tools", {"hub_read_messages", "hub_post_message", "hub_claim_task"} <= tn, tn)
+    cr = rpc(E, "tools/call", {"name": "hub_post_message", "arguments": {"content": "來自 MCP"}})
+    check("mcp post", not cr["result"]["isError"], cr)
+    check("mcp message in room", any(x["content"] == "來自 MCP" and x["sender_name"] == "Claude" for x in msgs()))
+    bad = httpx.post(A_BASE + "/mcp/hub", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, trust_env=False)
+    check("mcp needs token", bad.status_code == 401)
+    I = httpx.Client(base_url=A_BASE, headers={"Authorization": "Bearer tok-alpha"}, timeout=60, trust_env=False)
+    tn2 = {x["name"] for x in rpc(I, "tools/list")["result"]["tools"]}
+    check("mcp instance tools", {"hub_list_agents", "hub_ask_agent", "hub_list_rooms"} <= tn2, tn2)
+    ans = rpc(I, "tools/call", {"name": "hub_ask_agent", "arguments": {"agent": "builtin", "message": "hi"}})
+    check("mcp ask agent", "假模型" in ans["result"]["content"][0]["text"], ans)
+
+    # 權限邊界：外部 agent / 實例 Token 只能把群組任務指派給群組成員，且任務以 KITE_HUB_INBOUND_MODE 為上限
+    r = E.post("/api/hub/v1/room/tasks", json={"title": "越權", "assignee": "builtin"})
+    check("external task to non-member local agent refused", r.status_code == 403, r.text)
+    r = I.post("/api/hub/v1/room/tasks", json={"title": "越權2", "assignee": "builtin@beta", "room_id": rid})
+    check("instance-token task to peer refused", r.status_code in (403, 404), r.text)
+    cr = rpc(E, "tools/call", {"name": "hub_create_task", "arguments": {"title": "越權3", "assignee": "preset-coder"}})
+    check("mcp task to non-member refused", cr["result"]["isError"], cr)
+    r = E.post("/api/hub/v1/room/tasks", json={"title": "成員任務", "assignee": "A"})
+    check("external task to room member ok", r.status_code == 201, r.text)
+    row = next((t for t in A.get("/api/hub/tasks", params={"room_id": rid}).json() if t["id"] == r.json()["id"]), {})
+    check("external task capped at inbound mode", row.get("max_mode") == "smart", row)
+    bad = I.post("/a2a", json=[1, 2]).json()
+    check("a2a rejects non-object request", bad.get("error", {}).get("code") == -32600, bad)
+
+    print("\n===== Kite 的 MCP 用戶端連 Kite 的 MCP 伺服器 =====")
+    mc = B.post("/api/mcp/test", json={"name": "alpha-hub", "url": A_BASE + "/mcp/hub", "transport": "auto",
+                                       "headers": {"Authorization": "Bearer " + tok}}).json()
+    check("kite MCP client can connect to hub MCP", mc.get("ok") and any(
+        "hub_read_messages" in json.dumps(x, ensure_ascii=False) for x in mc.get("tools", [])), mc)
+
+    print("\n===== A2A =====")
+    ac = httpx.get(A_BASE + "/.well-known/agent-card.json", trust_env=False).json()
+    check("a2a card", ac["url"].endswith("/a2a") and ac["skills"], ac)
+    a2a = I.post("/a2a", json={"jsonrpc": "2.0", "id": "1", "method": "message/send", "params": {
+        "message": {"role": "user", "kind": "message", "messageId": "m1", "parts": [{"kind": "text", "text": "嗨"}]}}}).json()
+    check("a2a message/send completed", a2a["result"]["status"]["state"] == "completed"
+          and "假模型" in a2a["result"]["artifacts"][0]["parts"][0]["text"], a2a)
+    pa = B.post("/api/hub/peers", json={"name": "alpha-a2a", "kind": "a2a", "url": A_BASE, "token": "tok-alpha"}).json()
+    ta = B.post(f"/api/hub/peers/{pa['id']}/test").json()
+    check("a2a peer card discovery", ta.get("ok") and ta["card"]["agents"], ta)
+    ask = B.post("/api/hub/ask", json={"target": "alpha-a2a", "message": "透過 A2A"}).json()
+    check("call via A2A client", ask.get("ok") and "假模型" in ask.get("reply", ""), ask)
+    po = B.post("/api/hub/peers", json={"name": "llm", "kind": "openai", "url": LLM, "token": "x",
+                                        "config": {"model": "gpt-4o"}}).json()
+    ask = B.post("/api/hub/ask", json={"target": "llm", "message": "hi"}).json()
+    check("openai-compatible peer", ask.get("ok") and ask.get("reply"), ask)
+
+    print("\n===== agent 的 hub 工具 =====")
+    r = A.post("/api/chat", json={"message": '[[tool:hub_agents {}]]'}, timeout=60)
+    check("hub_agents tool from normal chat", "研發群" in r.text and "beta" in r.text, r.text[-500:])
+    r = A.post("/api/chat", json={"message": '[[tool:hub_ask {"target": "builtin@beta", "message": "hi"}]]'}, timeout=60)
+    check("hub_ask tool across instances", "假模型" in r.text, r.text[-500:])
+    r = A.post("/api/chat", json={"message": '[[tool:hub_create_task {"title": "工具建立", "assignee": "A", "room": "研發群", "wait": true}]]'}, timeout=60)
+    check("hub_create_task tool (wait)", '\\"status\\": \\"done\\"' in r.text or '"status": "done"' in r.text, r.text[-600:])
+    tt = next((t for t in A.get("/api/hub/tasks", params={"room_id": rid}).json() if t["title"] == "工具建立"), {})
+    check("hub_create_task inherits caller permission as ceiling", tt.get("max_mode") == "smart", tt)
+    r = A.post("/api/chat", json={"message": '[[tool:hub_post {"content": "工具發言", "room": "研發群"}]]'}, timeout=60)
+    check("hub_post tool", any(x["content"] == "工具發言" for x in msgs()))
+
+    print("\n===== 停止 / 刪除 =====")
+    A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "@A [[slow]]"})
+    time.sleep(0.8)
+    st = A.get(f"/api/hub/rooms/{rid}/poll", params={"v": -1, "after": 10 ** 6}).json()["state"]
+    check("activity shows speaking member", st["busy"] and st["activity"], st)
+    A.post(f"/api/hub/rooms/{rid}/stop")
+    idle = wait_for(lambda: not A.get(f"/api/hub/rooms/{rid}").json()["state"]["busy"])
+    check("stop room", bool(idle))
+    check("delete room", A.delete(f"/api/hub/rooms/{rid}").status_code == 200)
+
+    print("\n===== 瀏覽器模式：主控臺停用 =====")
+    port = free_port()
+    d = tempfile.mkdtemp()
+    env = {**os.environ, "PORT": str(port), "HOST": "127.0.0.1", "DATA_DIR": d}
+    for k in ("DATABASE_URL", "KITE_LOCAL_DB", "KITE_PASSWORD"):
+        env.pop(k, None)
+    p = subprocess.Popen([sys.executable, os.path.join(ROOT, "web.py")], env=env, cwd=ROOT,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    PROCS.append(p)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            if httpx.get(base + "/api/health", timeout=1, trust_env=False).status_code == 200:
+                break
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    hi = httpx.get(base + "/api/hub/info", trust_env=False).json()
+    check("browser mode hub disabled", hi.get("enabled") is False, hi)
+finally:
+    for p in PROCS:
+        p.terminate()
+    for p in PROCS:
+        try:
+            p.wait(5)
+        except Exception:  # noqa: BLE001
+            p.kill()
+
+print("\n" + ("全部通過 ✅" if not fails else f"失敗 {len(fails)} 項：{fails}"))
+sys.exit(1 if fails else 0)
