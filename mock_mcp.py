@@ -1,24 +1,24 @@
-"""本機測試用的假遠端 MCP 伺服器（不進 docker image）。
+"""Fake remote MCP server for local tests (not in the docker image).
 
-同時提供兩種傳輸：
-  Streamable HTTP：POST /mcp（?sse=1 時以 SSE 回應），會發 Mcp-Session-Id
-  舊版 SSE：GET /sse 取得 endpoint，再 POST /messages?session=...
-需要標頭 Authorization: Bearer t0k（測試自訂標頭）。
-2.4.4 測試用的查詢參數（POST /mcp?...）：
-  strid=1     回應的 id 改成字串
-  ping=1      非 initialize 的請求以 SSE 回應，先送伺服器端 ping，等用戶端回覆後才送結果
-  resume=1    非 initialize 的請求：SSE 只送一個帶 id 的空事件就斷線，結果要用 GET + Last-Event-ID 續傳取得
-  hang=1      非 initialize 的請求：SSE 只送 keep-alive 註解，永遠不回結果
-  wrongid=1   非 initialize 的請求：SSE 回一個 id 對不上的結果，然後只送 keep-alive
-  ver=X       initialize 回應的 protocolVersion 改成 X
-  pages=inf / same   tools/list 永遠有 nextCursor（遞增 / 重複同一個）
-工具：echo(text)、add(a, b)、sleep(seconds)、delete_item(id)、remove_thing(id)、update_note(text)
-權限模式測試用的 annotations：
-  echo / add      readOnlyHint=true（只讀模式可用）
-  sleep           沒有 annotations、名稱無害（智能模式自動執行）
-  delete_item     destructiveHint=true（智能模式需核准）
-  remove_thing    沒有 annotations、名稱像刪除（智能模式以名稱判斷需核准）
-  update_note     readOnlyHint=false、destructiveHint=false（智能模式自動執行、只讀模式隱藏）
+Serves two transports:
+  Streamable HTTP: POST /mcp (SSE response with ?sse=1), issues Mcp-Session-Id
+  legacy SSE: GET /sse for the endpoint, then POST /messages?session=...
+Requires the header Authorization: Bearer t0k (tests custom headers).
+Query parameters for the 2.4.4 tests (POST /mcp?...):
+  strid=1     the response id becomes a string
+  ping=1      non-initialize requests answer over SSE: a server ping first, the result only after the client replies
+  resume=1    non-initialize requests: SSE sends one empty event with an id and disconnects; the result must be resumed with GET + Last-Event-ID
+  hang=1      non-initialize requests: SSE sends only keep-alive comments and never a result
+  wrongid=1   non-initialize requests: SSE returns a result with a mismatched id, then only keep-alives
+  ver=X       the initialize response's protocolVersion becomes X
+  pages=inf / same   tools/list always has a nextCursor (incrementing / always the same)
+Tools: echo(text), add(a, b), sleep(seconds), delete_item(id), remove_thing(id), update_note(text)
+annotations for the permission-mode tests:
+  echo / add      readOnlyHint=true (available in read-only mode)
+  sleep           no annotations, harmless name (runs automatically in smart mode)
+  delete_item     destructiveHint=true (needs approval in smart mode)
+  remove_thing    no annotations, delete-like name (smart mode asks for approval based on the name)
+  update_note     readOnlyHint=false, destructiveHint=false (runs automatically in smart mode, hidden in read-only mode)
 """
 import asyncio
 import json
@@ -34,27 +34,27 @@ SESSIONS: set[str] = set()
 SSE_QUEUES: dict[str, asyncio.Queue] = {}
 
 TOOLS = [
-    {"name": "echo", "description": "回傳輸入文字", "annotations": {"readOnlyHint": True},
+    {"name": "echo", "description": "Return the input text", "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
-    {"name": "add", "description": "兩數相加", "annotations": {"readOnlyHint": True},
+    {"name": "add", "description": "Add two numbers", "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}},
-    {"name": "sleep", "description": "睡幾秒",
+    {"name": "sleep", "description": "Sleep for a few seconds",
      "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number"}}}},
-    {"name": "delete_item", "description": "刪除項目",
+    {"name": "delete_item", "description": "Delete an item",
      "annotations": {"readOnlyHint": False, "destructiveHint": True},
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}}},
-    {"name": "remove_thing", "description": "移除東西（沒有 annotations）",
+    {"name": "remove_thing", "description": "Remove a thing (no annotations)",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}}},
-    {"name": "update_note", "description": "更新筆記",
+    {"name": "update_note", "description": "Update a note",
      "annotations": {"readOnlyHint": False, "destructiveHint": False},
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
 ]
 
 
-NOTIFS: list[dict] = []            # 收到的 notifications（含 notifications/cancelled）
-CLIENT_REPLIES: list[dict] = []     # 用戶端對伺服器請求（ping）的回覆
-LAST_EVENT_IDS: list[str] = []      # GET /mcp 續傳時收到的 Last-Event-ID
-RESUME: dict[str, dict] = {}        # 事件 id → 待續傳的結果
+NOTIFS: list[dict] = []            # notifications received (including notifications/cancelled)
+CLIENT_REPLIES: list[dict] = []     # client replies to server requests (ping)
+LAST_EVENT_IDS: list[str] = []      # Last-Event-ID values received when resuming with GET /mcp
+RESUME: dict[str, dict] = {}        # event id → result waiting to be resumed
 INIT_PARAMS: list[dict] = []
 
 
@@ -102,7 +102,7 @@ async def mcp_post(request: Request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     msg = await request.json()
     q = dict(request.query_params)
-    if isinstance(msg, dict) and "method" not in msg:      # 用戶端回覆伺服器的請求（ping）
+    if isinstance(msg, dict) and "method" not in msg:      # a client reply to a server request (ping)
         CLIENT_REPLIES.append(msg)
         return Response(status_code=202)
     if isinstance(msg, dict) and msg.get("id") is None:
@@ -147,7 +147,7 @@ async def _special_stream(kind: str, resp: dict):
     elif kind == "resume":
         eid = "ev-" + uuid.uuid4().hex[:6]
         RESUME[eid] = resp
-        yield f"id: {eid}\nretry: 50\ndata: \n\n"          # 規格中的「priming」事件，接著斷線
+        yield f"id: {eid}\nretry: 50\ndata: \n\n"          # the spec's "priming" event, then disconnect
     else:
         if kind == "wrongid":
             yield "event: message\ndata: " + json.dumps({**resp, "id": 987654}) + "\n\n"
@@ -158,7 +158,7 @@ async def _special_stream(kind: str, resp: dict):
 
 @app.get("/mcp")
 async def mcp_get(request: Request):
-    """Streamable HTTP 的 GET：只支援帶 Last-Event-ID 的續傳。"""
+    """Streamable HTTP GET: only resuming with Last-Event-ID is supported."""
     if request.headers.get("authorization") != TOKEN:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     eid = request.headers.get("last-event-id", "")
@@ -178,7 +178,7 @@ async def mcp_delete(request: Request):
     return Response(status_code=204)
 
 
-# ---- 舊版 SSE 傳輸 ----
+# ---- legacy SSE transport ----
 @app.get("/sse")
 async def sse(request: Request):
     if request.headers.get("authorization") != TOKEN:
@@ -221,7 +221,7 @@ async def messages(request: Request):
 
 @app.get("/hangsse")
 async def hangsse(request: Request):
-    """舊版 SSE：只送 keep-alive 註解，永遠不送 endpoint。"""
+    """Legacy SSE: sends only keep-alive comments, never the endpoint."""
     async def gen():
         for _ in range(6000):
             yield ": keep-alive\n\n"
@@ -229,23 +229,23 @@ async def hangsse(request: Request):
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
-# streamable 不支援時 auto 模式應退回 SSE：/legacy/sse 只有 GET，POST 回 405
+# auto mode should fall back to SSE when streamable is unsupported: /legacy/sse has GET only, POST returns 405
 @app.get("/legacy")
 async def legacy(request: Request):
     return await sse(request)
 
 
-# ---- 2.4.2：User-Agent / 轉址 / auto 順序 測試 ----
+# ---- 2.4.2: User-Agent / redirect / auto order tests ----
 from fastapi.responses import HTMLResponse, RedirectResponse  # noqa: E402
 
-LOG: list[dict] = []   # 每個請求：method / path / user-agent / authorization 標頭（全部值）
+LOG: list[dict] = []   # per request: method / path / user-agent / authorization headers (all values)
 GFE_403 = ("<html><head><meta charset=utf-8><title>403 Forbidden</title></head><body>"
            "<h1>Error: Forbidden</h1><h2>Your client does not have permission to get URL "
            "<code>/gfe/mcp</code> from this server.</h2></body></html>")
 
 
 class _LogMiddleware:
-    """純 ASGI 中介層（不包住串流回應，避免影響 SSE）。"""
+    """Pure ASGI middleware (does not wrap streaming responses, so SSE is unaffected)."""
 
     def __init__(self, inner):
         self.inner = inner
@@ -266,13 +266,13 @@ app.add_middleware(_LogMiddleware)
 
 @app.api_route("/r{code}/mcp", methods=["GET", "POST", "DELETE"])
 async def redirect_mcp(code: int):
-    # 例如 /mcp → /mcp/ 這類轉址；301/302 若被當成 GET 會打到沒有 GET 的 /mcp
+    # redirects such as /mcp → /mcp/; a 301/302 followed as GET would hit /mcp, which has no GET
     return RedirectResponse("/mcp", status_code=code)
 
 
 @app.api_route("/gfe/mcp", methods=["GET", "POST", "DELETE"])
 async def gfe(request: Request):
-    """模擬前端 WAF：GET 或 python-httpx 的 User-Agent 一律 403（HTML 頁面）。"""
+    """Simulates a front-end WAF: GET or the python-httpx User-Agent always gets 403 (an HTML page)."""
     if request.method == "GET" or request.headers.get("user-agent", "").lower().startswith("python-httpx"):
         return HTMLResponse(GFE_403, status_code=403)
     if request.method == "DELETE":
@@ -285,10 +285,10 @@ async def gone():
     return JSONResponse({"error": "nope"}, status_code=404)
 
 
-# ---- 2.4.4：跨來源轉址、HTML 200 ----
+# ---- 2.4.4: cross-origin redirect, HTML 200 ----
 @app.api_route("/xo/mcp", methods=["GET", "POST", "DELETE"])
 async def cross_origin(request: Request):
-    """127.0.0.1 → localhost（不同來源）。"""
+    """127.0.0.1 → localhost (a different origin)."""
     return RedirectResponse(f"http://localhost:{request.url.port}/mcp", status_code=307)
 
 
@@ -299,4 +299,4 @@ async def html200_redirect():
 
 @app.api_route("/html200/page", methods=["GET", "POST"])
 async def html200_page():
-    return HTMLResponse("<html><body><h1>Welcome</h1>登入頁</body></html>", status_code=200)
+    return HTMLResponse("<html><body><h1>Welcome</h1>Sign-in page</body></html>", status_code=200)

@@ -1,9 +1,9 @@
-"""對外連線防護（SSRF）：擋下私有網段、迴路位址、雲端中繼資料位址；MCP 另用 PinnedBackend 固定連線 IP（防 DNS rebinding）。
+"""Outbound connection guard (SSRF): blocks private ranges, loopback and cloud metadata addresses; MCP also uses PinnedBackend to pin the connection IP (against DNS rebinding).
 
-- web_fetch / http_request：兩種模式一律檢查（含每一次重新導向）。
-- LLM 供應商 / MCP 伺服器網址：一律擋雲端中繼資料位址；
-  「瀏覽器模式且未設 KITE_PASSWORD」時另外擋私有與迴路網段，
-  可用 KITE_ALLOW_PRIVATE_URLS=1 放行（例如本機 Ollama）。
+- web_fetch / http_request: always checked in both modes (including every redirect).
+- LLM provider / MCP server URLs: cloud metadata addresses are always blocked;
+  in browser mode without KITE_PASSWORD, private and loopback ranges are blocked too,
+  which KITE_ALLOW_PRIVATE_URLS=1 allows (e.g. a local Ollama).
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _METADATA_HOSTS = {"metadata.google.internal", "metadata", "metadata.azure.com"}
 def _is_metadata(ip: ipaddress._BaseAddress) -> bool:
     if ip.version == 4:
         return ip in ipaddress.ip_network("169.254.0.0/16") or \
-            str(ip) in ("100.100.100.200",)  # 阿里雲中繼資料
+            str(ip) in ("100.100.100.200",)  # Alibaba Cloud metadata
     return ip in ipaddress.ip_network("fe80::/10") or str(ip) == "fd00:ec2::254"
 
 
@@ -57,7 +57,7 @@ def resolve_ips(host: str) -> list[ipaddress._BaseAddress]:
 
 
 def check_url(url: str, allow_private: bool = False) -> str:
-    """檢查網址；不合格就 raise BlockedURL。回傳原網址。"""
+    """Check a URL; raises BlockedURL when it is not allowed. Returns the original URL."""
     p = urlparse(url)
     if p.scheme not in ("http", "https"):
         raise BlockedURL(f"Only http / https URLs are allowed: {url[:100]}")
@@ -80,7 +80,7 @@ def env_allow_private() -> bool:
 
 
 def check_ip(ip, allow_private: bool = False):
-    """檢查單一 IP；不合格就 raise BlockedURL。"""
+    """Check a single IP; raises BlockedURL when it is not allowed."""
     if isinstance(ip, str):
         ip = ipaddress.ip_address(ip.split("%")[0])
     plain = ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip
@@ -90,29 +90,29 @@ def check_ip(ip, allow_private: bool = False):
         raise BlockedURL(f"Connections to private / loopback addresses are not allowed ({ip})")
 
 
-# ---------------------------------------------------------------- 固定 IP 連線（防 DNS rebinding）
+# ---------------------------------------------------------------- pinned-IP connections (against DNS rebinding)
 
 import httpcore  # noqa: E402
 
 
 class PinnedBackend(httpcore.SyncBackend):
-    """httpcore 網路層：主機名稱只解析一次，檢查「這次解析到的 IP」後直接連那個 IP。
+    """httpcore network backend: resolves the host name once, checks the IP from that resolution, then connects to that exact IP.
 
-    TLS 的 SNI 與 HTTP 的 Host 標頭仍是原本的主機名稱（由 httpcore 依網址決定，這裡只換掉 TCP 連線的目標），
-    所以憑證驗證、Google 前端 / CDN 的虛擬主機判斷都不受影響。
-    檢查與連線用同一次 DNS 結果，DNS rebinding（檢查時是公網 IP、連線時變私有 IP）無法繞過。
-    每個新連線（包含每次轉址到新主機）都會經過這裡。"""
+    The TLS SNI and HTTP Host header still use the original host name (httpcore derives them from the URL; only the TCP target changes here),
+    so certificate verification and virtual-host routing at Google front ends / CDNs are unaffected.
+    The check and the connection use the same DNS answer, so DNS rebinding (public IP at check time, private IP at connect time) cannot get through.
+    Every new connection (including each redirect to a new host) goes through here."""
 
     def __init__(self, ip_check=None, resolver=None, on_connect=None):
         super().__init__()
         self.ip_check = ip_check          # callable(ip) -> None / raise BlockedURL
         self.resolver = resolver or resolve_ips
-        self.on_connect = on_connect      # callable(host, ip) — 診斷用
+        self.on_connect = on_connect      # callable(host, ip) — for diagnostics
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         try:
             ips = self.resolver(host)
-        except BlockedURL as exc:          # DNS 失敗 → 當成連線錯誤
+        except BlockedURL as exc:          # DNS failure → treat as a connection error
             raise httpcore.ConnectError(str(exc)) from None
         if self.ip_check:
             for ip in ips:
@@ -136,7 +136,7 @@ class PinnedBackend(httpcore.SyncBackend):
 
 
 def pinned_transport(ip_check=None, resolver=None, on_connect=None, **kwargs):
-    """回傳使用 PinnedBackend 的 httpx.HTTPTransport（SSL 憑證設定仍讀 SSL_CERT_FILE 等環境變數）。"""
+    """Return an httpx.HTTPTransport using PinnedBackend (SSL certificate settings still read SSL_CERT_FILE and similar env vars)."""
     import httpx
     t = httpx.HTTPTransport(**kwargs)
     t._pool._network_backend = PinnedBackend(ip_check, resolver, on_connect)

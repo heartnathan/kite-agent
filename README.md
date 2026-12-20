@@ -88,23 +88,23 @@ The workspace root **holds folders only**; files always live inside folders:
 
 ```
 workspace/
-├── 對話/                       ← "Conversations"
+├── chats/                      ← one folder per chat
 │   ├── Weekly report draft·1a2b3c4d/   ← one folder per chat: <chat title>·<last 8 chars of chat id>
 │   └── Data cleanup·9f8e7d6c/
-├── 專案/                       ← "Projects"
+├── projects/                   ← shared project folders
 │   └── Website redesign/       ← project folder shared across chats (created by you or the agent)
 └── uploads/                    ← files uploaded before any chat exists
 ```
 
-The top-level folder names are literally `對話` (conversations) and `專案` (projects).
+Before v2.9 these folders were named `對話` and `專案` (and `專案/協作` for collaboration rooms). On first use an old workspace is migrated: each old folder is renamed to `chats` / `projects` / `projects/collab` only if it is a real directory and the new name does not exist yet (nothing is merged or overwritten); if renaming fails a symlink is used, and old paths such as `/專案/x` keep resolving. `KITE_LEGACY_DIR_MIGRATION=off` disables the renaming and keeps only path aliasing.
 
 - **Chat folders**: created the first time a chat uses the workspace (sending a message, uploading). They are identified by chat id, so a renamed chat keeps its original folder; deleting a chat does **not** delete its folder.
-- **The agent's file tools default to the current chat's folder**: relative paths (`report.md`) resolve against it, and it is also the working directory of `run_shell` / `run_python` (`$KITE_WORKSPACE` is the workspace root). Paths starting with `/` mean the workspace root (e.g. `/專案/Website redesign/a.md`), and you can also use `..` to reach other folders; escape and symlink checks are completely unchanged, and permission modes (Read-only / Smart / root) apply as before. Paths returned by tools are relative inside the chat folder and start with `/` elsewhere; either form can be passed back to tools as-is.
+- **The agent's file tools default to the current chat's folder**: relative paths (`report.md`) resolve against it, and it is also the working directory of `run_shell` / `run_python` (`$KITE_WORKSPACE` is the workspace root). Paths starting with `/` mean the workspace root (e.g. `/projects/Website redesign/a.md`), and you can also use `..` to reach other folders; escape and symlink checks are completely unchanged, and permission modes (Read-only / Smart / root) apply as before. Paths returned by tools are relative inside the chat folder and start with `/` elsewhere; either form can be passed back to tools as-is.
 - **Root rule**: creating, uploading or moving ordinary files directly into the root is refused (tools return a clear error suggesting the chat folder; the API returns `400`). Folders can be created in the root. `run_shell` / `run_python` are not checked against this rule (shell commands can write anywhere in the workspace anyway).
 - **Old files left in the root before 2.4.0** are not deleted or moved automatically: the file panel puts them in a virtual group, "Old root files", where you can "📦 Move to folder" one at a time or "Move all"; until moved they can still be previewed, edited and downloaded.
-- **Projects**: Kite has no separate "project" data model; `專案/<name>/` is simply a folder shared across chats. Create one with ＋ next to "Projects" in the file panel, or ask the agent to use `make_dir`.
+- **Projects** (v2.9): a project has a name, description, custom instructions (added to the system prompt of every chat in it) and knowledge files. Each project is backed by `projects/<name>/`, with uploads in `knowledge/` (PDF and Office files are converted to text). Small files go straight into the context (16 KB per file, 48 KB total); larger ones are listed so the agent reads them with `read_file`. Pick a project in the sidebar switcher, start chats inside it, or move a chat with ⋯ → Move to project. API: `/api/projects`, `/api/projects/{id}/files`. Plain folders under `projects/` still work as shared folders.
 - **File panel**: lists folders only by default (collapsed); clicking a folder loads its files. The current chat's folder is marked "Current chat". Files can be previewed / edited, downloaded, renamed / moved, and deleted; folders can get new subfolders, be renamed, deleted, or packed with 🗜 "Download as ZIP" (v2.4.3, works in both server and browser mode).
-- **Hints when a file isn't found (v2.4.3)**: whenever a file tool reports "does not exist", it includes the workspace path it actually resolved (`resolved_path`) and the path rules; if a path with the same name exists under the workspace root or `/專案/`, it is suggested in `did_you_mean` (e.g. writing `專案/website` in a chat when you meant `/專案/website`). When `run_shell` / `run_python` fail, an `error` is added: a missing command (exit code 127, e.g. the image has no `zip`) is explicitly reported as "not a missing file", with a suggestion to use the built-in tools instead.
+- **Hints when a file isn't found (v2.4.3)**: whenever a file tool reports "does not exist", it includes the workspace path it actually resolved (`resolved_path`) and the path rules; if a path with the same name exists under the workspace root or `/projects/`, it is suggested in `did_you_mean` (e.g. writing `projects/website` in a chat when you meant `/projects/website`). When `run_shell` / `run_python` fail, an `error` is added: a missing command (exit code 127, e.g. the image has no `zip`) is explicitly reported as "not a missing file", with a suggestion to use the built-in tools instead.
 
 ## Claude-style agent and UI (v2.7)
 
@@ -243,7 +243,7 @@ URL `/console` (🤝 at the bottom left of the sidebar). Bring several agents in
 
 - In every mode, an `@name` in an agent's reply makes the named agent speak next, creating agent-to-agent conversation; **each message allows at most N agent turns** (room setting `max_turns`, default 6) to prevent endless mutual mentions. An agent with nothing to add replies `[PASS]`, which is not shown.
 - Each member can have a "role / responsibilities" (added to its prompt); local members can have a permission mode within the room. High-risk operations in Smart mode pop up approval cards live in the console.
-- Local members see the room's recent messages (`KITE_HUB_CONTEXT_MSGS`) and share one workspace folder: `/專案/協作/<room>·<id>` (`協作` = "collaboration").
+- Local members see the room's recent messages (`KITE_HUB_CONTEXT_MSGS`) and share one workspace folder: `/projects/collab/<room>·<id>`.
 - The agent currently speaking streams live (text, tool calls); ■ Stop interrupts the current turn and clears the queue.
 
 ### Task assignment
@@ -396,6 +396,8 @@ python test_smoke.py
 | `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | Number of recent messages / character limit given to an agent when it speaks in a room |
 | `KITE_HUB_TASK_WORKERS` | `4` | Number of tasks run concurrently |
 | `KITE_HUB_SKILLS` | on | `off` = don't serve skills over `/mcp/hub` (MCP Skills extension) |
+| `KITE_HUB_CALL_TIMEOUT_SEC` | `1800` | Cap on one outbound hub call (peers, A2A, OpenAI-compatible members) and on incoming blocking `hub_ask_agent` / A2A waits; `0` = no limit |
+| `KITE_LEGACY_DIR_MIGRATION` | on | `off` = don't rename the pre-2.9 `對話` / `專案` folders (paths still alias) |
 | `KITE_BASE_PROMPT` | 1 | `0` = don't add the built-in "How to work" guidance to agent prompts |
 | `KITE_BG_SHELLS` | 8 | Max running background shells per run |
 | `KITE_BG_OUTPUT_CHARS` | 1000000 | Max stored output per stream per background shell |

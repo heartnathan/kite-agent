@@ -240,7 +240,12 @@ try:
     tn2 = {x["name"] for x in rpc(I, "tools/list")["result"]["tools"]}
     check("mcp instance tools", {"hub_list_agents", "hub_ask_agent", "hub_list_rooms"} <= tn2, tn2)
     ans = rpc(I, "tools/call", {"name": "hub_ask_agent", "arguments": {"agent": "builtin", "message": "hi"}})
-    check("mcp ask agent", "假模型" in ans["result"]["content"][0]["text"], ans)
+    check("mcp ask agent", "fake model" in ans["result"]["content"][0]["text"], ans)
+    _deep = I.post("/mcp/hub", headers={"X-Kite-Hub-Depth": "99"},
+                   json={"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                         "params": {"name": "hub_ask_agent", "arguments": {"agent": "builtin", "message": "hi"}}}).json()
+    _dt = json.dumps(_deep)
+    check("mcp hub_ask_agent honours X-Kite-Hub-Depth (depth guard)", "depth limit" in _dt and "fake model" not in _dt, _deep)
 
     print("\n===== MCP Skills 擴充（io.modelcontextprotocol/skills）=====")
     import base64 as _b64, hashlib as _hl, io as _io, zipfile as _zf
@@ -293,6 +298,18 @@ try:
     rl = {x["uri"] for x in rpc(E, "resources/list")["result"]["resources"]}
     check("resources/list exposes skill files", "skill://pdf-tools/templates/invoice.md" in rl, rl)
     check("instance token also gets skills", "pdf-tools" in {x["frontmatter"]["name"] for x in rpc(I, "skills/list")["result"]["skills"]})
+    _sp = A.post("/api/skills", json={"content": "---\nname: spec-fields\ndescription: Spec fields demo\nlicense: Apache-2.0\n"
+                                                 "compatibility: Requires git\nmetadata:\n  author: kite\n  version: \"1.0\"\n"
+                                                 "allowed-tools: Bash(git:*) Read\n---\nbody"})
+    check("create skill with optional spec fields", _sp.status_code == 201 and _sp.json()["skill"].get("license") == "Apache-2.0", _sp.text)
+    _fm = next((x["frontmatter"] for x in rpc(E, "skills/list")["result"]["skills"] if x["frontmatter"]["name"] == "spec-fields"), {})
+    check("skills/list exposes license / compatibility / metadata / allowed-tools",
+          _fm.get("license") == "Apache-2.0" and _fm.get("compatibility") == "Requires git"
+          and _fm.get("metadata") == {"author": "kite", "version": "1.0"} and _fm.get("allowed-tools") == "Bash(git:*) Read", _fm)
+    _md = rpc(E, "resources/read", {"uri": "skill://spec-fields/SKILL.md"})["result"]["contents"][0]["text"]
+    check("served SKILL.md carries the optional fields", "license:" in _md and "allowed-tools:" in _md and '"author": "kite"' in _md, _md)
+    _bad = A.post("/api/skills", json={"content": "---\nname: Bad--Name\ndescription: x\n---\nbody"})
+    check("creating a skill with a non-spec name is refused", _bad.status_code == 400, _bad.text)
 
     # 權限邊界：外部 agent / 實例 Token 只能把群組任務指派給群組成員，且任務以 KITE_HUB_INBOUND_MODE 為上限
     r = E.post("/api/hub/v1/room/tasks", json={"title": "越權", "assignee": "builtin"})
@@ -320,12 +337,12 @@ try:
     a2a = I.post("/a2a", json={"jsonrpc": "2.0", "id": "1", "method": "message/send", "params": {
         "message": {"role": "user", "kind": "message", "messageId": "m1", "parts": [{"kind": "text", "text": "嗨"}]}}}).json()
     check("a2a message/send completed", a2a["result"]["status"]["state"] == "completed"
-          and "假模型" in a2a["result"]["artifacts"][0]["parts"][0]["text"], a2a)
+          and "fake model" in a2a["result"]["artifacts"][0]["parts"][0]["text"], a2a)
     pa = B.post("/api/hub/peers", json={"name": "alpha-a2a", "kind": "a2a", "url": A_BASE, "token": "tok-alpha"}).json()
     ta = B.post(f"/api/hub/peers/{pa['id']}/test").json()
     check("a2a peer card discovery", ta.get("ok") and ta["card"]["agents"], ta)
     ask = B.post("/api/hub/ask", json={"target": "alpha-a2a", "message": "透過 A2A"}).json()
-    check("call via A2A client", ask.get("ok") and "假模型" in ask.get("reply", ""), ask)
+    check("call via A2A client", ask.get("ok") and "fake model" in ask.get("reply", ""), ask)
     po = B.post("/api/hub/peers", json={"name": "llm", "kind": "openai", "url": LLM, "token": "x",
                                         "config": {"model": "gpt-4o"}}).json()
     ask = B.post("/api/hub/ask", json={"target": "llm", "message": "hi"}).json()
@@ -335,7 +352,7 @@ try:
     r = A.post("/api/chat", json={"message": '[[tool:hub_agents {}]]'}, timeout=60)
     check("hub_agents tool from normal chat", "研發群" in r.text and "beta" in r.text, r.text[-500:])
     r = A.post("/api/chat", json={"message": '[[tool:hub_ask {"target": "builtin@beta", "message": "hi"}]]'}, timeout=60)
-    check("hub_ask tool across instances", "假模型" in r.text, r.text[-500:])
+    check("hub_ask tool across instances", "fake model" in r.text, r.text[-500:])
     r = A.post("/api/chat", json={"message": '[[tool:hub_create_task {"title": "工具建立", "assignee": "A", "room": "研發群", "wait": true}]]'}, timeout=60)
     check("hub_create_task tool (wait)", '\\"status\\": \\"done\\"' in r.text or '"status": "done"' in r.text, r.text[-600:])
     tt = next((t for t in A.get("/api/hub/tasks", params={"room_id": rid}).json() if t["title"] == "工具建立"), {})

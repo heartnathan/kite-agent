@@ -1,8 +1,8 @@
-"""LLM 客戶端：OpenAI 相容 Chat Completions（流式 + tool calls + 模型列表）。
+"""LLM client: OpenAI-compatible Chat Completions (streaming + tool calls + model list).
 
-不內建任何供應商、不讀取任何 LLM 環境變數。
-供應商（base_url / api_key）全部存在資料庫 providers 表，
-由網頁「設定面板」新增／管理；model 由使用者拉取模型列表後挑選。
+No built-in providers, and no LLM environment variables are read.
+Providers (base_url / api_key) all live in the database providers table,
+added and managed in the web Settings panel; the user picks a model after fetching the model list.
 """
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import json
 
 import httpx
 
-# 對話請求不設逾時（timeout=None）：長時間推理不會被切斷，使用者可按停止中斷。
-# 只有「拉取模型」「測試連線」這類設定面板的探測請求使用 PROBE_TIMEOUT。
+# Chat requests have no timeout (timeout=None): long reasoning is never cut off; the user can press Stop.
+# Only Settings-panel probes such as "fetch models" and "test connection" use PROBE_TIMEOUT.
 PROBE_TIMEOUT = 60.0
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 
@@ -39,7 +39,7 @@ def _headers(api_key: str) -> dict:
 
 
 def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
-    """把供應商設定變成呼叫設定。timeout=None 代表不設逾時。"""
+    """Turn a provider config into call settings. timeout=None means no timeout."""
     base_url = (provider.get("base_url") or "").strip().rstrip("/")
     api_key = (provider.get("api_key") or "").strip()
     if not base_url:
@@ -53,7 +53,7 @@ def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
 
 def list_models(provider: dict,
                 timeout: float | None = None) -> list[str]:
-    """拉取供應商 /v1/models，回傳模型 id 清單（排序後前 500 筆）。"""
+    """Fetch the provider's /v1/models and return the model ids (sorted, first 500)."""
     cfg = _cfg_from_provider(provider, timeout or PROBE_TIMEOUT)
     url = f"{cfg['base_url']}/models"
     try:
@@ -81,14 +81,14 @@ def chat_stream(
     timeout: float | None = None,
     cancel=None,
 ):
-    """同步生成器：逐塊 yield SSE 事件 dict。
+    """Synchronous generator: yields SSE event dicts chunk by chunk.
 
-    事件格式（與 SSE 對接層一致）：
+    Event format (same as the SSE layer):
       {"type": "delta", "content": "..."}
-      {"type": "thinking", "text": "..."}   推理內容（reasoning_content / reasoning / thinking；不屬於回答）
+      {"type": "thinking", "text": "..."}   reasoning content (reasoning_content / reasoning / thinking; not part of the answer)
       {"type": "tool_calls", "tool_calls": [{id, name, arguments(dict)}]}
       {"type": "finish", "usage": {...}, "finish_reason": "..."}
-    錯誤時 raise LLMError。cancel（runctl.CancelToken）被觸發時會關閉連線。
+    Raises LLMError on errors. When cancel (runctl.CancelToken) fires, the connection is closed.
     """
     cfg = _cfg_from_provider(provider, timeout)
     if not model:
@@ -129,7 +129,7 @@ def _stream_body(client, url, payload, cancel):
             raise LLMError(f"LLM API error ({resp.status_code}): "
                            f"{body[:300]}", resp.status_code, body[:1000])
         content_parts: list[str] = []
-        # tool call 需要跨 chunk 累積：index -> {id, name, args_parts}
+        # tool calls accumulate across chunks: index -> {id, name, args_parts}
         tc_buf: dict[int, dict] = {}
         finish_reason = None
         usage = None
@@ -166,7 +166,7 @@ def _stream_body(client, url, payload, cancel):
                 yield {"type": "thinking", "text": thought}
             piece = delta.get("content")
             if isinstance(piece, list):
-                # 部分相容端點把內容拆成區塊（Anthropic 風格）：thinking 區塊轉為 thinking 事件
+                # some compatible endpoints split content into blocks (Anthropic style): thinking blocks become thinking events
                 texts = []
                 for blk in piece:
                     if not isinstance(blk, dict):
@@ -190,7 +190,7 @@ def _stream_body(client, url, payload, cancel):
                     slot["name"] = fn["name"]
                 if fn.get("arguments"):
                     slot["args"].append(fn["arguments"])
-        # 結束時送出累積的 tool calls
+        # at the end, emit the accumulated tool calls
         if tc_buf:
             calls = []
             for idx in sorted(tc_buf):
@@ -213,8 +213,8 @@ def _stream_body(client, url, payload, cancel):
 
 
 def _reasoning_text(delta: dict) -> str:
-    """從串流 delta 取出推理內容：OpenAI 相容的 reasoning_content（DeepSeek、vLLM…）/ reasoning（OpenRouter、Ollama…）
-    / thinking，以及 reasoning_details 區塊。沒有就回傳空字串。"""
+    """Extract reasoning from a stream delta: OpenAI-compatible reasoning_content (DeepSeek, vLLM…) / reasoning (OpenRouter, Ollama…)
+    / thinking, plus reasoning_details blocks. Returns an empty string when there is none."""
     for key in ("reasoning_content", "reasoning", "thinking"):
         v = delta.get(key)
         if isinstance(v, str) and v:
@@ -245,7 +245,7 @@ def chat_once(
     timeout: float | None = None,
     cancel=None,
 ) -> dict:
-    """非流式一問一答。回傳 {"content", "tool_calls", "usage", "finish_reason"}"""
+    """Non-streaming single request. Returns {"content", "tool_calls", "usage", "finish_reason"}"""
     cfg = _cfg_from_provider(provider, timeout)
     if not model:
         raise LLMConfigError("No model selected: fetch models in the settings panel and set one as default")

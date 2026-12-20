@@ -1,26 +1,26 @@
-"""Kite 協作主控臺（Hub）：多 agent 群組聊天、任務分派、跨實例 / 外部 agent 協作。
+"""Kite collaboration hub: multi-agent group chat, task assignment, collaboration across instances / with external agents.
 
-只在伺服器模式（資料庫）啟用。核心概念：
+Enabled only in server mode (database). Core concepts:
 
-  Peer（連線）   另一個可呼叫的 agent 端點：
-                   kite    同專案部署的其他 Kite 實例（/api/hub/v1，Bearer = 對方的 KITE_HUB_TOKEN）
-                   a2a     任何支援 A2A 協定（JSON-RPC message/send）的 agent
-                   openai  任何 OpenAI 相容 Chat Completions 端點（當作純 LLM 成員）
-                   webhook 任意 HTTP 端點（POST JSON，回傳 {"reply": "..."}）
-  Room（群組）   多個成員的聊天室，發言模式：
-                   mention    點名制：@名稱 才回覆（群組只有一個 agent 時自動回覆）
-                   roundrobin 輪流：使用者每則訊息，所有 agent 依序發言（看得到前面的回覆）
-                   parallel   平行：所有 agent 同時各自回答
-                   moderated  主持人：由主持人 agent 決定下一位發言者，直到 END 或達上限
-                 所有模式下，agent 回覆中的 @名稱 會讓被點名者接著發言（受 max_turns 限制）。
-  Member（成員） local（本機 agent）、peer（Peer 上的 agent）、external（外部 agent 用成員 Token 自行加入，
-                 透過 MCP 或 REST 讀寫訊息、認領任務）
-  Task（任務）   指派給成員 / agent 的工作；支援相依（depends_on）、目標拆解（協調者規劃子任務並彙整）。
+  Peer (connection)  another callable agent endpoint:
+                   kite    another Kite instance deployed for the same project (/api/hub/v1, Bearer = its KITE_HUB_TOKEN)
+                   a2a     any agent speaking the A2A protocol (JSON-RPC message/send)
+                   openai  any OpenAI-compatible Chat Completions endpoint (a plain LLM member)
+                   webhook any HTTP endpoint (POST JSON, returns {"reply": "..."})
+  Room           a chat room with several members; speaking modes:
+                   mention    mention-based: replies only when @named (a room with a single agent replies automatically)
+                   roundrobin round robin: for each user message, every agent speaks in turn (seeing earlier replies)
+                   parallel   parallel: all agents answer at the same time, independently
+                   moderated  moderated: a moderator agent picks the next speaker until END or the limit
+                 In every mode, an @name in an agent's reply makes that member speak next (bounded by max_turns).
+  Member         local (a local agent), peer (an agent on a Peer), external (an external agent that joins with a member token,
+                 reading / writing messages and claiming tasks over MCP or REST)
+  Task           work assigned to a member / agent; supports dependencies (depends_on) and goal breakdown (a coordinator plans subtasks and merges the results).
 
-對外協定（本實例也能被別人呼叫）：
-  /api/hub/v1/*       Kite 實例互連 + 外部 agent 的 REST
-  /mcp/hub            MCP 伺服器（Streamable HTTP，JSON 回應）：任何支援 MCP 的 agent 都能加入群組
-  /a2a + /.well-known/agent-card.json   A2A 協定
+External protocols (this instance can be called by others too):
+  /api/hub/v1/*       Kite instance interconnect + REST for external agents
+  /mcp/hub            MCP server (Streamable HTTP, JSON responses): any MCP-capable agent can join a room
+  /a2a + /.well-known/agent-card.json   A2A protocol
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ import llm as llm_mod
 import tools as tools_mod
 from runctl import RUNS, ApprovalGate, Cancelled, CancelToken, RunLog
 
-# ---------------------------------------------------------------- 設定
+# ---------------------------------------------------------------- settings
 
 
 def _env_int(name, default):
@@ -62,11 +62,25 @@ TASK_WORKERS = _env_int("KITE_HUB_TASK_WORKERS", 4)
 DEFAULT_MAX_TURNS = _env_int("KITE_HUB_MAX_TURNS", 6)
 JOB_TTL = 3600
 PEER_HTTP_TIMEOUT = float(os.environ.get("KITE_HUB_PEER_TIMEOUT_SEC", "60") or 60)
-# 遠端（其他實例 / A2A / MCP）呼叫本機 agent 時的權限模式；沒人能即時核准，智能模式的高風險操作一律拒絕
+
+
+def _env_secs(name, default):
+    try:
+        v = float(os.environ.get(name, "") or default)
+    except ValueError:
+        v = float(default)
+    return v if v > 0 else None       # 0 / negative = no limit
+
+
+# Overall limit for one outbound collaboration call (another Kite instance, A2A agent, OpenAI-compatible
+# endpoint), including the time spent polling a long-running remote job. Also bounds how long an inbound
+# blocking call (MCP hub_ask_agent, A2A message/send) waits for the local agent. 0 = no limit.
+CALL_TIMEOUT = _env_secs("KITE_HUB_CALL_TIMEOUT_SEC", 1800)
+# Permission mode when remote callers (other instances / A2A / MCP) call a local agent; nobody can approve in real time, so smart mode refuses high-risk actions
 INBOUND_MODE = (os.environ.get("KITE_HUB_INBOUND_MODE", "smart").strip().lower() or "smart")
 if INBOUND_MODE not in ("readonly", "smart", "root"):
     INBOUND_MODE = "smart"
-# 允許遠端呼叫的本機 agent（id 或名稱，逗號分隔；空 = 全部）
+# Local agents remote callers may use (ids or names, comma separated; empty = all)
 EXPOSED_AGENTS = [x.strip() for x in (os.environ.get("KITE_HUB_AGENTS") or "").split(",") if x.strip()]
 DEFAULT_AGENT = os.environ.get("KITE_HUB_DEFAULT_AGENT", "").strip() or "builtin"
 
@@ -75,8 +89,9 @@ PEER_KINDS = ("kite", "a2a", "openai", "webhook")
 MEMBER_KINDS = ("local", "peer", "external")
 TASK_STATUSES = ("pending", "running", "waiting", "done", "failed", "cancelled")
 PASS_RE = re.compile(r"^\s*\[?\s*PASS\s*\]?\s*[。.]?\s*$", re.I)
-ALL_RE = re.compile(r"@(all|所有人|全體|大家)(?![\w])", re.I)
-COLLAB_DIR = "協作"
+# Mention everyone: @all / @everyone (primary); the Chinese aliases from older versions still work.
+ALL_RE = re.compile(r"@(all|everyone|所有人|全體|大家)(?![\w])", re.I)
+COLLAB_DIR = tools_mod.COLLAB_DIR    # room folders: /projects/collab/<room>·<id8> (legacy name migrated by tools.py)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hub_peers (
@@ -110,7 +125,7 @@ _MODE_RANK = {"readonly": 0, "smart": 1, "root": 2}
 
 
 def cap_mode(mode, cap):
-    """權限上限：回傳 mode 與 cap 中較低的一個（cap 空 = 不限制）。被呼叫者不能比呼叫者權限高。"""
+    """Permission cap: returns the lower of mode and cap (empty cap = no limit). A callee can never have more permission than its caller."""
     mode = mode if mode in _MODE_RANK else "smart"
     if not cap or cap not in _MODE_RANK:
         return mode
@@ -150,7 +165,7 @@ def _clip(text: str, n: int) -> str:
 
 
 def extract_json(text: str):
-    """從模型輸出取出第一個 JSON 陣列 / 物件（容忍 ```json 包裝與前後說明）。"""
+    """Extract the first JSON array / object from model output (tolerates ```json fences and surrounding text)."""
     text = text or ""
     m = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)
     cands = [m.group(1)] if m else []
@@ -167,7 +182,7 @@ def extract_json(text: str):
 
 
 class DenyGate:
-    """沒有人能即時核准時（遠端呼叫 / 背景任務）：智能模式的高風險操作直接拒絕。"""
+    """When nobody can approve in real time (remote calls / background tasks): smart mode refuses high-risk actions outright."""
 
     def __init__(self, emit):
         self.emit = emit
@@ -188,7 +203,7 @@ class DenyGate:
 
 
 class HubStore(agent_mod.Store):
-    """協作回合：訊息不落地（群組訊息另存），長期記憶與資料庫共用。"""
+    """Collaboration turn: messages are not persisted (room messages are stored separately); long-term memory and the database are shared."""
 
     def __init__(self, db, emit):
         super().__init__(emit)
@@ -233,28 +248,28 @@ class Hub:
         self._cv = threading.Condition(self._lock)
         self._ver = 0
         self._seq_lock = threading.Lock()
-        self._queues: dict[str, list] = {}       # room_id -> 待處理的觸發訊息
-        self._workers: set[str] = set()          # 有 worker 執行中的 room
+        self._queues: dict[str, list] = {}       # room_id -> pending trigger messages
+        self._workers: set[str] = set()          # rooms with a running worker
         self._room_cancel: dict[str, CancelToken] = {}
         self.activity: dict[str, dict] = {}      # room_id -> {member_id: {...}}
         self._task_cancel: dict[str, CancelToken] = {}
         self._task_sem = threading.Semaphore(max(1, TASK_WORKERS))
-        self.jobs: dict[str, dict] = {}          # 遠端呼叫本機 agent 的工作
+        self.jobs: dict[str, dict] = {}          # jobs where remote callers invoke a local agent
         self._peer_cards: dict[str, dict] = {}
         self._init_schema()
         self._recover()
 
-    # ---------- 基礎 ----------
+    # ---------- basics ----------
     def _init_schema(self):
         for stmt in [s.strip() for s in SCHEMA.split(";") if s.strip()]:
             self.db.execute(stmt)
-        try:      # 舊資料表補欄位：任務的權限上限（建立者的權限，不能提權）
+        try:      # upgrade old tables: the task's permission cap (its creator's permission; no escalation)
             self.db.execute("ALTER TABLE hub_tasks ADD COLUMN max_mode TEXT DEFAULT ''")
-        except Exception:  # noqa: BLE001  欄位已存在
+        except Exception:  # noqa: BLE001  column already exists
             pass
 
     def _recover(self):
-        """重新啟動後：執行中的任務已中斷，標記為失敗（可重試）。"""
+        """After a restart: running tasks were interrupted, so mark them failed (retryable)."""
         self.db.execute("UPDATE hub_tasks SET status='failed', result=?, updated_at=? WHERE status='running'",
                         ("(the server restarted and the task was interrupted; you can retry it)", _now()))
 
@@ -378,7 +393,7 @@ class Hub:
                 if kind == "kite":
                     r = c.get(url + "/api/hub/v1/card", headers=self._peer_headers(p))
                     if r.status_code != 200:
-                        raise HubError(f"HTTP {r.status_code}：{r.text[:200]}")
+                        raise HubError(f"HTTP {r.status_code}: {r.text[:200]}")
                     card = r.json()
                 elif kind == "a2a":
                     card = self._a2a_card(c, p)
@@ -418,7 +433,7 @@ class Hub:
                 try:
                     card = r.json()
                 except ValueError:
-                    last = "agent card 不是 JSON"
+                    last = "agent card is not JSON"
                     continue
                 rpc = card.get("url") or url
                 cfg = dict(p["config"])
@@ -434,7 +449,7 @@ class Hub:
             last = f"HTTP {r.status_code}"
         raise HubError(f"A2A agent card not found ({last})")
 
-    # ---------- 可呼叫目標 ----------
+    # ---------- callable targets ----------
     def local_agents(self, exposed_only=False):
         out = []
         for a in self.db.list_agents():
@@ -456,7 +471,7 @@ class Hub:
         return {"local": self.local_agents(), "peers": peers}
 
     def resolve_target(self, spec: str, room_id: str = "") -> dict:
-        """把「名稱」「agent@連線」「成員 id」解析成可呼叫目標。"""
+        """Resolve a "name", "agent@connection" or member id into a callable target."""
         spec = str(spec or "").strip().lstrip("@")
         if not spec:
             raise HubError("No target specified")
@@ -477,7 +492,7 @@ class Hub:
             return {"kind": "peer", "peer": p, "ref": p["config"].get("agent") or "", "name": p["name"]}
         raise HubError(f"Target not found: {spec} (use a local agent name, a room member name, or agent@connection-name)", 404)
 
-    # ---------- 呼叫 ----------
+    # ---------- calling ----------
     def run_local(self, agent_ref: str, prompt: str, *, cancel: CancelToken | None = None,
                   extra_system: str = "", permission_mode: str | None = None,
                   interactive: bool = False, depth: int = 0, room_id: str = "",
@@ -485,7 +500,7 @@ class Hub:
                   model: str = "", provider_id: str = "", max_mode: str | None = None) -> dict:
         a = self.db.find_agent(agent_ref or "builtin")
         if not a:
-            return {"ok": False, "content": f"找不到本機 agent：{agent_ref}", "status": "error"}
+            return {"ok": False, "content": f"Local agent not found: {agent_ref}", "status": "error"}
         a = dict(a)
         if extra_system:
             a["system_prompt"] = (a.get("system_prompt") or "").rstrip() + "\n\n" + extra_system.strip()
@@ -566,9 +581,18 @@ class Hub:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "content": f"Calling \"{p['name']}\" failed: {exc}", "status": "error"}
 
+    @staticmethod
+    def _deadline():
+        return (time.time() + CALL_TIMEOUT) if CALL_TIMEOUT else None
+
+    @staticmethod
+    def _timed_out(deadline) -> bool:
+        return deadline is not None and time.time() >= deadline
+
     def _call_kite(self, p, ref, prompt, instructions, cancel, depth, sender, room_name):
         base = p["url"].rstrip("/")
         h = self._peer_headers(p, depth + 1)
+        deadline = self._deadline()
         with self._client() as c:
             r = c.post(base + "/api/hub/v1/invoke?wait=20", headers=h,
                        json={"agent": ref or "", "message": prompt, "instructions": instructions,
@@ -578,12 +602,15 @@ class Hub:
             job = r.json()
             jid = job.get("job_id")
             while job.get("status") in ("queued", "running"):
-                if cancel.is_set():
+                if cancel.is_set() or self._timed_out(deadline):
                     try:
                         c.post(f"{base}/api/hub/v1/jobs/{jid}/cancel", headers=h)
                     except httpx.HTTPError:
                         pass
-                    raise Cancelled()
+                    if cancel.is_set():
+                        raise Cancelled()
+                    raise HubError(f"\"{p['name']}\" did not finish within {CALL_TIMEOUT:g}s "
+                                   "(KITE_HUB_CALL_TIMEOUT_SEC); the remote job was cancelled")
                 try:
                     r = c.get(f"{base}/api/hub/v1/jobs/{jid}?wait=20", headers=h)
                 except httpx.TimeoutException:
@@ -605,12 +632,25 @@ class Hub:
             msgs.append({"role": "system", "content": sysmsg})
         msgs.append({"role": "user", "content": prompt})
         text = ""
-        for ev in llm_mod.chat_stream({"base_url": p["url"], "api_key": p["token"]}, model, msgs,
-                                      temperature=p["config"].get("temperature"), cancel=cancel):
-            if ev["type"] == "delta":
-                text += ev["content"]
+        call = CancelToken(cancel)          # cancelled with the caller, or by the timer below
+        timer = threading.Timer(CALL_TIMEOUT, call.cancel) if CALL_TIMEOUT else None
+        if timer:
+            timer.daemon = True
+            timer.start()
+        try:
+            for ev in llm_mod.chat_stream({"base_url": p["url"], "api_key": p["token"]}, model, msgs,
+                                          temperature=p["config"].get("temperature"), cancel=call):
+                if ev["type"] == "delta":
+                    text += ev["content"]
+                if call.is_set():
+                    raise Cancelled()
+        except Cancelled:
             if cancel.is_set():
-                raise Cancelled()
+                raise
+            raise HubError(f"\"{p['name']}\" did not answer within {CALL_TIMEOUT:g}s (KITE_HUB_CALL_TIMEOUT_SEC)")
+        finally:
+            if timer:
+                timer.cancel()
         return {"ok": True, "content": text, "status": "ok"}
 
     def _call_webhook(self, p, ref, prompt, instructions, depth, sender, room_name):
@@ -632,7 +672,7 @@ class Hub:
 
     @staticmethod
     def a2a_text(obj) -> str:
-        """從 A2A 的 Message / Task 取出文字。"""
+        """Extract the text from an A2A Message / Task."""
         if not isinstance(obj, dict):
             return ""
 
@@ -671,20 +711,24 @@ class Hub:
             body = {"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": "message/send",
                     "params": {"message": msg, "configuration": {"blocking": True,
                                                                   "acceptedOutputModes": ["text/plain", "text"]}}}
-            r = c.post(rpc, headers=h, json=body, timeout=httpx.Timeout(None, connect=15.0))
+            deadline = self._deadline()
+            r = c.post(rpc, headers=h, json=body, timeout=httpx.Timeout(CALL_TIMEOUT, connect=15.0))
             data = r.json()
             if data.get("error"):
                 raise HubError(f"A2A error: {data['error'].get('message')}")
             res = data.get("result") or {}
             while res.get("kind") == "task" and (res.get("status") or {}).get("state") in (
                     "submitted", "working", "unknown"):
-                if cancel.wait(2.0):
+                if cancel.wait(2.0) or self._timed_out(deadline):
                     try:
                         c.post(rpc, headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tasks/cancel",
                                                      "params": {"id": res.get("id")}})
                     except httpx.HTTPError:
                         pass
-                    raise Cancelled()
+                    if cancel.is_set():
+                        raise Cancelled()
+                    raise HubError(f"A2A task on \"{p['name']}\" did not finish within {CALL_TIMEOUT:g}s "
+                                   "(KITE_HUB_CALL_TIMEOUT_SEC); it was cancelled")
                 r = c.post(rpc, headers=h, json={"jsonrpc": "2.0", "id": uuid.uuid4().hex,
                                                  "method": "tasks/get", "params": {"id": res.get("id")}})
                 res = r.json().get("result") or res
@@ -695,7 +739,7 @@ class Hub:
 
     def invoke(self, target: dict, prompt: str, *, cancel=None, depth=0, room_id="",
                interactive=False, on_run=None, sender="", extra_role="", max_mode=None) -> dict:
-        """呼叫一個解析好的目標（resolve_target 的結果）。"""
+        """Call a resolved target (the result of resolve_target)."""
         if depth > MAX_DEPTH:
             return {"ok": False, "content": f"Collaboration call depth limit reached ({MAX_DEPTH})", "status": "error"}
         kind = target["kind"]
@@ -805,8 +849,9 @@ class Hub:
         room = self.get_room(rid)
         if not room or not self.workspace:
             return ""
-        name = tools_mod.clean_folder_name(room["name"], "群組")
-        rel = f"{tools_mod.PROJ_DIR}/{COLLAB_DIR}/{name}·{rid[-8:]}"
+        name = tools_mod.clean_folder_name(room["name"], "room")
+        tools_mod.ensure_workspace(self.workspace)
+        rel = tools_mod.canonical_rel(self.workspace, f"{tools_mod.PROJ_DIR}/{COLLAB_DIR}/{name}·{rid[-8:]}")
         try:
             os.makedirs(os.path.join(self.workspace, rel), exist_ok=True)
         except OSError:
@@ -864,7 +909,7 @@ class Hub:
             if not name:
                 raise HubError("External members need a name")
             avatar = avatar or "🧩"
-        name = re.sub(r"[\s@]+", "_", name).strip("_") or "成員"
+        name = re.sub(r"[\s@]+", "_", name).strip("_") or "member"
         existing = {m["name"] for m in self.members(rid)}
         base, n = name, 2
         while name in existing:
@@ -952,7 +997,7 @@ class Hub:
         order = {m["id"]: i for i, m in enumerate(members)}
         return sorted(found, key=lambda x: order.get(x, 0))
 
-    def post_message(self, rid, content: str, *, sender_id="", sender_name="使用者", sender_kind="user",
+    def post_message(self, rid, content: str, *, sender_id="", sender_name="User", sender_kind="user",
                      task_id="", status="ok", trigger=True, max_mode: str | None = None) -> dict:
         room = self.get_room(rid)
         if not room:
@@ -978,7 +1023,7 @@ class Hub:
         self.bump()
         self._notify_external(room, msg, mem)
         if trigger and status == "ok":
-            # 外部（成員 Token / 實例 Token）觸發的發言鏈以 KITE_HUB_INBOUND_MODE 為上限；agent 發的以它自己的權限為上限
+            # chains triggered externally (member token / instance token) are capped at KITE_HUB_INBOUND_MODE; chains from an agent at its own permission
             cap = max_mode or (INBOUND_MODE if sender_kind == "external" else None)
             self._enqueue(rid, {**msg, "max_mode": cap} if cap else msg)
         return msg
@@ -988,7 +1033,7 @@ class Hub:
         self.bump()
 
     def _notify_external(self, room, msg, mem):
-        """外部成員被點名時，若設定了 notify_url 就以 webhook 通知（不等回覆）。"""
+        """When an external member is mentioned and has a notify_url, notify it by webhook (without waiting for a reply)."""
         for m in mem:
             url = (m.get("config") or {}).get("notify_url")
             if m["kind"] != "external" or not url or m["id"] == msg["sender_id"] or m["id"] not in msg["mentions"]:
@@ -1004,7 +1049,7 @@ class Hub:
                     pass
             threading.Thread(target=go, daemon=True).start()
 
-    # ---------- 群組協作（發言排程） ----------
+    # ---------- room collaboration (speaker scheduling) ----------
     def _enqueue(self, rid, msg):
         with self._lock:
             self._queues.setdefault(rid, []).append(msg)
@@ -1056,7 +1101,7 @@ class Hub:
         if msg["mentions"]:
             return [by_id[i] for i in msg["mentions"] if i in by_id and self.invokable(by_id[i])]
         if msg["sender_kind"] not in ("user", "external"):
-            return []          # agent 沒點名任何人 → 這條討論鏈結束
+            return []          # the agent mentioned nobody → this discussion chain ends
         mode = room["mode"]
         if mode in ("roundrobin", "parallel"):
             return [m for m in agents if m["id"] != msg["sender_id"]]
@@ -1069,7 +1114,7 @@ class Hub:
         if not room:
             return
         budget = int(room.get("max_turns") or DEFAULT_MAX_TURNS)
-        cap = trigger.get("max_mode")      # 整條發言鏈的權限上限
+        cap = trigger.get("max_mode")      # permission cap of the whole chain
         pending = [trigger]
         spoken = 0
         while pending and spoken < budget and not cancel.is_set():
@@ -1239,7 +1284,7 @@ class Hub:
         self.bump()
 
     def create_task(self, *, title: str, description: str = "", assignee: str = "", room_id: str = "",
-                    depends_on=None, created_by: str = "使用者", parent_id: str = "", auto_start=True,
+                    depends_on=None, created_by: str = "User", parent_id: str = "", auto_start=True,
                     status: str = "pending", depth: int = 0, max_mode: str | None = None,
                     members_only: bool = False) -> dict:
         title = str(title or "").strip()[:300]
@@ -1251,7 +1296,7 @@ class Hub:
         if assignee:
             t = self.resolve_target(assignee, room_id)
             if members_only and t["kind"] != "member":
-                # 外部 agent / 實例 Token 只能指派給群組成員，不能借群組任務呼叫任意本機 agent 或連線
+                # external agents / instance tokens may only assign to room members; they cannot use room tasks to call arbitrary local agents or connections
                 raise HubError(f"Tasks can only be assigned to room members: {assignee}", 403)
             if t["kind"] == "member":
                 a_id, a_name = t["member"]["id"], t["member"]["name"]
@@ -1288,7 +1333,7 @@ class Hub:
         return {"kind": "member", "member": m, "name": m["name"]} if m else None
 
     def schedule(self, depth: int = 0):
-        """啟動相依都已完成、指派給可呼叫 agent 的待辦任務。"""
+        """Start pending tasks whose dependencies are all done and that are assigned to a callable agent."""
         for t in self.list_tasks(status="pending", limit=1000):
             if t["id"] in self._task_cancel:
                 continue
@@ -1301,7 +1346,7 @@ class Hub:
                 continue
             target = self._assignee_target(t)
             if not target or (target["kind"] == "member" and not self.invokable(target["member"])):
-                continue      # 未指派或外部成員：等人認領
+                continue      # unassigned or an external member: wait for someone to claim it
             with self._lock:
                 if t["id"] in self._task_cancel:
                     continue
@@ -1489,7 +1534,7 @@ class Hub:
                   "Output only a JSON array; each element: "
                   '{"title": "subtask title", "description": "full description (the assignee cannot see this conversation)", '
                   '"assignee": "member name", "depends_on": [indexes of prerequisite subtasks (starting at 0)]}\nDo not output any other text.')
-        self.post_message(room_id, f"🗂️ Asking {coord['name']} to break down the goal: {goal}", sender_name="使用者", trigger=False)
+        self.post_message(room_id, f"🗂️ Asking {coord['name']} to break down the goal: {goal}", sender_name="User", trigger=False)
         res = self.run_local(coord["ref"], prompt, no_tools=True, room_id=room_id,
                              extra_system=self._role_block(coord, coord.get("role") or ""))
         plan = extract_json(res.get("content") or "")
@@ -1501,7 +1546,7 @@ class Hub:
                               status="error", trigger=False)
             raise HubError("The coordinator did not produce a usable task list (JSON)", 502)
         parent = self.create_task(title=goal[:300], description=goal, assignee=coord["id"], room_id=room_id,
-                                  created_by="使用者", status="waiting", auto_start=False)
+                                  created_by="User", status="waiting", auto_start=False)
         names = {m["name"]: m for m in members}
         ids: list[str] = []
         for i, item in enumerate(plan[:12]):
@@ -1534,7 +1579,7 @@ class Hub:
             self.schedule()
         return {"parent": self.get_task(parent["id"]), "tasks": [self.get_task(t) for t in ids]}
 
-    # ---------- 被呼叫（遠端 → 本機 agent） ----------
+    # ---------- being called (remote → local agent) ----------
     def start_job(self, agent_ref: str, message: str, *, instructions: str = "", sender: str = "",
                   room: str = "", depth: int = 0, origin: str = "kite", context_id: str = "") -> dict:
         if depth > MAX_DEPTH:
@@ -1598,7 +1643,7 @@ class Hub:
                 "capabilities": ["invoke", "jobs", "mcp", "a2a"]}
 
 
-# ---------------------------------------------------------------- 給 agent 用的工具（tools.py 呼叫）
+# ---------------------------------------------------------------- tools for agents (called from tools.py)
 
 def _ctx_hub(ctx):
     hc = getattr(ctx, "hub_ctx", None) or {}
@@ -1629,10 +1674,10 @@ def tool_ask(ctx, target: str, message: str) -> dict:
     hub, hc = _ctx_hub(ctx)
     depth = int(hc.get("depth") or 0) + 1
     if depth > MAX_DEPTH:
-        return {"ok": False, "error": f"協作呼叫層數已達上限（{MAX_DEPTH}），請自己完成或回報"}
+        return {"ok": False, "error": f"Collaboration call depth limit reached ({MAX_DEPTH}); finish the work yourself or report back"}
     t = hub.resolve_target(target, hc.get("room_id") or "")
     if t["kind"] == "member" and t["member"]["id"] == hc.get("member_id"):
-        return {"ok": False, "error": "不能詢問自己"}
+        return {"ok": False, "error": "You cannot ask yourself"}
     res = hub.invoke(t, message, cancel=ctx.cancel, depth=depth, room_id=hc.get("room_id") or "",
                      sender="agent", max_mode=hc.get("mode") or None)
     return {"ok": bool(res.get("ok")), "target": t["name"], "reply": res.get("content") or ""}
@@ -1644,10 +1689,10 @@ def tool_post(ctx, content: str, room: str = "") -> dict:
     if room:
         r = hub.find_room(room)
         if not r:
-            return {"ok": False, "error": f"找不到群組：{room}"}
+            return {"ok": False, "error": f"Room not found: {room}"}
         rid = r["id"]
     if not rid:
-        return {"ok": False, "error": "目前不在群組中，請指定 room"}
+        return {"ok": False, "error": "You are not in a room; specify room"}
     me = hub.get_member(hc.get("member_id") or "") if hc.get("member_id") else None
     msg = hub.post_message(rid, content, sender_id=(me or {}).get("id", ""),
                            sender_name=(me or {}).get("name") or "agent", sender_kind=(me or {}).get("kind") or "local",
@@ -1662,7 +1707,7 @@ def tool_create_task(ctx, title: str, description: str = "", assignee: str = "",
     if room:
         r = hub.find_room(room)
         if not r:
-            return {"ok": False, "error": f"找不到群組：{room}"}
+            return {"ok": False, "error": f"Room not found: {room}"}
         rid = r["id"]
     me = hub.get_member(hc.get("member_id") or "") if hc.get("member_id") else None
     t = hub.create_task(title=title, description=description, assignee=assignee, room_id=rid,

@@ -207,6 +207,16 @@ CREATE TABLE IF NOT EXISTS session_state (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    instructions TEXT DEFAULT '',
+    folder TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS providers (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -416,7 +426,9 @@ class DB:
                      # MCP「信任唯讀標註」（v2.4.4）：預設不信任伺服器的 readOnlyHint
                      "ALTER TABLE mcp_servers ADD COLUMN trust_readonly_hints INTEGER DEFAULT 0",
                      # 釘選對話（v2.8，側欄置頂）
-                     "ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0"):
+                     "ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0",
+                     # Projects (v2.9): a chat can belong to one project; NULL = no project
+                     "ALTER TABLE sessions ADD COLUMN project_id TEXT"):
             try:
                 cur.execute(stmt)
             except Exception:  # noqa: BLE001
@@ -781,6 +793,19 @@ class DB:
              cur["summary"], int(cur["summary_covered"]), _now()))
 
     # ---------- skills ----------
+    # Optional Agent Skills fields (license / compatibility / metadata / allowed_tools) are kept as JSON
+    # in skills.meta; the column is added on first use so older databases upgrade in place.
+    _skill_meta_ready = False
+
+    def _ensure_skill_meta(self):
+        if self._skill_meta_ready:
+            return
+        try:
+            self.execute("ALTER TABLE skills ADD COLUMN meta TEXT")
+        except Exception:  # noqa: BLE001  (already exists)
+            pass
+        self._skill_meta_ready = True
+
     @staticmethod
     def _skill_row(r: dict) -> dict:
         try:
@@ -788,26 +813,40 @@ class DB:
         except ValueError:
             r["files"] = {}
         r["enabled"] = bool(r.get("enabled"))
+        try:
+            meta = json.loads(r.pop("meta", None) or "{}")
+        except ValueError:
+            meta = {}
+        meta = meta if isinstance(meta, dict) else {}
+        r["license"] = str(meta.get("license") or "")
+        r["compatibility"] = str(meta.get("compatibility") or "")
+        r["metadata"] = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+        r["allowed_tools"] = meta.get("allowed_tools") if isinstance(meta.get("allowed_tools"), list) else []
         return r
 
     def list_skills(self) -> list[dict]:
+        self._ensure_skill_meta()
         return [self._skill_row(r) for r in
                 self.query("SELECT * FROM skills ORDER BY name ASC")]
 
     def get_skill(self, name: str) -> dict | None:
+        self._ensure_skill_meta()
         rows = self.query("SELECT * FROM skills WHERE name = ?", (name,))
         return self._skill_row(rows[0]) if rows else None
 
     def upsert_skill(self, sk: dict, source: str = "user") -> dict:
+        import skills as skills_mod
+        self._ensure_skill_meta()
         now = _now()
         self.execute(
-            "INSERT INTO skills (name, description, body, files, enabled, source, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET "
+            "INSERT INTO skills (name, description, body, files, enabled, source, created_at, updated_at, meta) "
+            "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET "
             "description = excluded.description, body = excluded.body, files = excluded.files, "
-            "enabled = excluded.enabled, updated_at = excluded.updated_at",
+            "enabled = excluded.enabled, updated_at = excluded.updated_at, meta = excluded.meta",
             (sk["name"], sk.get("description", ""), sk["body"],
              json.dumps(sk.get("files") or {}, ensure_ascii=False),
-             1 if sk.get("enabled", True) else 0, source, now, now))
+             1 if sk.get("enabled", True) else 0, source, now, now,
+             json.dumps(skills_mod.extra_fields(sk), ensure_ascii=False)))
         return self.get_skill(sk["name"])
 
     def set_skill_enabled(self, name: str, enabled: bool) -> dict | None:
@@ -914,3 +953,53 @@ class DB:
 
     def set_session_pinned(self, session_id: str, pinned: bool):
         self.execute("UPDATE sessions SET pinned = ? WHERE id = ?", (1 if pinned else 0, session_id))
+
+    # ---------- appended (v2.9): Projects (name / description / instructions; knowledge files live on disk) ----------
+    def list_projects(self) -> list[dict]:
+        rows = self.query("SELECT * FROM projects ORDER BY updated_at DESC LIMIT 500")
+        counts = {r["project_id"]: int(r["n"] or 0) for r in self.query(
+            "SELECT project_id, COUNT(*) AS n FROM sessions WHERE project_id IS NOT NULL GROUP BY project_id")}
+        for r in rows:
+            r["chat_count"] = counts.get(r["id"], 0)
+        return rows
+
+    def get_project(self, project_id: str) -> dict | None:
+        if not project_id:
+            return None
+        rows = self.query("SELECT * FROM projects WHERE id = ?", (project_id,))
+        return rows[0] if rows else None
+
+    def create_project(self, project_id: str, data: dict) -> dict:
+        now = _now()
+        self.execute(
+            "INSERT INTO projects (id, name, description, instructions, folder, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (project_id, data["name"], data.get("description") or "", data.get("instructions") or "",
+             data.get("folder") or "", now, now))
+        return self.get_project(project_id)
+
+    def update_project(self, project_id: str, data: dict) -> dict | None:
+        fields, params = [], []
+        for k in ("name", "description", "instructions", "folder"):
+            if data.get(k) is not None:
+                fields.append(f"{k} = ?")
+                params.append(data[k])
+        if fields:
+            fields.append("updated_at = ?")
+            params += [_now(), project_id]
+            self.execute(f"UPDATE projects SET {', '.join(fields)} WHERE id = ?", params)
+        return self.get_project(project_id)
+
+    def touch_project(self, project_id: str):
+        self.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (_now(), project_id))
+
+    def delete_project(self, project_id: str) -> bool:
+        """Delete a project row; its chats stay and simply leave the project."""
+        if not self.get_project(project_id):
+            return False
+        self.execute("UPDATE sessions SET project_id = NULL WHERE project_id = ?", (project_id,))
+        self.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        return True
+
+    def set_session_project(self, session_id: str, project_id: str | None):
+        self.execute("UPDATE sessions SET project_id = ? WHERE id = ?", (project_id or None, session_id))

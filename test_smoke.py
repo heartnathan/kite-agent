@@ -112,12 +112,12 @@ check("工具數量 ≥ 20", len(tools.TOOLS) >= 20, len(tools.TOOLS))
 check("calc 基本", tools.calculator("(128*45+3600)/8")["result"] == 1170.0)
 check("calc 函數", tools.calculator("sqrt(16)+2**3")["result"] == 12)
 check("calc div0 攔截", not tools.calculator("1/0")["ok"])
-check("未知工具", "未知工具" in tools.run_tool("nope", {}))
+check("未知工具", "Unknown tool" in tools.run_tool("nope", {}))
 R = lambda n, a, ctx=None: json.loads(tools.run_tool(n, a, ctx))  # noqa: E731
 check("路徑越界封鎖", not R("write_file", {"path": "../../x", "content": "x"})["ok"])
 check("絕對路徑視為工作區內", R("write_file", {"path": "/notes/abs.txt", "content": "a"})["path"] == "notes/abs.txt")
 _rf = R("write_file", {"path": "/abs.txt", "content": "a"})
-check("根目錄不能直接建立檔案", not _rf["ok"] and "根目錄" in _rf["error"] and not os.path.exists(os.path.join(tools.WORKSPACE, "abs.txt")), _rf)
+check("根目錄不能直接建立檔案", not _rf["ok"] and "workspace root" in _rf["error"] and not os.path.exists(os.path.join(tools.WORKSPACE, "abs.txt")), _rf)
 w = R("write_file", {"path": "notes/a.txt", "content": "hi 翼鸢\nline2\n"})
 check("寫檔 + 下載連結", w["ok"] and w["download_url"].startswith("/api/files/"), w)
 d = R("read_file", {"path": "notes/a.txt"})
@@ -148,8 +148,8 @@ check("run_shell 非 0 結束碼", R("run_shell", {"command": "exit 3"})["exit_c
 py = R("run_python", {"code": "import os\nprint(sum(range(10)))\nprint(os.getcwd())"})
 check("run_python", py["ok"] and "45" in py["stdout"], py)
 big = R("run_python", {"code": "print('x' * 200000)"})
-check("輸出截斷", len(json.dumps(big)) <= tools.MAX_RESULT_CHARS + 100 and "省略" in big["stdout"])
-check("可選逾時", "超過" in R("run_shell", {"command": "sleep 5", "timeout": 0.5}).get("error", ""))
+check("輸出截斷", len(json.dumps(big)) <= tools.MAX_RESULT_CHARS + 100 and "omitted" in big["stdout"])
+check("可選逾時", "Exceeded" in R("run_shell", {"command": "sleep 5", "timeout": 0.5}).get("error", ""))
 tok = CancelToken()
 ctx = tools.ToolContext(cancel=tok)
 threading.Timer(0.5, tok.cancel).start()
@@ -157,11 +157,11 @@ t0 = time.time()
 res = R("run_shell", {"command": "sleep 30; echo never"}, ctx)
 check("停止按鈕會殺掉子行程（不設逾時）", time.time() - t0 < 5 and res.get("cancelled"), res)
 
-check("web_fetch 擋迴路位址", "封鎖" in R("web_fetch", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT})["error"])
-check("web_fetch 擋中繼資料位址", "封鎖" in R("web_fetch", {"url": "http://169.254.169.254/latest/meta-data"})["error"])
-check("web_fetch 擋非 http", "封鎖" in R("web_fetch", {"url": "file:///etc/passwd"})["error"])
-check("http_request 擋私有網段", "封鎖" in R("http_request", {"url": "http://10.0.0.1/"})["error"])
-check("http_request 擋 IPv6 迴路", "封鎖" in R("http_request", {"url": "http://[::1]/"})["error"])
+check("web_fetch 擋迴路位址", "blocked" in R("web_fetch", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT})["error"])
+check("web_fetch 擋中繼資料位址", "blocked" in R("web_fetch", {"url": "http://169.254.169.254/latest/meta-data"})["error"])
+check("web_fetch 擋非 http", "blocked" in R("web_fetch", {"url": "file:///etc/passwd"})["error"])
+check("http_request 擋私有網段", "blocked" in R("http_request", {"url": "http://10.0.0.1/"})["error"])
+check("http_request 擋 IPv6 迴路", "blocked" in R("http_request", {"url": "http://[::1]/"})["error"])
 title, text, links = tools.html_to_text("<html><head><title>標題</title><style>x{}</style></head><body><h1>大</h1><p>段落<a href='/x'>連結</a></p><script>bad()</script></body></html>")
 check("html 轉文字", title == "標題" and "段落" in text and "bad()" not in text and links[0][1] == "/x", (title, text))
 check("待辦正規化", tools.normalize_todos([{"content": "a", "status": "done"}, "b"])[0]["status"] == "completed")
@@ -184,34 +184,34 @@ check("enabled_tools=None 表示全部", tools.agent_allows(None, "run_shell"))
 section("工具：對話資料夾與新增的檔案工具")
 WS2 = tempfile.mkdtemp(prefix="kite_ws2_")
 cdir = tools.conversation_dir(WS2, "se_0123456789abcdef", "週報 / 草稿")
-check("對話資料夾命名：對話/<標題>·<id8>", cdir == "對話/週報 草稿·89abcdef", cdir)
+check("對話資料夾命名：對話/<標題>·<id8>", cdir == "chats/週報 草稿·89abcdef", cdir)
 check("同一個對話（改標題）沿用原資料夾", tools.conversation_dir(WS2, "se_0123456789abcdef", "新標題") == cdir)
 _ev = tools.conversation_dir(WS2, "se_x1", "../../etc")
-check("標題中的路徑字元被清掉", "/" not in cdir[len("對話/"):] and _ev.count("/") == 1 and os.path.isdir(os.path.join(WS2, _ev)), _ev)
+check("標題中的路徑字元被清掉", "/" not in cdir[len("chats/"):] and _ev.count("/") == 1 and os.path.isdir(os.path.join(WS2, _ev)), _ev)
 C2 = tools.ToolContext(workspace=WS2, cwd=cdir)
 w = R("write_file", {"path": "a.md", "content": "一\n二\n三\n"}, C2)
 check("相對路徑寫到對話資料夾", w["ok"] and w["path"] == "a.md" and w["ws_path"] == cdir + "/a.md"
       and os.path.isfile(os.path.join(WS2, cdir, "a.md")), w)
-check("/ 開頭 = 工作區根目錄", R("write_file", {"path": "/專案/kite/x.txt", "content": "x"}, C2)["path"] == "/專案/kite/x.txt")
-check("讀其他資料夾", R("read_file", {"path": "/專案/kite/x.txt"}, C2)["ok"])
-check("根目錄建立檔案被拒（相對 ..）", "根目錄" in R("write_file", {"path": "../../r.txt", "content": "x"}, C2)["error"])
+check("/ 開頭 = 工作區根目錄", R("write_file", {"path": "/projects/kite/x.txt", "content": "x"}, C2)["path"] == "/projects/kite/x.txt")
+check("讀其他資料夾", R("read_file", {"path": "/projects/kite/x.txt"}, C2)["ok"])
+check("根目錄建立檔案被拒（相對 ..）", "workspace root" in R("write_file", {"path": "../../r.txt", "content": "x"}, C2)["error"])
 check("越界仍被擋", not R("read_file", {"path": "../../../x"}, C2)["ok"])
 open(os.path.join(WS2, "legacy.txt"), "w").write("舊")
 check("根目錄舊檔仍可編輯", R("edit_file", {"path": "/legacy.txt", "old_string": "舊", "new_string": "改"}, C2)["ok"])
-check("根目錄舊檔可移到資料夾", R("move_file", {"source": "/legacy.txt", "destination": "/專案/kite/"}, C2)["ok"]
-      and os.path.isfile(os.path.join(WS2, "專案/kite/legacy.txt")))
-check("不能把檔案移到根目錄", "根目錄" in R("move_file", {"source": "a.md", "destination": "/a.md"}, C2)["error"])
+check("根目錄舊檔可移到資料夾", R("move_file", {"source": "/legacy.txt", "destination": "/projects/kite/"}, C2)["ok"]
+      and os.path.isfile(os.path.join(WS2, "projects/kite/legacy.txt")))
+check("不能把檔案移到根目錄", "workspace root" in R("move_file", {"source": "a.md", "destination": "/a.md"}, C2)["error"])
 check("資料夾可以放在根目錄", R("make_dir", {"path": "/資料"}, C2)["created"] and os.path.isdir(os.path.join(WS2, "資料")))
 check("list_files 預設列出對話資料夾", [f["name"] for f in R("list_files", {}, C2)["files"]] == ["a.md"])
-check("list_files / = 根目錄", {"對話", "專案", "資料"} <= {f["name"] for f in R("list_files", {"path": "/"}, C2)["files"]})
+check("list_files / = 根目錄", {"chats", "projects", "資料"} <= {f["name"] for f in R("list_files", {"path": "/"}, C2)["files"]})
 check("glob 結果可原樣再用", R("glob_files", {"pattern": "*.md"}, C2)["matches"] == ["a.md"]
-      and R("glob_files", {"pattern": "*.txt", "path": "/專案"}, C2)["matches"][0].startswith("/專案/"))
+      and R("glob_files", {"pattern": "*.txt", "path": "/projects"}, C2)["matches"][0].startswith("/projects/"))
 check("不能刪除目前對話資料夾本身", not R("delete_file", {"path": ".", "recursive": True}, C2)["ok"])
 # multi_edit / insert_lines
 me = R("multi_edit", {"path": "a.md", "edits": [{"old_string": "一", "new_string": "1"}, {"old_string": "三", "new_string": "3"}]}, C2)
 check("multi_edit 一次多組", me["ok"] and me["replacements"] == 2 and open(os.path.join(WS2, cdir, "a.md"), encoding="utf-8").read() == "1\n二\n3\n", me)
 me = R("multi_edit", {"path": "a.md", "edits": [{"old_string": "1", "new_string": "X"}, {"old_string": "不存在", "new_string": "y"}]}, C2)
-check("multi_edit 任一組失敗則不修改", not me["ok"] and "第 2 組" in me["error"]
+check("multi_edit 任一組失敗則不修改", not me["ok"] and "Edit 2" in me["error"]
       and open(os.path.join(WS2, cdir, "a.md"), encoding="utf-8").read() == "1\n二\n3\n", me)
 check("multi_edit 參數檢查", not R("multi_edit", {"path": "a.md", "edits": []}, C2)["ok"])
 il = R("insert_lines", {"path": "a.md", "line": 2, "text": "插入"}, C2)
@@ -223,19 +223,19 @@ cp = R("copy_file", {"source": "a.md", "destination": "b.md"}, C2)
 check("copy_file 檔案", cp["ok"] and os.path.isfile(os.path.join(WS2, cdir, "b.md")), cp)
 check("copy_file 已存在需 overwrite", not R("copy_file", {"source": "a.md", "destination": "b.md"}, C2)["ok"]
       and R("copy_file", {"source": "a.md", "destination": "b.md", "overwrite": True}, C2)["ok"])
-check("copy_file 資料夾", R("copy_file", {"source": "/專案/kite", "destination": "/專案/kite2"}, C2)["ok"]
-      and os.path.isfile(os.path.join(WS2, "專案/kite2/x.txt")))
-check("copy_file 不能複製到自己裡面", not R("copy_file", {"source": "/專案", "destination": "/專案/kite/sub"}, C2)["ok"])
-check("copy_file 不能複製到根目錄", "根目錄" in R("copy_file", {"source": "a.md", "destination": "/x.md"}, C2)["error"])
-os.symlink("/etc", os.path.join(WS2, "專案", "evil"))
-check("copy_file 不能透過符號連結複製工作區外的檔案", not R("copy_file", {"source": "/專案/evil/hostname", "destination": "h.txt"}, C2)["ok"])
+check("copy_file 資料夾", R("copy_file", {"source": "/projects/kite", "destination": "/projects/kite2"}, C2)["ok"]
+      and os.path.isfile(os.path.join(WS2, "projects/kite2/x.txt")))
+check("copy_file 不能複製到自己裡面", not R("copy_file", {"source": "/projects", "destination": "/projects/kite/sub"}, C2)["ok"])
+check("copy_file 不能複製到根目錄", "workspace root" in R("copy_file", {"source": "a.md", "destination": "/x.md"}, C2)["error"])
+os.symlink("/etc", os.path.join(WS2, "projects", "evil"))
+check("copy_file 不能透過符號連結複製工作區外的檔案", not R("copy_file", {"source": "/projects/evil/hostname", "destination": "h.txt"}, C2)["ok"])
 os.makedirs(os.path.join(WS2, cdir, "已存在", "a.md"), exist_ok=True)
-check("move / copy 不會覆蓋既有資料夾", "資料夾" in R("move_file", {"source": "a.md", "destination": "已存在", "overwrite": True}, C2)["error"]
-      and "資料夾" in R("copy_file", {"source": "a.md", "destination": "已存在", "overwrite": True}, C2)["error"]
+check("move / copy 不會覆蓋既有資料夾", "folder" in R("move_file", {"source": "a.md", "destination": "已存在", "overwrite": True}, C2)["error"]
+      and "folder" in R("copy_file", {"source": "a.md", "destination": "已存在", "overwrite": True}, C2)["error"]
       and os.path.isdir(os.path.join(WS2, cdir, "已存在", "a.md")))
 fi = R("file_info", {"path": "a.md"}, C2)
 check("file_info 檔案", fi["ok"] and fi["type"] == "file" and fi["lines"] == 5 and len(fi["sha256"]) == 64 and fi["is_text"], fi)
-fi = R("file_info", {"path": "/專案/kite"}, C2)
+fi = R("file_info", {"path": "/projects/kite"}, C2)
 check("file_info 資料夾", fi["ok"] and fi["type"] == "dir" and fi["files"] == 2, fi)
 # read_document（只用標準函式庫產生測試文件）
 def _mkzip(name, files):
@@ -255,32 +255,32 @@ _mkzip("p.pptx", {"ppt/slides/slide1.xml": '<p:sld xmlns:p="http://schemas.openx
 rd = R("read_document", {"path": "d.docx"}, C2)
 check("read_document docx", rd["ok"] and rd["content"] == "第一段\n第二段", rd)
 rd = R("read_document", {"path": "s.xlsx"}, C2)
-check("read_document xlsx（工作表名稱、共用字串、空欄）", rd["ok"] and "## 工作表：銷售" in rd["content"]
+check("read_document xlsx（工作表名稱、共用字串、空欄）", rd["ok"] and "## Sheet: 銷售" in rd["content"]
       and "品項\t數量" in rd["content"] and "蘋果\t\t42" in rd["content"], rd)
 rd = R("read_document", {"path": "p.pptx"}, C2)
 check("read_document pptx", rd["ok"] and "簡報標題" in rd["content"], rd)
 open(os.path.join(WS2, cdir, "bad.docx"), "wb").write(b"not a zip")
-check("read_document 壞檔有清楚錯誤", "損毀" in R("read_document", {"path": "bad.docx"}, C2)["error"])
+check("read_document 壞檔有清楚錯誤", "damaged" in R("read_document", {"path": "bad.docx"}, C2)["error"])
 check("read_document 不支援的格式", not R("read_document", {"path": "a.md"}, C2)["ok"])
 rd = R("read_document", {"path": "d.docx", "max_chars": 500, "start_char": 3}, C2)
 check("read_document 分段讀", rd["content"].startswith("\n第二") and rd["start_char"] == 3)
 # download_file：SSRF 防護與大小上限
-check("download_file 擋私有網段", "封鎖" in R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT}, C2)["error"])
-check("download_file 擋中繼資料位址", "封鎖" in R("download_file", {"url": "http://169.254.169.254/x"}, C2)["error"])
+check("download_file 擋私有網段", "blocked" in R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT}, C2)["error"])
+check("download_file 擋中繼資料位址", "blocked" in R("download_file", {"url": "http://169.254.169.254/x"}, C2)["error"])
 _orig_check = tools.netguard.check_url
 tools.netguard.check_url = lambda url, allow_private=False: None   # 只在測試中放行本機假伺服器
 try:
     dl = R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT, "path": "dl/models.json"}, C2)
     check("download_file 存到對話資料夾", dl["ok"] and dl["ws_path"] == cdir + "/dl/models.json" and dl["size"] > 0
           and os.path.getsize(os.path.join(WS2, cdir, "dl/models.json")) == dl["size"], dl)
-    check("download_file 已存在需 overwrite", "已存在" in R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT, "path": "dl/models.json"}, C2)["error"])
+    check("download_file 已存在需 overwrite", "already exists" in R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT, "path": "dl/models.json"}, C2)["error"])
     _dm, tools.DOWNLOAD_MAX_BYTES = tools.DOWNLOAD_MAX_BYTES, 5
     dl = R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT, "path": "dl/big.json"}, C2)
     tools.DOWNLOAD_MAX_BYTES = _dm
-    check("download_file 超過上限中止且不留檔", not dl["ok"] and "上限" in dl["error"]
+    check("download_file 超過上限中止且不留檔", not dl["ok"] and "limit" in dl["error"]
           and not os.path.exists(os.path.join(WS2, cdir, "dl/big.json"))
           and not [n for n in os.listdir(os.path.join(WS2, cdir, "dl")) if n.startswith(".kite_save_")], dl)
-    check("download_file 不能存到根目錄", "根目錄" in R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT, "path": "/m.json"}, C2)["error"])
+    check("download_file 不能存到根目錄", "workspace root" in R("download_file", {"url": "http://127.0.0.1:%d/v1/models" % LLM_PORT, "path": "/m.json"}, C2)["error"])
 finally:
     tools.netguard.check_url = _orig_check
 # 執行工具的工作目錄
@@ -405,9 +405,10 @@ r = mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": MCP_HDR})
 uas = {e["ua"] for e in mock_mcp.LOG}
 check("MCP 送出 Kite User-Agent（不是 python-httpx）", r["ok"] and uas == {mcp_client.user_agent()}
       and mcp_client.user_agent().startswith("Kite-Agent/"), uas)
+time.sleep(0.5)          # let late requests from the cancelled call above (cancel notification / DELETE) land first
 mock_mcp.LOG.clear()
 mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": {**MCP_HDR, "user-agent": "MyUA/1"}})
-check("自訂標頭可覆寫 User-Agent（不分大小寫、只送一個）", {e["ua"] for e in mock_mcp.LOG} == {"MyUA/1"})
+check("自訂標頭可覆寫 User-Agent（不分大小寫、只送一個）", {e["ua"] for e in mock_mcp.LOG} == {"MyUA/1"}, mock_mcp.LOG)
 r = mcp_client.test_server({"name": "m", "url": MCP_BASE + "/gfe/mcp", "headers": MCP_HDR})
 check("WAF 擋 python-httpx 的主機可連（模擬 403 情境）", r["ok"] and r["transport"] == "streamable_http", r)
 for code in (301, 302, 303, 307, 308):
@@ -964,7 +965,7 @@ def blocked_tool(provider, model, messages, tools=None, **kw):
 
 res, evs = run_simple(blocked_tool, {"enabled_tools": ["calculator"]}, workspace=tools.WORKSPACE)
 check("agent 白名單只送出允許的工具", blocked_tool.names == {"calculator"}, blocked_tool.names)
-check("呼叫未啟用工具會被擋", "未啟用" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
+check("呼叫未啟用工具會被擋", "not enabled" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
 
 
 def slow(provider, model, messages, tools=None, cancel=None, **kw):
@@ -1161,7 +1162,7 @@ check("agent 只讀：執行時也擋（即使模型硬叫）", "read-only" in o
 perm_flow.call = {"id": "p2", "name": "run_shell", "arguments": {"command": "sudo -n true; echo nogate"}}
 res, evs = run_simple(perm_flow, workspace=tools.WORKSPACE)
 out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
-check("agent 預設智能：沒有核准閘門時高風險操作被拒", "無法詢問" in out and "nogate" not in out, out)
+check("agent 預設智能：沒有核准閘門時高風險操作被拒", "cannot be asked" in out and "nogate" not in out, out)
 
 
 def sys_capture(provider, model, messages, tools=None, **kw):
@@ -1237,20 +1238,20 @@ check("串流 SSE 標頭", r.headers.get("x-accel-buffering") == "no" and "no-ca
       and "text/event-stream" in r.headers.get("content-type", ""))
 check("逐 token 串流（多個 delta）", tp.count("delta") >= 3 and tp[0] == "run_started" and tp[-1] == "stream_end", tp)
 saved = [e["message"] for e in evs if e["type"] == "message"]
-check("訊息事件供瀏覽器保存", [m["role"] for m in saved] == ["user", "assistant"] and saved[1]["content"] == "你好，我是假模型。", saved)
+check("訊息事件供瀏覽器保存", [m["role"] for m in saved] == ["user", "assistant"] and saved[1]["content"] == "Hello, I am a fake model.", saved)
 check("回應不含 API 金鑰", "sk-fake-1234567890" not in r.text)
 
 history = saved
 r, evs = chat(c, '[[tool:calculator {"expression": "6*7"}]] [[tool:calculator {"expression": "1+1"}]]', history=history)
 tr = [e for e in evs if e["type"] == "tool_result"]
 check("平行工具呼叫（跨 chunk 參數累積）", len(tr) == 2 and any('"result": 42' in e["output"] for e in tr), [e["output"] for e in tr])
-check("最後回覆工具結果", any(e["type"] == "done" and "工具結果" in e["content"] for e in evs))
+check("最後回覆工具結果", any(e["type"] == "done" and "Tool result" in e["content"] for e in evs))
 r, evs = chat(c, '[[tool:write_file {"path": "a.txt", "content": "x"}]]')
 out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
-check("無密碼時 write_file 被擋", "未啟用" in out, out)
+check("無密碼時 write_file 被擋", "not enabled" in out, out)
 r, evs = chat(c, '[[tool:write_file {"path": "a.txt", "content": "x"}]]', permission_mode="root")
 out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
-check("root 模式下伺服器停用的工具仍停用", "未啟用" in out and evs[0].get("permission_mode") == "root", out)
+check("root 模式下伺服器停用的工具仍停用", "not enabled" in out and evs[0].get("permission_mode") == "root", out)
 r, evs = chat(c, "[[tools]]", permission_mode="root")
 check("root 模式不會提供伺服器停用的工具", "run_shell" not in [e for e in evs if e["type"] == "done"][0]["content"])
 r, evs = chat(c, '[[tool:memory_save {"content": "使用者愛喝烏龍茶"}]]')
@@ -1285,10 +1286,10 @@ check("/api/chat 自動重試 503", types_of(evs).count("retry") == 2 and any(e[
 agents_list = [{"id": "ag_helper", "name": "小幫手", "system_prompt": "你是小幫手"}]
 r, evs = chat(c, '[[tool:spawn_subagent {"task": "[[count]]", "agent": "小幫手"}]]', agents=agents_list)
 out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
-check("spawn_subagent 使用指定 agent", '"agent": "小幫手"' in out and "共 2 則訊息" in out, out)
+check("spawn_subagent 使用指定 agent", '"agent": "小幫手"' in out and "2 messages in total" in out, out)
 r, evs = chat(c, "[[count]]", history=[{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}],
              history_offset=4, summary="先前的摘要")
-check("history_offset / summary 被使用", "共 4 則訊息" in [e for e in evs if e["type"] == "done"][0]["content"])
+check("history_offset / summary 被使用", "4 messages in total" in [e for e in evs if e["type"] == "done"][0]["content"])
 r = c.post("/api/mcp/test", json=mcp_cfg)
 check("MCP 測試連線 API", r.json().get("ok") and len(r.json()["tools"]) == len(mock_mcp.TOOLS) and r.json()["tools"][0]["annotations"] == {"readOnlyHint": True}, r.text[:200])
 _dg = r.json().get("diagnostics") or {}
@@ -1380,7 +1381,7 @@ check("列出檔案", [f["path"] for f in c.get(f"/api/files?client_id={CID_A}")
 check("其他瀏覽器看不到（隔離）", c.get(f"/api/files?client_id={CID_B}").json()["files"] == [])
 check("下載路徑越界封鎖", c.get(f"/api/files/../../etc/passwd?client_id={CID_A}").status_code in (403, 404))
 SID_T = "se_test0000abcd1234"
-CONV = "對話/測試 對話·abcd1234"
+CONV = "chats/測試 對話·abcd1234"
 CS = dict(client_id=CID_A, session_id=SID_T, session_title="測試/對話")
 r, evs = chat(c, '[[tool:read_file {"path": "/uploads/報告.txt"}]]', **CS)
 check("run_started 帶對話資料夾", [e for e in evs if e["type"] == "run_started"][0].get("workspace_dir") == CONV,
@@ -1389,7 +1390,7 @@ check("agent 以 / 開頭讀取其他資料夾的檔案", "上傳內容" in [e f
 r, evs = chat(c, '[[tool:read_file {"path": "../../uploads/報告.txt"}]]', **CS)
 check("相對路徑可用 .. 走到其他資料夾", "上傳內容" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
 r, evs = chat(c, '[[tool:read_file {"path": "../../../../etc/passwd"}]]', **CS)
-check("從對話資料夾用 .. 仍不能離開工作區", "超出" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
+check("從對話資料夾用 .. 仍不能離開工作區", "outside the workspace" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
 r, evs = chat(c, '[[tool:run_shell {"command": "echo 來自shell > out.txt && cat out.txt && pwd"}]]', **CS)
 out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
 check("run_shell 在該瀏覽器的工作區執行", "來自shell" in out, out)
@@ -1406,7 +1407,7 @@ check("write_file 回傳帶 client_id 的下載連結", "client_id=" + CID_A in 
 check("write_file 相對路徑寫到對話資料夾", wr["path"] == "w.txt" and wr["ws_path"] == CONV + "/w.txt", wr)
 check("tool_result 帶耗時", isinstance([e for e in evs if e["type"] == "tool_result"][0].get("duration_ms"), int))
 r, evs = chat(c, '[[tool:write_file {"path": "/w.txt", "content": "寫入"}]]', **CS)
-check("agent 不能在根目錄建立檔案", "根目錄" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
+check("agent 不能在根目錄建立檔案", "workspace root" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
 r, evs = chat(c, '[[tool:glob_files {"pattern": "*.txt", "path": "/uploads"}]]', **CS)
 check("cwd 外的結果以 / 開頭回傳（可原樣再使用）", "/uploads/報告.txt" in [e for e in evs if e["type"] == "tool_result"][0]["output"])
 r, evs = chat(c, '[[tool:write_file {"path": "a.txt", "content": "x"}]]', client_id=CID_A, session_id=SID_T, session_title="改過的標題")
@@ -1533,7 +1534,7 @@ check("PUT 到被刪除的檔案（帶舊 etag）→ 409", c.put(f"/api/files/do
 check("儲存不留下暫存檔", not [n for n in os.listdir(wsA) if n.startswith(".kite_save_")])
 # ---- 2.4.0：資料夾檢視 / 根目錄規則 ----
 lv = c.get(f"/api/files{Q}&dir=").json()
-check("根目錄列表：只有資料夾，對話 / 專案在最前面", [d["name"] for d in lv["dirs"]][:2] == ["對話", "專案"]
+check("根目錄列表：只有資料夾，對話 / 專案在最前面", [d["name"] for d in lv["dirs"]][:2] == ["chats", "projects"]
       and lv["files"] == [] and all(d["type"] == "dir" for d in lv["dirs"]), lv)
 check("根目錄舊檔另外列出（root_files）", {"win.txt", "blob.bin"} <= {f["name"] for f in lv["root_files"]}, lv["root_files"])
 lv = c.get(f"/api/files{Q}&dir=對話").json()
@@ -1553,15 +1554,15 @@ check("PUT 在根目錄建立新檔 → 400", c.put(f"/api/files/new.txt{Q}", js
 vj = c.get(f"/api/files/win.txt{Q}&view=1").json()
 check("根目錄舊檔仍可預覽 / 儲存", c.put(f"/api/files/win.txt{Q}", json={"content": "改", "etag": vj["etag"]}).status_code == 200)
 check("檔案改名到根目錄 → 400", c.patch(f"/api/files/{CONV}/u.txt{Q}", json={"to": "u.txt"}).status_code == 400)
-r = c.patch(f"/api/files/win.txt{Q}", json={"to": "專案/舊檔/win.txt"})
-check("根目錄舊檔移到資料夾", r.status_code == 200 and os.path.isfile(os.path.join(wsA, "專案/舊檔/win.txt"))
+r = c.patch(f"/api/files/win.txt{Q}", json={"to": "projects/舊檔/win.txt"})
+check("根目錄舊檔移到資料夾", r.status_code == 200 and os.path.isfile(os.path.join(wsA, "projects/舊檔/win.txt"))
       and not os.path.exists(os.path.join(wsA, "win.txt")), r.text)
-r = c.post(f"/api/files/mkdir{Q}", json={"path": "專案/新專案"})
-check("建立資料夾 API", r.status_code == 201 and r.json()["created"] and os.path.isdir(os.path.join(wsA, "專案/新專案")), r.text)
+r = c.post(f"/api/files/mkdir{Q}", json={"path": "projects/新專案"})
+check("建立資料夾 API", r.status_code == 201 and r.json()["created"] and os.path.isdir(os.path.join(wsA, "projects/新專案")), r.text)
 check("建立資料夾越界 → 403", c.post(f"/api/files/mkdir{Q}", json={"path": "../../x"}).status_code == 403)
-r = c.patch(f"/api/files/專案/新專案{Q}", json={"to": "專案/改名專案"})
-check("資料夾可以改名", r.status_code == 200 and os.path.isdir(os.path.join(wsA, "專案/改名專案")), r.text)
-check("資料夾不能移到自己裡面", c.patch(f"/api/files/專案{Q}", json={"to": "專案/改名專案/x"}).status_code == 400)
+r = c.patch(f"/api/files/projects/新專案{Q}", json={"to": "projects/改名專案"})
+check("資料夾可以改名", r.status_code == 200 and os.path.isdir(os.path.join(wsA, "projects/改名專案")), r.text)
+check("資料夾不能移到自己裡面", c.patch(f"/api/files/projects{Q}", json={"to": "projects/改名專案/x"}).status_code == 400)
 cd = c.post(f"/api/files/conversation-dir{Q}", json={"session_id": SID_T, "title": "別的標題"}).json()
 check("conversation-dir API（沿用既有資料夾）", cd["path"] == CONV, cd)
 check("conversation-dir 拒絕奇怪的 id", c.post(f"/api/files/conversation-dir{Q}", json={"session_id": "../x"}).status_code == 400)
@@ -1651,7 +1652,7 @@ evs, _ = stream_chat(PW_PORT, pbody('[[tool:http_request {"url": "https://exampl
                                     permission_mode="readonly"), headers=PH)
 check("只讀：http_request POST 被拒", "GET / HEAD" in tool_outs(evs)[0], tool_outs(evs))
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:read_file {"path": "nope.txt"}]]', permission_mode="readonly"), headers=PH)
-check("只讀：讀取工具正常執行", "檔案不存在" in tool_outs(evs)[0])
+check("只讀：讀取工具正常執行", "not found" in tool_outs(evs)[0])
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:todo_write {"todos": [{"content": "只讀計畫", "status": "pending"}]}]]',
                                     permission_mode="readonly"), headers=PH)
 check("只讀：todo_write（只更新 UI 計畫）可用", any(e["type"] == "todos" for e in evs))
@@ -1840,7 +1841,7 @@ check("root：危險樣式指令直接執行、不詢問", "approval_request" no
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__delete_item {"id": "r"}]]', permission_mode="root", mcp_servers=[mcp_p]), headers=PH)
 check("root：破壞性 MCP 工具直接執行", "approval_request" not in types_of(evs) and "delete_item:r" in tool_outs(evs)[0])
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:web_fetch {"url": "http://169.254.169.254/latest/meta-data"}]]', permission_mode="root"), headers=PH)
-check("root：仍受 SSRF 防護（中繼資料位址）", "封鎖" in tool_outs(evs)[0])
+check("root：仍受 SSRF 防護（中繼資料位址）", "blocked" in tool_outs(evs)[0])
 check("核准 API：不存在的 run 回 404", c.post("/api/runs/run_nope/approve", json={"call_id": "x", "allow": True}).status_code == 404)
 check("/api/mode 列出權限模式", c.get("/api/mode").json()["permission_modes"] == ["readonly", "smart", "root", "plan"])
 
@@ -2157,7 +2158,7 @@ with httpx.Client(timeout=30, headers=PH) as hc:
 fr = sse_frames(rr.text)
 evs = [e for _, e in fr]
 check("首則訊息：只收到標頭就斷線，執行照樣完成（不會被取消）", st == 200 and "cancelled" not in types_of(evs)
-      and any(e["type"] == "done" and e["content"] == "你好，我是假模型。" for e in evs), types_of(evs))
+      and any(e["type"] == "done" and e["content"] == "Hello, I am a fake model." for e in evs), types_of(evs))
 check("首則訊息：晚訂閱從 seq 1 開始收到全部事件（run_started … stream_end）",
       [i for i, _ in fr] == list(range(1, len(fr) + 1)) and evs[0]["type"] == "run_started" and evs[0]["run_id"] == rid
       and evs[-1]["type"] == "stream_end" and [m_["message"]["role"] for m_ in evs if m_["type"] == "message"] == ["user", "assistant"])
@@ -2360,18 +2361,18 @@ check("舊版 messages 端點相容", any(m.get("tool_name") == "todo_write" and
 check("自動標題", any(s["title"] == "你好" for s in c.get("/api/sessions?agent_id=builtin").json()["sessions"]))
 r = c.post("/api/chat", json={"agent_id": ag["id"], "message": '[[tool:run_shell {"command": "ls"}]]'})
 out = [e for e in parse_sse(r.text) if e["type"] == "tool_result"][0]["output"]
-check("agent 工具白名單在伺服器模式生效", "未啟用" in out)
+check("agent 工具白名單在伺服器模式生效", "not enabled" in out)
 r = c.post("/api/chat", json={"agent_id": "builtin", "message": '[[tool:write_file {"path": "srv.txt", "content": "伺服器"}]]'})
 _rs = [e for e in parse_sse(r.text) if e["type"] == "run_started"][0]
 _wd = _rs.get("workspace_dir", "")
-check("伺服器模式：每個對話有自己的資料夾", _wd.startswith("對話/") and _wd.endswith("·" + re.sub(r"[^A-Za-z0-9]", "", _rs["session_id"])[-8:]), _rs)
+check("伺服器模式：每個對話有自己的資料夾", _wd.startswith("chats/") and _wd.endswith("·" + re.sub(r"[^A-Za-z0-9]", "", _rs["session_id"])[-8:]), _rs)
 check("伺服器模式共用工作區寫檔（對話資料夾）", c.get(f"/api/files/{_wd}/srv.txt").text == "伺服器")
 _cd = c.post("/api/files/conversation-dir", json={"session_id": _rs["session_id"]}).json()
 check("conversation-dir API 找到同一個資料夾", _cd["path"] == _wd, _cd)
 r = c.post("/api/files/upload", files=[("files", ("s.txt", b"s", "text/plain"))], data={"session_id": _rs["session_id"]})
 check("伺服器模式：上傳到對話資料夾", r.status_code == 201 and r.json()["files"][0]["path"] == _wd + "/s.txt", r.text)
 _root = c.get("/api/files?dir=").json()
-check("伺服器模式：根目錄列表只有資料夾（對話、專案在前）", [d["name"] for d in _root["dirs"]][:2] == ["對話", "專案"] and _root["files"] == [], _root)
+check("伺服器模式：根目錄列表只有資料夾（對話、專案在前）", [d["name"] for d in _root["dirs"]][:2] == ["chats", "projects"] and _root["files"] == [], _root)
 r = c.post("/api/files/upload", files=[("files", ("u.txt", b"up", "text/plain"))])
 check("伺服器模式上傳", r.status_code == 201 and c.get("/api/files/uploads/u.txt").text == "up")
 vj = c.get("/api/files/uploads/u.txt?view=1").json()
@@ -2553,11 +2554,11 @@ import permissions as _perm243
 _ZW = tempfile.mkdtemp(prefix="kite_zip_")
 _zc = _t.conversation_dir(_ZW, "se_zip0000aaaa1111", "打包測試")
 _ZC = _t.ToolContext(workspace=_ZW, cwd=_zc)
-R("write_file", {"path": "/專案/網站/首頁.html", "content": "<h1>你好</h1>"}, _ZC)
-R("write_file", {"path": "/專案/網站/資源/圖示/說明.txt", "content": "中文內容"}, _ZC)
-R("write_file", {"path": "/專案/網站/a/b/c/深層.md", "content": "# 深"}, _ZC)
-os.makedirs(os.path.join(_ZW, "專案/網站/空資料夾"))
-_z = R("zip_files", {"paths": ["/專案/網站"]}, _ZC)
+R("write_file", {"path": "/projects/網站/首頁.html", "content": "<h1>你好</h1>"}, _ZC)
+R("write_file", {"path": "/projects/網站/資源/圖示/說明.txt", "content": "中文內容"}, _ZC)
+R("write_file", {"path": "/projects/網站/a/b/c/深層.md", "content": "# 深"}, _ZC)
+os.makedirs(os.path.join(_ZW, "projects/網站/空資料夾"))
+_z = R("zip_files", {"paths": ["/projects/網站"]}, _ZC)
 _zf = os.path.join(_ZW, _zc, "網站.zip")
 _names = zipfile.ZipFile(_zf).namelist() if os.path.isfile(_zf) else []
 check("zip_files：打包資料夾（巢狀、中文檔名）輸出到對話資料夾", _z["ok"] and _z["path"] == "網站.zip"
@@ -2566,32 +2567,32 @@ check("zip_files：打包資料夾（巢狀、中文檔名）輸出到對話資�
 check("zip_files：檔名為 UTF-8 且內容正確",
       all(i.flag_bits & 0x800 for i in zipfile.ZipFile(_zf).infolist() if not i.filename.isascii())
       and zipfile.ZipFile(_zf).read("網站/資源/圖示/說明.txt").decode() == "中文內容")
-check("zip_files：已存在不覆蓋", "已存在" in R("zip_files", {"paths": ["/專案/網站"]}, _ZC)["error"])
+check("zip_files：已存在不覆蓋", "already exists" in R("zip_files", {"paths": ["/projects/網站"]}, _ZC)["error"])
 _z2 = R("zip_files", {"paths": ["."], "output": "全部"}, _ZC)
 check("zip_files：略過輸出檔本身、自動補 .zip",
       _z2["ok"] and _z2["path"] == "全部.zip" and not any(n.endswith("全部.zip") for n in zipfile.ZipFile(os.path.join(_ZW, _zc, "全部.zip")).namelist()), _z2)
-_zr = R("zip_files", {"paths": ["/專案/網站"], "output": "/根.zip"}, _ZC)
-check("zip_files：拒絕輸出到工作區根目錄", not _zr["ok"] and "根目錄" in _zr["error"] and not os.path.exists(os.path.join(_ZW, "根.zip")), _zr)
+_zr = R("zip_files", {"paths": ["/projects/網站"], "output": "/根.zip"}, _ZC)
+check("zip_files：拒絕輸出到工作區根目錄", not _zr["ok"] and "workspace root" in _zr["error"] and not os.path.exists(os.path.join(_ZW, "根.zip")), _zr)
 check("zip_files / unzip_file：只讀模式拒絕", _perm243.evaluate("readonly", "zip_files", {"paths": ["."]})[0] == "deny"
       and _perm243.evaluate("readonly", "unzip_file", {"path": "x.zip"})[0] == "deny"
       and not _perm243.offered_in_readonly("zip_files"))
 check("zip_files / unzip_file：智能與 root 模式直接執行", all(_perm243.evaluate(m, n, {"paths": ["."], "path": "x.zip"})[0] == "allow"
       for m in ("smart", "root") for n in ("zip_files", "unzip_file")))
-_u = R("unzip_file", {"path": "網站.zip", "destination": "/專案/還原"}, _ZC)
+_u = R("unzip_file", {"path": "網站.zip", "destination": "/projects/還原"}, _ZC)
 check("unzip_file：解壓縮保留結構", _u["ok"] and _u["files"] == 3
-      and open(os.path.join(_ZW, "專案/還原/網站/資源/圖示/說明.txt"), encoding="utf-8").read() == "中文內容"
-      and os.path.isdir(os.path.join(_ZW, "專案/還原/網站/空資料夾")), _u)
-check("unzip_file：同名檔案不覆蓋", "overwrite" in R("unzip_file", {"path": "網站.zip", "destination": "/專案/還原"}, _ZC)["error"])
+      and open(os.path.join(_ZW, "projects/還原/網站/資源/圖示/說明.txt"), encoding="utf-8").read() == "中文內容"
+      and os.path.isdir(os.path.join(_ZW, "projects/還原/網站/空資料夾")), _u)
+check("unzip_file：同名檔案不覆蓋", "overwrite" in R("unzip_file", {"path": "網站.zip", "destination": "/projects/還原"}, _ZC)["error"])
 check("unzip_file：拒絕解壓到根目錄", not R("unzip_file", {"path": "網站.zip", "destination": "/"}, _ZC)["ok"])
 for _evil in ("../../逃出.txt", "/etc/逃出.txt", "a/../../逃出.txt", "..\\逃出.txt", "C:/逃出.txt"):
     _ep = os.path.join(_ZW, _zc, "evil.zip")
     with zipfile.ZipFile(_ep, "w") as _ez:
         _ez.writestr("正常.txt", "ok")
         _ez.writestr(_evil, "壞")
-    _eu = R("unzip_file", {"path": "evil.zip", "destination": "/專案/惡意", "overwrite": True}, _ZC)
-    check(f"unzip_file：擋下 zip-slip（{_evil}）", not _eu["ok"] and "不安全" in _eu["error"]
-          and not os.path.exists(os.path.join(_ZW, "逃出.txt")) and not os.path.exists(os.path.join(_ZW, "專案/逃出.txt"))
-          and not os.path.exists(os.path.join(_ZW, "專案/惡意/正常.txt")), _eu)
+    _eu = R("unzip_file", {"path": "evil.zip", "destination": "/projects/惡意", "overwrite": True}, _ZC)
+    check(f"unzip_file：擋下 zip-slip（{_evil}）", not _eu["ok"] and "unsafe" in _eu["error"]
+          and not os.path.exists(os.path.join(_ZW, "逃出.txt")) and not os.path.exists(os.path.join(_ZW, "projects/逃出.txt"))
+          and not os.path.exists(os.path.join(_ZW, "projects/惡意/正常.txt")), _eu)
 _lp = os.path.join(_ZW, _zc, "link.zip")
 with zipfile.ZipFile(_lp, "w") as _lz:
     _li = zipfile.ZipInfo("連結")
@@ -2606,24 +2607,24 @@ _t.ZIP_MAX_BYTES = 1000
 _bp = os.path.join(_ZW, _zc, "bomb.zip")
 with zipfile.ZipFile(_bp, "w", zipfile.ZIP_DEFLATED) as _bz:
     _bz.writestr("大.txt", "0" * 5000)
-check("unzip_file：解壓大小上限", "上限" in R("unzip_file", {"path": "bomb.zip"}, _ZC)["error"])
+check("unzip_file：解壓大小上限", "exceeds" in R("unzip_file", {"path": "bomb.zip"}, _ZC)["error"])
 open(os.path.join(_ZW, _zc, "大檔.txt"), "w").write("x" * 3000)
-check("zip_files：超過 KITE_ZIP_MAX_MB 拒絕", "上限" in R("zip_files", {"paths": ["大檔.txt"]}, _ZC)["error"])
+check("zip_files：超過 KITE_ZIP_MAX_MB 拒絕", "exceeds" in R("zip_files", {"paths": ["大檔.txt"]}, _ZC)["error"])
 _t.ZIP_MAX_BYTES = _old_max
-_nf = R("read_file", {"path": "專案/網站/首頁.html"}, _ZC)
+_nf = R("read_file", {"path": "projects/網站/首頁.html"}, _ZC)
 check("找不到檔案：附實際解析路徑與 / 開頭提示、建議根目錄同名路徑",
-      not _nf["ok"] and f"/{_zc}/專案/網站/首頁.html" in _nf["error"] and "以 / 開頭" in _nf["error"]
-      and _nf.get("did_you_mean") == ["/專案/網站/首頁.html"], _nf)
+      not _nf["ok"] and f"/{_zc}/projects/網站/首頁.html" in _nf["error"] and "start with /" in _nf["error"]
+      and _nf.get("did_you_mean") == ["/projects/網站/首頁.html"], _nf)
 _nf2 = R("zip_files", {"paths": ["網站"]}, _ZC)
-check("找不到檔案：自動建議 /專案/<名稱>", not _nf2["ok"] and "/專案/網站" in (_nf2.get("did_you_mean") or []), _nf2)
+check("找不到檔案：自動建議 /專案/<名稱>", not _nf2["ok"] and "/projects/網站" in (_nf2.get("did_you_mean") or []), _nf2)
 check("找不到檔案：list / glob / grep / delete / move 也有提示",
-      all("實際解析為" in R(n, a, _ZC)["error"] for n, a in (
+      all("resolved to" in R(n, a, _ZC)["error"] for n, a in (
           ("list_files", {"path": "沒有"}), ("glob_files", {"pattern": "*", "path": "沒有"}),
           ("grep_files", {"pattern": "x", "path": "沒有"}), ("delete_file", {"path": "沒有"}),
           ("move_file", {"source": "沒有", "destination": "x"}), ("file_info", {"path": "沒有"}))))
 _sh = R("run_shell", {"command": "definitely_not_a_cmd_kite -r a.zip ."}, _ZC)
 check("run_shell：找不到指令不會被誤報成檔案不存在", not _sh["ok"] and _sh.get("missing_command") == "definitely_not_a_cmd_kite"
-      and "不是檔案不存在" in _sh["error"], _sh)
+      and "not a missing file" in _sh["error"], _sh)
 _sh2 = R("run_shell", {"command": "zip_not_here() { echo 'bash: zip: command not found' >&2; return 127; }; zip_not_here"}, _ZC)
 check("run_shell：zip 未安裝時提示改用 zip_files", "zip_files" in _sh2.get("error", ""), _sh2)
 _py = R("run_python", {"code": "open('沒有.txt')"}, _ZC)
@@ -2634,18 +2635,18 @@ check("工具卡片有 zip 標籤", all(x in open(os.path.join(ROOT, "static", "
 
 # 伺服器模式：資料夾下載為 ZIP
 _sws = web.workspace_for(None)
-os.makedirs(os.path.join(_sws, "專案", "下載測試", "子資料夾"), exist_ok=True)
-open(os.path.join(_sws, "專案", "下載測試", "子資料夾", "檔案.txt"), "w", encoding="utf-8").write("內容")
-_rz = c.get("/api/files/專案/下載測試?zip=1")
+os.makedirs(os.path.join(_sws, "projects", "下載測試", "子資料夾"), exist_ok=True)
+open(os.path.join(_sws, "projects", "下載測試", "子資料夾", "檔案.txt"), "w", encoding="utf-8").write("內容")
+_rz = c.get("/api/files/projects/下載測試?zip=1")
 _zn = zipfile.ZipFile(io.BytesIO(_rz.content)).namelist() if _rz.status_code == 200 else []
 check("伺服器模式：資料夾下載為 ZIP", _rz.status_code == 200 and _zn == ["下載測試/子資料夾/檔案.txt"]
       and _rz.headers.get("x-content-type-options") == "nosniff" and "attachment" in _rz.headers.get("content-disposition", ""), (_rz.status_code, _zn))
-check("ZIP 下載：需要登入", TestClient(web.app).get("/api/files/專案/下載測試?zip=1").status_code == 401)
+check("ZIP 下載：需要登入", TestClient(web.app).get("/api/files/projects/下載測試?zip=1").status_code == 401)
 check("ZIP 下載：越界 / 不存在", c.get("/api/files/../../etc?zip=1").status_code in (403, 404)
-      and c.get("/api/files/專案/沒有?zip=1").status_code == 404)
+      and c.get("/api/files/projects/沒有?zip=1").status_code == 404)
 _old_max = _t.ZIP_MAX_BYTES
 _t.ZIP_MAX_BYTES = 1
-check("ZIP 下載：超過上限 413", c.get("/api/files/專案/下載測試?zip=1").status_code == 413)
+check("ZIP 下載：超過上限 413", c.get("/api/files/projects/下載測試?zip=1").status_code == 413)
 _t.ZIP_MAX_BYTES = _old_max
 check("系統提示：打包請用 zip_files", "zip_files" in open(os.path.join(ROOT, "agent.py"), encoding="utf-8").read())
 
@@ -2830,6 +2831,178 @@ check("console.html: no hard-coded colours outside the fallback palette", not re
       re.findall(r".{20}#[0-9a-fA-F]{3,6}\b", _css_noroot))
 check("no forbidden character in UI files", all("\u7e41" not in open(os.path.join(ROOT, "static", f), encoding="utf-8").read()
                                                  for f in ("index.html", "console.html", "login.html")))
+
+# ---- v2.9: Projects (claude.ai style) + plan / thinking events over the web stream ----
+section("Projects 2.9: CRUD / knowledge files / instructions / move chat")
+_pj_anon = TestClient(web.app)
+check("projects: login required", _pj_anon.get("/api/projects").status_code == 401
+      and _pj_anon.post("/api/projects", json={"name": "x"}).status_code == 401)
+_r = c.post("/api/projects", json={"name": "  Kite   Docs ", "description": "Docs site", "instructions": "Always answer like a pirate PJ-INSTR-42."})
+_pj = _r.json().get("project", {})
+check("projects: create (name normalized, folder under the projects folder)", _r.status_code == 201 and _pj.get("name") == "Kite Docs"
+      and _pj.get("id", "").startswith("pj_") and _pj.get("folder") == f"{web.tools_mod.PROJ_DIR}/Kite Docs", _r.text)
+_pid = _pj.get("id", "")
+_kdir = os.path.join(web.WORKSPACE, web.tools_mod.PROJ_DIR, "Kite Docs", web.PROJECT_KNOWLEDGE_DIR)
+check("projects: knowledge folder created in the workspace", os.path.isdir(_kdir), _kdir)
+check("projects: blank name 400, too long 422", c.post("/api/projects", json={"name": "   "}).status_code == 400
+      and c.post("/api/projects", json={"name": "x" * 101}).status_code == 422)
+_lst = c.get("/api/projects").json()
+check("projects: list with limits", any(p["id"] == _pid for p in _lst["projects"]) and _lst["limits"]["file_max"] > 0, _lst)
+_r = c.patch(f"/api/projects/{_pid}", json={"description": "Docs v2"})
+check("projects: patch keeps other fields", _r.status_code == 200 and _r.json()["project"]["description"] == "Docs v2"
+      and "PJ-INSTR-42" in _r.json()["project"]["instructions"], _r.text)
+check("projects: unknown / malformed id 404", c.get("/api/projects/pj_000000000000").status_code == 404
+      and c.get("/api/projects/..%2F..%2Fetc").status_code == 404 and c.patch("/api/projects/nope", json={"name": "a"}).status_code == 404)
+# same-name folder adoption (extends the existing projects-folder concept)
+os.makedirs(os.path.join(web.WORKSPACE, web.tools_mod.PROJ_DIR, "Existing"), exist_ok=True)
+_r2 = c.post("/api/projects", json={"name": "Existing"}).json()["project"]
+_r3 = c.post("/api/projects", json={"name": "Existing"}).json()["project"]
+check("projects: adopts an existing folder; a second project with that name gets its own",
+      _r2["folder"] == f"{web.tools_mod.PROJ_DIR}/Existing" and _r3["folder"] == f"{web.tools_mod.PROJ_DIR}/Existing (2)", (_r2, _r3))
+# knowledge files
+_r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("notes.md", b"# Notes\nThe secret word is KNOW-77.", "text/markdown")),
+                                                ("files", ("app.py", "print('hi')  # 中文".encode(), "text/x-python"))])
+check("project files: upload text + code", _r.status_code == 201 and [f["name"] for f in _r.json()["files"]] == ["notes.md", "app.py"]
+      and _r.json()["project"]["file_count"] == 2, _r.text)
+_r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("bin.dat", b"\x00\x01\x02binary", "application/octet-stream"))])
+check("project files: binary rejected 415", _r.status_code == 415, _r.text)
+_r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("../../evil.md", b"x", "text/plain"))])
+check("project files: traversal in upload name stays inside the knowledge folder", _r.status_code == 201
+      and _r.json()["files"][0]["name"] == "evil.md" and os.path.isfile(os.path.join(_kdir, "evil.md"))
+      and not os.path.exists(os.path.join(web.WORKSPACE, "evil.md")), _r.text)
+check("project files: hidden / empty names rejected", c.post(f"/api/projects/{_pid}/files", files=[("files", (".env", b"x", "text/plain"))]).status_code == 400)
+_old_fmax, _old_tmax, _old_nmax = web.PROJECT_FILE_MAX, web.PROJECT_TOTAL_MAX, web.PROJECT_MAX_FILES
+try:
+    web.PROJECT_FILE_MAX = 100
+    _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("big.txt", b"a" * 101, "text/plain"))])
+    check("project files: per-file limit 413", _r.status_code == 413 and "too large" in _r.text, _r.text)
+    web.PROJECT_FILE_MAX = _old_fmax
+    _used = c.get(f"/api/projects/{_pid}/files").json()["total_bytes"]
+    web.PROJECT_TOTAL_MAX = _used + 10
+    _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("more.txt", b"b" * 20, "text/plain"))])
+    check("project files: total cap 413", _r.status_code == 413 and "full" in _r.text, _r.text)
+    _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("ok.txt", b"c" * 5, "text/plain")), ("files", ("no.txt", b"d" * 20, "text/plain"))])
+    check("project files: partial success reports per-file errors", _r.status_code == 201 and [f["name"] for f in _r.json()["files"]] == ["ok.txt"]
+          and _r.json()["errors"][0]["name"] == "no.txt", _r.text)
+    web.PROJECT_TOTAL_MAX = _old_tmax
+    web.PROJECT_MAX_FILES = len(c.get(f"/api/projects/{_pid}/files").json()["files"])
+    _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("n.txt", b"x", "text/plain"))])
+    check("project files: file-count cap 413", _r.status_code == 413, _r.text)
+    _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("ok.txt", b"replaced", "text/plain"))])
+    check("project files: re-upload replaces (does not count twice)", _r.status_code == 201
+          and open(os.path.join(_kdir, "ok.txt"), encoding="utf-8").read() == "replaced", _r.text)
+finally:
+    web.PROJECT_FILE_MAX, web.PROJECT_TOTAL_MAX, web.PROJECT_MAX_FILES = _old_fmax, _old_tmax, _old_nmax
+# symlink + traversal on read / delete
+_outside = os.path.join(TMP, "outside_secret.txt")
+open(_outside, "w").write("TOP-SECRET")
+try:
+    os.symlink(_outside, os.path.join(_kdir, "link.txt"))
+except OSError:
+    pass
+_fl = [f["name"] for f in c.get(f"/api/projects/{_pid}/files").json()["files"]]
+check("project files: symlinks are not listed", "link.txt" not in _fl and "notes.md" in _fl, _fl)
+check("project files: read / delete through a symlink 404", c.get(f"/api/projects/{_pid}/files/link.txt").status_code == 404
+      and c.delete(f"/api/projects/{_pid}/files/link.txt").status_code == 404 and os.path.exists(_outside))
+# (bare ".." segments are normalized away by HTTP clients before they reach the server; checked on the helper instead)
+check("project files: traversal names 404", all(c.delete(f"/api/projects/{_pid}/files/{n}").status_code == 404
+                                                for n in ("..%2F..%2Fweb.py", "..%5C..%5Cweb.py", "%2Fetc%2Fpasswd", ".env", "a%00b"))
+      and c.get(f"/api/projects/{_pid}").status_code == 200
+      and all(web.clean_project_file_name(n) is None for n in ("..", ".", "", ".env", "/", "x" * 121))
+      and web.clean_project_file_name("../../a.md") == "a.md" and web.clean_project_file_name("..\\x.md") == "x.md")
+_r = c.get(f"/api/projects/{_pid}/files/notes.md")
+check("project files: read one", _r.status_code == 200 and "KNOW-77" in _r.json()["content"], _r.text)
+# a large file is listed for read_file instead of being inlined
+_old_inline = web.PROJECT_INLINE_FILE
+web.PROJECT_INLINE_FILE = 200
+c.post(f"/api/projects/{_pid}/files", files=[("files", ("large.txt", b"L" * 500 + b" BIG-TAIL", "text/plain"))])
+
+
+def _pj_capture(provider, model, messages, tools=None, **kw):
+    _pj_capture.sys = messages[0]["content"]
+    yield {"type": "delta", "content": "ok"}
+
+
+_pj_orig = web.llm_mod.chat_stream
+web.llm_mod.chat_stream = _pj_capture
+try:
+    _r = c.post("/api/chat", json={"agent_id": "builtin", "message": "hi project", "project_id": _pid})
+    _evs = parse_sse(_r.text)
+    _st = [e for e in _evs if e["type"] == "run_started"][0]
+    _psid = _st["session_id"]
+    _sys = getattr(_pj_capture, "sys", "")
+    check("chat in project: session created inside the project", _st.get("project_id") == _pid
+          and web.db.get_session(_psid)["project_id"] == _pid, _st)
+    check("chat in project: instructions prepended to the system prompt", _sys.startswith("# Project: Kite Docs")
+          and "PJ-INSTR-42" in _sys and _sys.index("PJ-INSTR-42") < _sys.index("## Environment"), _sys[:400])
+    check("chat in project: small knowledge files inlined, large one listed for read_file",
+          "KNOW-77" in _sys and "BIG-TAIL" not in _sys and f"/{web.tools_mod.PROJ_DIR}/Kite Docs/{web.PROJECT_KNOWLEDGE_DIR}/large.txt" in _sys
+          and "read_file" in _sys, _sys[:1500])
+    _pj_capture.sys = ""
+    c.post("/api/chat", json={"agent_id": "builtin", "message": "again", "session_id": _psid})
+    check("chat in project: follow-up turns keep the project", "PJ-INSTR-42" in _pj_capture.sys)
+    _pj_capture.sys = ""
+    _r = c.post("/api/chat", json={"agent_id": "builtin", "message": "no project"})
+    _nsid = [e for e in parse_sse(_r.text) if e["type"] == "run_started"][0]["session_id"]
+    check("chat outside a project: no project block", "PJ-INSTR-42" not in _pj_capture.sys and "# Project:" not in _pj_capture.sys)
+    check("chat: unknown project_id 404", c.post("/api/chat", json={"agent_id": "builtin", "message": "x", "project_id": "pj_000000000000"}).status_code == 404)
+    # move chat to / out of a project
+    _r = c.patch(f"/api/sessions/{_nsid}", json={"project_id": _pid})
+    check("move chat: PATCH project_id", _r.status_code == 200 and _r.json()["session"]["project_id"] == _pid, _r.text)
+    _pj_capture.sys = ""
+    c.post("/api/chat", json={"agent_id": "builtin", "message": "moved", "session_id": _nsid})
+    check("move chat: moved chat now gets the project instructions", "PJ-INSTR-42" in _pj_capture.sys)
+    _ps = c.get(f"/api/sessions?agent_id=builtin&project_id={_pid}").json()["sessions"]
+    check("sessions: filter by project", {s["id"] for s in _ps} == {_psid, _nsid}, [s["id"] for s in _ps])
+    check("sessions: project_id='' lists chats without a project", _psid not in {s["id"] for s in c.get("/api/sessions?agent_id=builtin&project_id=").json()["sessions"]})
+    check("move chat: unknown project 404", c.patch(f"/api/sessions/{_nsid}", json={"project_id": "pj_000000000000"}).status_code == 404)
+    _r = c.patch(f"/api/sessions/{_nsid}", json={"project_id": ""})
+    check("move chat: '' removes it from the project", _r.status_code == 200 and not _r.json()["session"]["project_id"], _r.text)
+    check("projects: chat_count", [p for p in c.get("/api/projects").json()["projects"] if p["id"] == _pid][0]["chat_count"] == 1)
+    _r = c.post("/api/sessions", json={"agent_id": "builtin", "project_id": _pid})
+    check("POST /api/sessions with project_id", _r.status_code == 201 and _r.json()["session"]["project_id"] == _pid, _r.text)
+    # browser-mode helper: instructions + small text files, truncation instead of read_file
+    _bb = web.browser_project_context({"name": "B", "instructions": "BROWSER-INSTR", "files": [
+        {"name": "a.md", "content": "AAA-small"}, {"name": "../x.md", "content": "y" * 300}, {"name": ".hid", "content": "HID"}, "bad"]})
+    check("browser project context: instructions, small files, truncation, bad names dropped", "BROWSER-INSTR" in _bb and "AAA-small" in _bb
+          and 'name="x.md" truncated="true"' in _bb and "HID" not in _bb and "read_file" not in _bb, _bb)
+    check("browser project context: no name → nothing", web.browser_project_context({"instructions": "x"}) == ""
+          and web.browser_project_context(None) == "")
+    check("with_project keeps the stored agent untouched", web.with_project({"system_prompt": "S"}, "P")["system_prompt"] == "P\n\nS"
+          and web.with_project({"system_prompt": "S"}, "") == {"system_prompt": "S"})
+finally:
+    web.llm_mod.chat_stream = _pj_orig
+    web.PROJECT_INLINE_FILE = _old_inline
+_r = c.post("/api/chat", json={"agent_id": "builtin", "message": "[[think]]"})
+_evs = parse_sse(_r.text)
+check("stream: thinking events reach the UI", "".join(e.get("text", "") for e in _evs if e["type"] == "thinking") == "THOUGHT-ABC", types_of(_evs))
+
+
+def _pj_plan(provider, model, messages, tools=None, **kw):
+    yield {"type": "tool_calls", "tool_calls": [{"id": "pp1", "name": "exit_plan_mode", "arguments": {"plan": "1. A\n2. B"}}]}
+
+
+web.llm_mod.chat_stream = _pj_plan
+try:
+    _r = c.post("/api/chat", json={"agent_id": "builtin", "message": "plan it", "permission_mode": "plan"})
+    _evs = parse_sse(_r.text)
+finally:
+    web.llm_mod.chat_stream = _pj_orig
+check("stream: plan event reaches the UI", any(e["type"] == "plan" and e.get("plan") == "1. A\n2. B" for e in _evs)
+      and _evs[-1]["type"] == "stream_end", types_of(_evs))
+# delete project: chats stay, files stay on disk
+_r = c.delete(f"/api/projects/{_pid}")
+check("projects: delete detaches chats, keeps files", _r.status_code == 200 and web.db.get_session(_psid) is not None
+      and not web.db.get_session(_psid)["project_id"] and os.path.isfile(os.path.join(_kdir, "notes.md"))
+      and c.get(f"/api/projects/{_pid}").status_code == 404, _r.text)
+check("projects: delete unknown 404", c.delete(f"/api/projects/{_pid}").status_code == 404)
+_r = c.post(f"/api/projects/{_r2['id']}/files", files=[("files", ("d.txt", b"x", "text/plain"))])
+check("project files: delete one", c.delete(f"/api/projects/{_r2['id']}/files/d.txt").status_code == 200
+      and c.get(f"/api/projects/{_r2['id']}/files").json()["files"] == [])
+check("/api/mode advertises project limits", "projects" in c.get("/api/mode").json())
+_ui = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+check("index.html: project UI hooks present", all(x in _ui for x in ('id="projBg"', 'id="projSelect"', "function openProjectModal",
+                                                                    "/api/projects", '"proj.moveTo"', "listProjects")))
 
 db_mod.TursoConnection = _real_turso
 for k in ("DATABASE_URL", "TURSO_AUTH_TOKEN", "KITE_PASSWORD"):
@@ -3029,10 +3202,114 @@ _hist = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1
 _cr = agent_mod.compact_now(provider=PROVIDER, model="gpt-4o", history=_hist, store=_cs, summary="old", history_offset=3, emit=_cevs.append)
 _ce = [e for e in _cevs if e["type"] == "context_summary"]
 check("compact_now：全部壓縮、送 context_summary", _cr["ok"] and _cr["covered"] == 8 and _cr["compacted"] == 5
-      and _ce and _ce[0]["summary"] == _cr["summary"] and _ce[0]["covered"] == 8 and "摘要" in _cr["summary"], (_cr, _cevs))
+      and _ce and _ce[0]["summary"] == _cr["summary"] and _ce[0]["covered"] == 8 and "Summary" in _cr["summary"], (_cr, _cevs))
 _cr2 = agent_mod.compact_now(provider=PROVIDER, model="gpt-4o", history=_hist, store=agent_mod.Store(lambda e: None), keep_last=1)
 check("compact_now：keep_last 保留最後一輪", _cr2["ok"] and _cr2["covered"] == 3, _cr2)
 check("compact_now：沒有內容", not agent_mod.compact_now(provider=PROVIDER, model="gpt-4o", history=[], store=_cs)["ok"])
+
+# ================================================================ 2.8 backend: English folder names (+ legacy layout), Agent Skills spec, hub
+section("Workspace folders: chats / projects / collab, with legacy Chinese layouts")
+import hub as _hub_mod  # noqa: E402
+_fw = tempfile.mkdtemp(prefix="kite_fresh_")
+tools.ensure_workspace(_fw)
+_fc = tools.conversation_dir(_fw, "se_fresh001", "Weekly")
+check("fresh workspace: conversation folder under chats/", _fc == "chats/Weekly·fresh001" and os.path.isdir(os.path.join(_fw, _fc)), _fc)
+check("fresh workspace: no Chinese folders created", not ({"對話", "專案"} & set(os.listdir(_fw))), os.listdir(_fw))
+check("fresh workspace: old /專案/ paths alias to /projects/", tools.safe_path(_fw, "/專案/x/a.txt") == os.path.join(os.path.realpath(_fw), "projects", "x", "a.txt"))
+check("root folder constants are English", (tools.CONV_DIR, tools.PROJ_DIR, _hub_mod.COLLAB_DIR) == ("chats", "projects", "collab"))
+# legacy layout: old folders only → renamed on first use, content preserved
+_lw = tempfile.mkdtemp(prefix="kite_legacy_")
+os.makedirs(os.path.join(_lw, "對話", "舊對話·legacy01"))
+open(os.path.join(_lw, "對話", "舊對話·legacy01", "n.md"), "w", encoding="utf-8").write("old chat")
+os.makedirs(os.path.join(_lw, "專案", "協作", "room·abcd1234"))
+open(os.path.join(_lw, "專案", "site.txt"), "w", encoding="utf-8").write("old project")
+tools.ensure_workspace(_lw)
+check("legacy workspace: 對話 / 專案 / 協作 renamed to chats / projects / collab",
+      sorted(os.listdir(_lw)) == ["chats", "projects"] and os.path.isdir(os.path.join(_lw, "projects", "collab", "room·abcd1234")), os.listdir(_lw))
+check("legacy workspace: conversation keeps its folder (found by id)",
+      tools.conversation_dir(_lw, "se_xxlegacy01", "renamed") == "chats/舊對話·legacy01")
+_LC = tools.ToolContext(workspace=_lw, cwd="chats/舊對話·legacy01")
+check("legacy workspace: old absolute paths still resolve", R("read_file", {"path": "/專案/site.txt"}, _LC).get("ok")
+      and R("read_file", {"path": "/對話/舊對話·legacy01/n.md"}, _LC).get("ok"))
+# legacy workspace where migration is turned off → keeps reading the old folders
+_ow = tempfile.mkdtemp(prefix="kite_legacy_off_")
+os.makedirs(os.path.join(_ow, "對話", "c·keep0001"))
+os.environ["KITE_LEGACY_DIR_MIGRATION"] = "off"
+try:
+    tools.ensure_workspace(_ow)
+    check("migration off: old folder kept", os.listdir(_ow) == ["對話"], os.listdir(_ow))
+    check("migration off: chats/ aliases to the old folder", tools.safe_path(_ow, "chats/c·keep0001") == os.path.join(os.path.realpath(_ow), "對話", "c·keep0001"))
+    check("migration off: conversation_dir uses the old folder", tools.conversation_dir(_ow, "se_keep0001", "x") == "對話/c·keep0001")
+finally:
+    os.environ.pop("KITE_LEGACY_DIR_MIGRATION", None)
+# both exist → nothing is merged or overwritten, paths are taken literally
+_bw = tempfile.mkdtemp(prefix="kite_both_")
+os.makedirs(os.path.join(_bw, "對話", "a")); os.makedirs(os.path.join(_bw, "chats", "b"))
+tools.ensure_workspace(_bw)
+check("both layouts present: nothing renamed, literal paths", sorted(os.listdir(_bw)) == ["chats", "對話"]
+      and tools.safe_path(_bw, "對話/a").endswith(os.path.join("對話", "a")) and tools.safe_path(_bw, "chats/b").endswith(os.path.join("chats", "b")))
+check("mentions: @all / @everyone primary, @所有人 still accepted",
+      all(_hub_mod.ALL_RE.search(t) for t in ("@all hi", "@everyone hi", "@所有人 hi")) and not _hub_mod.ALL_RE.search("@allison"))
+
+section("Agent Skills spec: names, optional fields, lenient loading")
+for _bad in ("Upper", "a--b", "-lead", "trail-", "under_score", "x" * 65, "中文"):
+    try:
+        skills_mod.parse_skill_md(f"---\nname: {_bad}\ndescription: d\n---\nbody")
+        _ok = False
+    except skills_mod.SkillError:
+        _ok = True
+    check(f"new skill name {_bad[:12]!r} rejected", _ok)
+try:
+    skills_mod.parse_skill_md("---\nname: no-desc\n---\nbody")
+    _ok = False
+except skills_mod.SkillError:
+    _ok = True
+check("new skill without description rejected", _ok)
+try:
+    skills_mod.parse_skill_md("---\nname: long-compat\ndescription: d\ncompatibility: " + "c" * 501 + "\n---\nbody")
+    _ok = False
+except skills_mod.SkillError:
+    _ok = True
+check("compatibility over 500 chars rejected", _ok)
+_sf = skills_mod.parse_skill_md("---\nname: pdf-x\ndescription: d\nlicense: MIT\ncompatibility: needs python3\n"
+                                "metadata:\n  author: me\n  version: \"2.0\"\nallowed-tools: Bash(git:*) Read\n---\nbody")
+check("optional fields parsed", _sf["license"] == "MIT" and _sf["compatibility"] == "needs python3"
+      and _sf["metadata"] == {"author": "me", "version": "2.0"} and _sf["allowed_tools"] == ["Bash(git:*)", "Read"], _sf)
+check("built-in YAML parser handles nested metadata", skills_mod._simple_yaml("metadata:\n  a: \"1\"\n  b: two\nx: y")
+      == {"metadata": {"a": "1", "b": "two"}, "x": "y"})
+_lroot = os.path.join(TMP, "legacy_skills")
+os.makedirs(os.path.join(_lroot, "Old Skill"))
+open(os.path.join(_lroot, "Old Skill", "SKILL.md"), "w", encoding="utf-8").write("---\nname: Old Skill\n---\nDo things.")
+os.makedirs(os.path.join(_lroot, "dir-name"))
+open(os.path.join(_lroot, "dir-name", "SKILL.md"), "w", encoding="utf-8").write("---\nname: other-name\ndescription: d\n---\nx")
+_ls = {s["name"]: s for s in skills_mod.load_folder(_lroot)}
+check("existing non-spec skill still loads with warnings", "Old Skill" in _ls and _ls["Old Skill"]["description"] == "Do things."
+      and len(_ls["Old Skill"].get("warnings") or []) >= 2, _ls.get("Old Skill"))
+check("name / directory mismatch is a warning on load", "other-name" in _ls
+      and any("directory" in w for w in _ls["other-name"].get("warnings") or []))
+_udb2 = DB()
+_udb2.upsert_skill(dict(_sf, enabled=True))
+_got = _udb2.get_skill("pdf-x")
+check("optional fields stored and returned by the DB", _got["license"] == "MIT" and _got["allowed_tools"] == ["Bash(git:*)", "Read"]
+      and _got["metadata"]["version"] == "2.0", _got)
+_udb2.delete_skill("pdf-x")
+
+section("Hub outbound call timeout")
+_old_ct = _hub_mod.CALL_TIMEOUT
+_hub_mod.CALL_TIMEOUT = 0.5
+try:
+    _t0 = time.time()
+    try:
+        _hub_mod.Hub._call_openai(None, {"name": "slow", "url": LLM_BASE, "token": "sk-x", "config": {"model": "m"}},
+                                  "", "[[slow]]", "", CancelToken())
+        _msg = ""
+    except _hub_mod.HubError as _e:
+        _msg = str(_e)
+    check("OpenAI-compatible member call stops at KITE_HUB_CALL_TIMEOUT_SEC", "did not answer within" in _msg and time.time() - _t0 < 5, _msg)
+finally:
+    _hub_mod.CALL_TIMEOUT = _old_ct
+check("KITE_HUB_CALL_TIMEOUT_SEC default 1800s, 0 = no limit",
+      _old_ct == 1800 or os.environ.get("KITE_HUB_CALL_TIMEOUT_SEC")) 
 
 print("\n" + "=" * 40)
 if fails:

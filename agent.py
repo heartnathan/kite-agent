@@ -1,27 +1,27 @@
-"""Agent 執行核心：串接 LLM、工具、MCP、Skills、記憶、待辦、子代理。
+"""Agent run core: ties together the LLM, tools, MCP, skills, memory, to-dos and subagents.
 
-主要入口 run_agent(...)：同步函式，透過 emit(event_dict) 回報事件，回傳最終結果。
-事件類型（SSE 對接層 web.py 會原樣轉送）：
-  message        新增一則要保存的訊息（OpenAI 格式；瀏覽器模式由前端存檔）
-  delta          文字串流片段（逐 token）
-  thinking       模型的推理內容片段 {text}（只給介面顯示；不存入訊息、不送回模型）
-  plan           plan 模式下模型以 exit_plan_mode 提出的計畫 {plan}（markdown；之後送 done 並結束）
-  tool_call      工具呼叫開始 {id, name, arguments}
-  tool_result    工具結果 {id, name, output, ok}
-  subagent_event 子代理內部的工具事件 {parent, depth, event}
-  todos          待辦清單更新
-  memory_saved / memory_deleted   長期記憶變更
-  context_summary 上下文過長時產生的摘要 {summary, covered}
-  approval_request   智能權限模式下高風險操作等待使用者核准 {run_id, call_id, tool, arguments, reason, category}
-  approval_result    核准結果 {call_id, allow, remember, by}
-  approval_remembered 使用者選了「本對話都允許此類操作」{category}
-  retry          LLM 呼叫失敗重試 {attempt, error, discard}
-  notice         提示訊息
+Main entry run_agent(...): a synchronous function that reports events through emit(event_dict) and returns the final result.
+Event types (the SSE layer in web.py forwards them as is):
+  message        a new message to persist (OpenAI format; in browser mode the front end stores it)
+  delta          streamed text chunk (per token)
+  thinking       a chunk of the model's reasoning {text} (UI display only; not stored, not sent back to the model)
+  plan           the plan the model proposed with exit_plan_mode in plan mode {plan} (markdown; then done is sent and the run ends)
+  tool_call      a tool call starts {id, name, arguments}
+  tool_result    a tool result {id, name, output, ok}
+  subagent_event a tool event inside a subagent {parent, depth, event}
+  todos          the to-do list was updated
+  memory_saved / memory_deleted   long-term memory changed
+  context_summary a summary produced when the context grew too long {summary, covered}
+  approval_request   a high-risk action in smart permission mode waits for the user's approval {run_id, call_id, tool, arguments, reason, category}
+  approval_result    approval outcome {call_id, allow, remember, by}
+  approval_remembered the user chose "allow this kind of action for this conversation" {category}
+  retry          an LLM call failed and is retried {attempt, error, discard}
+  notice         an informational message
   done / error / cancelled
 
-兩種儲存模式：
-  - 伺服器模式（Turso）：DBStore 寫入資料庫
-  - 瀏覽器模式：Store 只存在記憶體，所有變更以事件送回瀏覽器保存
+Two storage modes:
+  - server mode (Turso): DBStore writes to the database
+  - browser mode: Store lives only in memory; every change is sent back to the browser as an event to save
 """
 from __future__ import annotations
 
@@ -66,10 +66,10 @@ def _retry_delay() -> float:
     return _env_float("KITE_LLM_RETRY_DELAY", 1.0)
 
 
-# ---------------------------------------------------------------- 儲存介面
+# ---------------------------------------------------------------- storage interface
 
 class Store:
-    """瀏覽器模式：不落地，只在記憶體中，變更以事件通知前端保存。"""
+    """Browser mode: nothing is persisted here; kept in memory, and changes are sent as events for the front end to save."""
 
     def __init__(self, emit, todos=None, memories=None):
         self.emit = emit
@@ -118,7 +118,7 @@ class Store:
 
 
 class DBStore(Store):
-    """伺服器模式：寫入資料庫，同時送事件給 UI。"""
+    """Server mode: writes to the database and also sends events to the UI."""
 
     def __init__(self, db, session_id, emit):
         self.db, self.session_id = db, session_id
@@ -170,7 +170,7 @@ class DBStore(Store):
 
 
 class SubStore(Store):
-    """子代理：訊息與待辦不保存，記憶與父代理共用。"""
+    """Subagent: messages and to-dos are not persisted; memory is shared with the parent agent."""
 
     def __init__(self, parent: Store):
         super().__init__(lambda ev: None)
@@ -192,12 +192,12 @@ class SubStore(Store):
         pass
 
 
-# ---------------------------------------------------------------- 訊息格式
+# ---------------------------------------------------------------- message format
 
 def db_history(db, session_id: str) -> list[dict]:
-    """資料庫訊息 → OpenAI 格式（未過濾，含 kite_status 標記）。
+    """Database messages → OpenAI format (unfiltered, including kite_status markers).
 
-    同一輪的多個工具呼叫（連續的 assistant tool 列）合併為一則 assistant 訊息。
+    Several tool calls in one round (consecutive assistant tool rows) are merged into one assistant message.
     """
     out: list[dict] = []
     for m in db.list_messages(session_id):
@@ -235,7 +235,7 @@ def db_history(db, session_id: str) -> list[dict]:
 
 
 def sanitize_history(msgs: list[dict]) -> list[dict]:
-    """轉成可安全送給 LLM 的訊息：去掉錯誤訊息與自訂欄位，修補工具呼叫配對。"""
+    """Turn messages into something safe to send to the LLM: drop error messages and custom fields, repair tool-call pairing."""
     clean: list[dict] = []
     for m in msgs or []:
         if not isinstance(m, dict):
@@ -266,7 +266,7 @@ def sanitize_history(msgs: list[dict]) -> list[dict]:
         elif role == "tool":
             clean.append({"role": "tool", "tool_call_id": str(m.get("tool_call_id") or ""),
                           "content": str(m.get("content") or "")})
-    # 修補配對：每個 tool_call 後面都要有對應的 tool 訊息；孤兒 tool 訊息刪掉
+    # repair pairing: every tool_call needs a matching tool message after it; orphan tool messages are dropped
     fixed: list[dict] = []
     i = 0
     while i < len(clean):
@@ -281,7 +281,7 @@ def sanitize_history(msgs: list[dict]) -> list[dict]:
                 j += 1
             for tid in ids:
                 fixed.append(got.get(tid) or {"role": "tool", "tool_call_id": tid,
-                                              "content": '{"ok": false, "error": "（沒有結果：執行被中斷）"}'})
+                                              "content": '{"ok": false, "error": "(no result: the run was interrupted)"}'})
             i = j
             continue
         if m["role"] == "tool":
@@ -302,7 +302,7 @@ def _chars(msgs) -> int:
 
 
 def build_messages(db, agent: dict, session_id: str) -> list[dict]:
-    """相容舊介面：system prompt + 資料庫歷史（已整理）。"""
+    """Legacy interface: system prompt + database history (cleaned up)."""
     msgs = []
     if agent.get("system_prompt"):
         msgs.append({"role": "system", "content": agent["system_prompt"]})
@@ -347,14 +347,14 @@ The user wants a plan before any change is made. You MUST NOT modify anything: d
 Calling exit_plan_mode ends your turn; the user will review the plan and switch modes to let you carry it out. Do not ask whether the plan is OK in plain text; use exit_plan_mode."""
 
 PROJECT_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "KITE.md")
-PROJECT_INSTRUCTION_MAX = 20 * 1024        # 每個檔案上限（bytes）
-PROJECT_INSTRUCTION_TOTAL = 60 * 1024      # 全部合計上限
+PROJECT_INSTRUCTION_MAX = 20 * 1024        # per-file limit (bytes)
+PROJECT_INSTRUCTION_TOTAL = 60 * 1024      # overall limit
 
 
 def load_project_instructions(workspace: str | None, cwd: str = "") -> list[tuple[str, str]]:
-    """讀取專案指示檔（CLAUDE.md 風格）：從對話資料夾往上到工作區根目錄，
-    每層找 AGENTS.md / CLAUDE.md / KITE.md，近的資料夾先。回傳 [(工作區路徑 "/x/CLAUDE.md", 內容)]。
-    每個檔案最多 PROJECT_INSTRUCTION_MAX bytes；不會讀出工作區以外（符號連結也擋）。"""
+    """Read project instruction files (CLAUDE.md style): from the conversation folder up to the workspace root,
+    looking for AGENTS.md / CLAUDE.md / KITE.md at each level, nearest folder first. Returns [(workspace path "/x/CLAUDE.md", content)].
+    At most PROJECT_INSTRUCTION_MAX bytes per file; never reads outside the workspace (symlinks are blocked too)."""
     if not workspace:
         return []
     root = os.path.realpath(workspace)
@@ -396,7 +396,7 @@ def load_project_instructions(workspace: str | None, cwd: str = "") -> list[tupl
 def _summarize_messages(provider: dict, model: str, head: list[dict], prev_summary: str,
                         emit, cancel, notice: str = "Conversation is long; summarizing earlier messages…",
                         instructions: str = "") -> str:
-    """把已整理過的訊息（sanitize_history 輸出）濃縮成摘要；失敗時退回「省略」字樣（與自動摘要相同）。"""
+    """Condense already cleaned-up messages (sanitize_history output) into a summary; on failure falls back to the "omitted" note (same as auto-summary)."""
     lines = []
     if prev_summary:
         lines.append("[Earlier summary]\n" + prev_summary)
@@ -430,7 +430,7 @@ def _summarize_messages(provider: dict, model: str, head: list[dict], prev_summa
     return (prev_summary + "\n" if prev_summary else "") + "(earlier conversation omitted)"
 
 
-# ---------------------------------------------------------------- 主迴圈
+# ---------------------------------------------------------------- main loop
 
 class _Run:
     def __init__(self, **kw):
@@ -448,7 +448,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
               bg_owner: str = "") -> dict:
     cancel = cancel or CancelToken()
     mode = perm_mod.normalize_mode(permission_mode)
-    # 背景 shell 擁有者：頂層執行新建一個，子代理沿用父代理的（只有頂層執行結束時清理）
+    # background shell owner: a top-level run creates a new one; subagents reuse the parent's (cleaned up only when the top-level run ends)
     bg_owner = (bg_owner or "") if depth else ""
     if not bg_owner:
         bg_owner = f"run_{os.urandom(8).hex()}"
@@ -462,7 +462,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     msgs: list[dict] = list(history or [])
     state = {"offset": int(history_offset or 0), "summary": summary or ""}
 
-    # ---- 使用者訊息 ----
+    # ---- user message ----
     user_msg = {"role": "user", "content": user_message}
     store.add_message(user_msg)
     msgs.append(user_msg)
@@ -478,15 +478,15 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         emit({"type": "error", "error": err})
         return {"ok": False, "content": err, "status": "error"}
 
-    # ---- 子代理 ----
+    # ---- subagents ----
     def spawn(agent_ref: str, task: str, call_id: str) -> dict:
         if depth + 1 > SUBAGENT_DEPTH:
-            return {"ok": False, "error": f"子代理層數已達上限（{SUBAGENT_DEPTH}）"}
+            return {"ok": False, "error": f"Subagent depth limit reached ({SUBAGENT_DEPTH})"}
         target = agent
         if agent_ref:
             target = find_agent(agent_ref) if find_agent else None
             if not target:
-                return {"ok": False, "error": f"找不到 agent：{agent_ref}"}
+                return {"ok": False, "error": f"Agent not found: {agent_ref}"}
 
         def sub_emit(ev):
             if ev.get("type") in ("tool_call", "tool_result", "notice", "subagent_event", "retry"):
@@ -498,7 +498,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                         cancel=cancel, skills=skills, mcp_servers=mcp_servers,
                         workspace=workspace, disabled=disabled, find_agent=find_agent,
                         file_url=file_url, depth=depth + 1, url_check=url_check,
-                        permission_mode="readonly" if mode == "plan" else mode,   # 子代理繼承權限模式，不能提權（plan → 唯讀）
+                        permission_mode="readonly" if mode == "plan" else mode,   # subagents inherit the permission mode and cannot escalate (plan → read-only)
                         approval_gate=approval_gate,
                         workspace_cwd=workspace_cwd, hub_ctx=hub_ctx)
         return {"ok": res["ok"], "agent": target.get("name", ""), "status": res["status"],
@@ -507,10 +507,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     ctx = tools_mod.ToolContext(workspace=workspace, cancel=cancel, store=store,
                                 skills=skills_map, spawn=spawn, emit=emit,
                                 file_url=file_url, cwd=workspace_cwd,
-                                hub_ctx={**(hub_ctx or {}), "mode": perm_mod.hub_cap(mode)},   # hub_* 工具：被呼叫者不能比自己權限高
+                                hub_ctx={**(hub_ctx or {}), "mode": perm_mod.hub_cap(mode)},   # hub_* tools: callees cannot have more permission than this agent
                                 bg_owner=bg_owner)
 
-    # ---- 工具清單 ----
+    # ---- tool list ----
     if not workspace:
         for name, t in tools_mod.TOOL_INDEX.items():
             if t["group"] in tools_mod.WORKSPACE_GROUPS:
@@ -525,13 +525,13 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         disabled.setdefault("spawn_subagent", "Subagent depth limit")
     if mode != "plan" or depth:
         disabled.setdefault(perm_mod.PLAN_TOOL, "Only available in plan mode")
-    # 權限模式：只讀時不提供會修改東西的工具（執行時另外再檢查一次）
+    # permission mode: read-only offers no tools that modify anything (checked again at run time)
     perm_hidden: dict[str, str] = {}
     builtin_names = []
     for n in tools_mod.TOOL_INDEX:
         if n in disabled:
             continue
-        # exit_plan_mode 是 plan 模式的控制工具，不受 agent 工具白名單限制
+        # exit_plan_mode is plan mode's control tool and is not subject to the agent's tool allowlist
         if n != perm_mod.PLAN_TOOL and not tools_mod.agent_allows(enabled_tools, n):
             continue
         if not perm_mod.offered_in_mode(mode, n):
@@ -655,7 +655,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         body = shrink_tools(body, 6, 1500)
         if _chars([sysmsg] + body) <= CONTEXT_CHARS:
             return [sysmsg] + body
-        # 需要摘要：找一個「使用者訊息」當切點，保留尾端
+        # a summary is needed: find a user message as the cut point and keep the tail
         cut = None
         for i in range(1, len(msgs)):
             if msgs[i].get("role") == "user" and \
@@ -682,7 +682,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         return _summarize_messages(provider, model, head, state["summary"], emit, cancel)
 
     def check_permission(call: dict) -> str | None:
-        """依權限模式檢查；回傳拒絕訊息（JSON 字串）或 None（可以執行）。"""
+        """Check against the permission mode; returns a refusal message (JSON string) or None (may run)."""
         name, args = call["name"], call["arguments"] or {}
         is_mcp = mcp is not None and name in mcp.routes
         decision, info = perm_mod.evaluate(
@@ -699,7 +699,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         category, reason = info
         if approval_gate is None:
             return tools_mod.clip_json({"ok": False, "denied": True, "permission_mode": mode,
-                                        "error": f"這個操作需要使用者核准（{reason}），但目前無法詢問使用者，已拒絕。"})
+                                        "error": f"This action needs the user's approval ({reason}), but the user cannot be asked right now, so it was refused."})
         try:
             allow = approval_gate.request(call["id"], name, args, reason, category,
                                           depth=depth, agent=agent.get("name", ""))
@@ -709,7 +709,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         if allow:
             return None
         if cancel.is_set():
-            return tools_mod.clip_json({"ok": False, "error": "已被使用者停止", "cancelled": True,
+            return tools_mod.clip_json({"ok": False, "error": "Stopped by the user", "cancelled": True,
                                         "denied": True})
         return tools_mod.clip_json({"ok": False, "denied": True, "permission_mode": mode,
                                     "error": perm_mod.DENIED_MESSAGE.format(reason=reason)})
@@ -721,10 +721,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 name, args, is_mcp=mcp is not None and name in mcp.routes,
                 annotations=mcp.annotations.get(name) if mcp is not None else None)
             return tools_mod.clip_json({"ok": False, "denied": True, "permission_mode": mode,
-                                        "error": blocked or f"目前的權限模式不允許工具 {name}"})
+                                        "error": blocked or f"The current permission mode does not allow the tool {name}"})
         if name not in allowed:
             reason = disabled.get(name)
-            return tools_mod.clip_json({"ok": False, "error": f"工具 {name} 未啟用" + (f"：{reason}" if reason else "")})
+            return tools_mod.clip_json({"ok": False, "error": f"Tool {name} is not enabled" + (f": {reason}" if reason else "")})
         refused = check_permission(call)
         if refused is not None:
             return refused
@@ -732,9 +732,9 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             try:
                 return tools_mod.clip_json(mcp.call(name, args))
             except Cancelled:
-                return tools_mod.clip_json({"ok": False, "error": "已被使用者停止", "cancelled": True})
+                return tools_mod.clip_json({"ok": False, "error": "Stopped by the user", "cancelled": True})
             except Exception as exc:  # noqa: BLE001
-                return tools_mod.clip_json({"ok": False, "error": f"MCP 呼叫失敗：{exc}"})
+                return tools_mod.clip_json({"ok": False, "error": f"MCP call failed: {exc}"})
         return tools_mod.run_tool(name, args, ctx.for_call(call["id"]))
 
     pending_calls: list[dict] = []
@@ -743,7 +743,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             cancel.raise_if()
             messages = prepare()
 
-            # ---- 問 LLM（流式，失敗自動重試）----
+            # ---- ask the LLM (streaming, retried automatically on failure) ----
             round_text, round_calls = "", []
             attempt = 0
             while True:
@@ -781,7 +781,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                     if cancel.wait(delay):
                         raise Cancelled()
 
-            # ---- 最終回答 ----
+            # ---- final answer ----
             if not round_calls:
                 if round_text:
                     store.add_message({"role": "assistant", "content": round_text})
@@ -790,7 +790,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 emit({"type": "done", "content": round_text})
                 return {"ok": True, "content": round_text, "status": "ok"}
 
-            # ---- 工具呼叫（同一輪多個則平行執行）----
+            # ---- tool calls (several in one round run in parallel) ----
             amsg = {"role": "assistant", "content": round_text or None, "tool_calls": [
                 {"id": c["id"], "type": "function",
                  "function": {"name": c["name"],
@@ -829,13 +829,13 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                         try:
                             text = f.result()
                         except Exception as exc:  # noqa: BLE001
-                            text = tools_mod.clip_json({"ok": False, "error": f"工具執行失敗：{exc}"})
+                            text = tools_mod.clip_json({"ok": False, "error": f"Tool execution failed: {exc}"})
                         finish(c, text)
             for c in round_calls:
                 tmsg = {"role": "tool", "tool_call_id": c["id"], "name": c["name"],
                         "content": results.get(c["id"], '{"ok": false}')}
                 if c["id"] in durations:
-                    tmsg["kite_ms"] = durations[c["id"]]   # 只給介面顯示耗時（送給 LLM 前會去掉）
+                    tmsg["kite_ms"] = durations[c["id"]]   # duration for the UI only (removed before sending to the LLM)
                 store.add_message(tmsg)
                 msgs.append(tmsg)
             pending_calls = []
@@ -867,7 +867,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             mcp.close()
         if not depth:
             try:
-                tools_mod.cleanup_background_shells(bg_owner)   # 背景 shell 不跨執行存活
+                tools_mod.cleanup_background_shells(bg_owner)   # background shells do not outlive the run
             except Exception:  # noqa: BLE001
                 pass
 
@@ -883,23 +883,23 @@ def _fail(store, emit, msg, partial):
 def _cancelled(store, emit, pending_calls):
     for c in pending_calls or []:
         store.add_message({"role": "tool", "tool_call_id": c["id"], "name": c["name"],
-                           "content": '{"ok": false, "error": "已被使用者停止"}'})
+                           "content": '{"ok": false, "error": "Stopped by the user"}'})
     store.add_message({"role": "assistant", "content": "(stopped)"}, "cancelled")
     emit({"type": "cancelled"})
     return {"ok": False, "content": "(stopped)", "status": "cancelled"}
 
 
-# ---------------------------------------------------------------- 伺服器模式組裝
+# ---------------------------------------------------------------- server-mode assembly
 
 def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
                       folder_skills=None, workspace=None, disabled=None,
                       file_url=None, url_check=None, permission_mode=None,
                       approval_gate=None, provider=None, model=None,
                       workspace_cwd: str = "") -> dict:
-    """從資料庫組出 run_agent 參數（伺服器模式）。
+    """Build run_agent arguments from the database (server mode).
 
-    provider / model：本次對話選的模型（聊天框的模型選單）；不給就用全域預設。
-    子代理沿用同一組 provider / model（run_agent 的 spawn 會原樣傳下去）。"""
+    provider / model: the model chosen for this conversation (the chat box model menu); defaults to the global default.
+    Subagents use the same provider / model (run_agent's spawn passes them down unchanged)."""
     if provider is None or not model:
         dp, dm = resolve_default(db)
         provider = provider or dp
@@ -922,7 +922,7 @@ def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
 
 def run_agent_stream(db, agent: dict, session_id: str, user_message: str,
                      cancel: CancelToken | None = None, **kw):
-    """相容舊介面的同步生成器（伺服器模式）：在背景執行緒跑 run_agent，逐一 yield 事件。"""
+    """Legacy synchronous generator (server mode): runs run_agent in a background thread and yields events one by one."""
     q: queue.Queue = queue.Queue()
     cancel = cancel or CancelToken()
     kwargs = server_run_kwargs(db, agent, session_id, emit=q.put, cancel=cancel, **kw)
@@ -958,7 +958,7 @@ def _auto_title(db, session_id: str, user_message: str):
             db.update_session_title(session_id, title)
 
 
-# ---------------------------------------------------------------- 手動壓縮（/compact）
+# ---------------------------------------------------------------- manual compaction (/compact)
 
 def compact_now(*, provider: dict, model: str, history: list[dict], store: Store,
                 summary: str = "", history_offset: int = 0, emit=None,

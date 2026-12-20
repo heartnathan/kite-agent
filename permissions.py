@@ -1,15 +1,15 @@
-"""權限模式：每個對話 / 任務各自選擇，決定哪些工具可用、哪些操作要先問使用者。
+"""Permission modes: chosen per conversation / task; they decide which tools are available and which actions ask the user first.
 
-三種模式：
-  readonly（👁 只讀）：只提供不會修改任何東西的工具；執行時再檢查一次（http_request 只允許 GET/HEAD；
-                       MCP 只提供 annotations.readOnlyHint=true 的工具，且每次呼叫都要使用者核准，
-                       除非使用者在該伺服器設定開啟「信任唯讀標註」——MCP 規格明定 annotations 只是提示、不是安全保證）。
-  smart   （🧠 智能，預設）：全部自動執行，只有「高風險」操作會暫停，在對話中跳出核准卡片問使用者一次。
-  root    （⚡ root）：全部工具、不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制）。
-  plan    （📝 Plan）：Claude Code 風格的規劃模式：工具與 readonly 相同（只能探索、研究），
-                       另外提供 exit_plan_mode(plan)；模型呼叫它提出實作計畫後本次執行即結束。
+Modes:
+  readonly (👁 read-only): only tools that never modify anything; checked again at run time (http_request allows only GET/HEAD;
+                       MCP offers only tools with annotations.readOnlyHint=true, and every call needs the user's approval
+                       unless the user turned on "trust read-only hints" for that server — the MCP spec says annotations are hints, not security guarantees).
+  smart   (🧠 smart, default): everything runs automatically; only high-risk actions pause and show an approval card in the conversation, asking the user once.
+  root    (⚡ root): every tool, no checks, no questions (still subject to server-disabled tools and SSRF protection).
+  plan    (📝 Plan): Claude Code-style planning mode: the same tools as readonly (explore and research only),
+                       plus exit_plan_mode(plan); the run ends once the model calls it to propose an implementation plan.
 
-本模組只做判斷（純函式，方便單元測試）；真正的暫停 / 等待在 runctl.ApprovalGate。
+This module only decides (pure functions, easy to unit test); the actual pausing / waiting lives in runctl.ApprovalGate.
 """
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ MODES = ("readonly", "smart", "root", "plan")
 DEFAULT_MODE = "smart"
 _RANK = {"readonly": 0, "plan": 0, "smart": 1, "root": 2}
 MODE_LABELS = {"readonly": "👁 Read-only", "smart": "🧠 Smart", "root": "⚡ root", "plan": "📝 Plan"}
-READONLY_LIKE = ("readonly", "plan")   # 只提供不會修改任何東西的工具
+READONLY_LIKE = ("readonly", "plan")   # only tools that never modify anything
 PLAN_TOOL = "exit_plan_mode"
 
-# 只讀模式提供給 LLM 的內建工具（http_request 另外限制方法）
+# built-in tools offered to the LLM in read-only mode (http_request is further limited by method)
 READONLY_TOOLS = {
     "search_web", "web_fetch", "http_request", "calculator", "list_files", "read_file",
     "glob_files", "grep_files", "load_skill", "memory_search", "todo_write", "spawn_subagent",
@@ -41,18 +41,18 @@ def normalize_mode(mode, default: str = DEFAULT_MODE) -> str:
 
 
 def is_readonly_like(mode) -> bool:
-    """readonly 與 plan 都只能使用唯讀工具。"""
+    """readonly and plan can both use read-only tools only."""
     return normalize_mode(mode) in READONLY_LIKE
 
 
 def hub_cap(mode) -> str:
-    """給協作主控臺的權限上限（它只認得 readonly / smart / root）：plan 視為 readonly。"""
+    """Permission cap for the collaboration hub (it only knows readonly / smart / root): plan counts as readonly."""
     mode = normalize_mode(mode)
     return "readonly" if mode == "plan" else mode
 
 
 def stricter(a: str, b: str) -> str:
-    """回傳兩個模式中較嚴格的那個（子代理不能提權）。"""
+    """Return the stricter of two modes (subagents cannot escalate)."""
     a, b = normalize_mode(a), normalize_mode(b)
     return a if _RANK[a] <= _RANK[b] else b
 
@@ -65,7 +65,7 @@ _MCP_RISKY_NAME = re.compile(
 
 
 def mcp_tool_name(fn_name: str) -> str:
-    """mcp__<伺服器>__<工具> → <工具>（呼叫端有原始工具名稱時請直接傳原始名稱）。"""
+    """mcp__<server>__<tool> → <tool> (pass the original tool name directly when the caller has it)."""
     if fn_name.startswith("mcp__"):
         parts = fn_name.split("__", 2)
         if len(parts) == 3 and parts[2]:
@@ -78,8 +78,8 @@ def mcp_is_readonly(annotations: dict | None) -> bool:
 
 
 def mcp_risk(tool_name: str, annotations: dict | None) -> str | None:
-    """MCP 工具在智能模式是否需要核准：回傳原因或 None。
-    tool_name 必須是 MCP 伺服器上的工具名稱（不含 mcp__<伺服器>__ 前綴），避免伺服器名稱（例如 del）誤判。"""
+    """Whether an MCP tool needs approval in smart mode: returns the reason or None.
+    tool_name must be the tool's name on the MCP server (without the mcp__<server>__ prefix), so a server name (e.g. del) cannot cause a false match."""
     ann = annotations or {}
     if ann.get("readOnlyHint") is True:
         return None
@@ -92,7 +92,7 @@ def mcp_risk(tool_name: str, annotations: dict | None) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------- shell 分類器
+# ---------------------------------------------------------------- shell classifier
 
 _WRAPPERS = {"nohup", "time", "env", "command", "exec", "nice", "ionice", "stdbuf", "builtin", "xargs"}
 _SYSTEM_DIRS = ("/etc", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/sys", "/proc",
@@ -101,7 +101,7 @@ _PKG_REMOVE = re.compile(r"^(remove|purge|autoremove|uninstall|erase|del)$")
 
 
 def _segments(cmd: str) -> list[str]:
-    # 依指令分隔符號切段：; && || | & 換行、子殼層 $( ) 與反引號
+    # split into segments on command separators: ; && || | & newline, subshells $( ) and backticks
     return [s for s in re.split(r"\|\||&&|[;\n|&`]|\$\(|[()]", cmd) if s.strip()]
 
 
@@ -113,7 +113,7 @@ def _words(seg: str) -> list[str]:
 
 
 def _strip_prefix(words: list[str]) -> list[str]:
-    """去掉開頭的環境變數設定與無害的包裝指令（nohup、env、time…）。"""
+    """Strip leading environment variable assignments and harmless wrappers (nohup, env, time…)."""
     i = 0
     while i < len(words):
         w = words[i]
@@ -130,7 +130,7 @@ def _strip_prefix(words: list[str]) -> list[str]:
 
 
 def _outside(p: str) -> bool:
-    """路徑是否指向工作區以外（絕對路徑、家目錄、上層目錄、環境變數）。"""
+    """Whether a path points outside the workspace (absolute path, home directory, parent directory, environment variable)."""
     return p.startswith(("/", "~", "$")) or p == ".." or p.startswith("../") or "/../" in p
 
 
@@ -248,7 +248,7 @@ _REDIRECT_SYS = re.compile(r"(^|[^<>&0-9])(\d?>>?|&>>?)\s*['\"]?(/[^\s'\";|&]*)"
 
 
 def classify_shell(command: str) -> tuple[str, str] | None:
-    """判斷 shell 指令是否高風險：回傳 (類別, 原因) 或 None。只看「指令」位置，`echo sudo` 不算。"""
+    """Whether a shell command is high risk: returns (category, reason) or None. Only the command position counts, so `echo sudo` does not."""
     cmd = command or ""
     if not cmd.strip():
         return None
@@ -264,7 +264,7 @@ def classify_shell(command: str) -> tuple[str, str] | None:
         r = _classify_words(_words(seg))
         if r:
             return r
-    # 解析不了的巢狀殼層（bash -c "..."、sh -c '...'）：再拆一次
+    # nested shells we could not parse (bash -c "...", sh -c '...'): split once more
     for m in re.finditer(r"\b(?:ba|z|da)?sh\s+-c\s+(['\"])(.*?)\1", cmd, re.S):
         r = classify_shell(m.group(2))
         if r:
@@ -272,7 +272,7 @@ def classify_shell(command: str) -> tuple[str, str] | None:
     return None
 
 
-# ---------------------------------------------------------------- Python 分類器（盡力而為）
+# ---------------------------------------------------------------- Python classifier (best effort)
 
 _SHELL_CALLS = {"system", "popen", "run", "call", "check_call", "check_output", "Popen",
                 "getoutput", "getstatusoutput", "spawnl", "spawnlp", "spawnv", "spawnvp",
@@ -312,8 +312,8 @@ def _cmd_from_arg(node) -> str | None:
 
 
 def classify_python(code: str) -> tuple[str, str] | None:
-    """判斷 Python 程式碼是否含高風險操作：shutil.rmtree、刪除工作區外的絕對路徑、
-    以 subprocess / os.system 執行危險指令、寫入系統目錄。"""
+    """Whether Python code contains high-risk operations: shutil.rmtree, deleting absolute paths outside the workspace,
+    running dangerous commands via subprocess / os.system, writing to system directories."""
     code = code or ""
     try:
         tree = ast.parse(code)
@@ -363,11 +363,11 @@ def classify_python(code: str) -> tuple[str, str] | None:
     return None
 
 
-# ---------------------------------------------------------------- 整體判斷
+# ---------------------------------------------------------------- overall decision
 
 def builtin_risk(name: str, args: dict, workspace: str | None = None,
                  cwd: str = "") -> tuple[str, str] | None:
-    """內建工具在智能模式是否需要核准：回傳 (類別, 原因) 或 None。"""
+    """Whether a built-in tool needs approval in smart mode: returns (category, reason) or None."""
     args = args if isinstance(args, dict) else {}
     if name == "run_shell":
         return classify_shell(str(args.get("command") or ""))
@@ -400,7 +400,7 @@ def builtin_risk(name: str, args: dict, workspace: str | None = None,
 
 def readonly_refusal(name: str, args: dict, *, is_mcp: bool = False,
                      annotations: dict | None = None) -> str | None:
-    """只讀模式下這個呼叫是否要拒絕：回傳給 LLM 的錯誤訊息或 None。"""
+    """Whether this call must be refused in read-only mode: returns the error message for the LLM, or None."""
     if is_mcp:
         if mcp_is_readonly(annotations):
             return None
@@ -422,7 +422,7 @@ def offered_in_readonly(name: str, *, is_mcp: bool = False, annotations: dict | 
 
 def offered_in_mode(mode: str, name: str, *, is_mcp: bool = False,
                     annotations: dict | None = None) -> bool:
-    """這個模式是否把工具提供給模型（readonly / plan 只提供唯讀工具；exit_plan_mode 只在 plan）。"""
+    """Whether this mode offers the tool to the model (readonly / plan offer read-only tools only; exit_plan_mode only in plan)."""
     mode = normalize_mode(mode)
     if not is_mcp and name == PLAN_TOOL:
         return mode == "plan"
@@ -438,10 +438,10 @@ MCP_READONLY_UNTRUSTED = ("Read-only mode: this MCP tool claims to be read-only 
 def evaluate(mode: str, name: str, args: dict, *, is_mcp: bool = False,
              annotations: dict | None = None, workspace: str | None = None, cwd: str = "",
              mcp_tool: str | None = None, mcp_trusted: bool = False):
-    """回傳 ("allow", None) / ("deny", 訊息) / ("ask", (類別, 原因))。
+    """Returns ("allow", None) / ("deny", message) / ("ask", (category, reason)).
 
-    mcp_tool：MCP 伺服器上的原始工具名稱（風險名稱判斷只看它）；
-    mcp_trusted：使用者是否對該伺服器開啟「信任唯讀標註」。"""
+    mcp_tool: the original tool name on the MCP server (risky-name checks look only at it);
+    mcp_trusted: whether the user turned on "trust read-only hints" for that server."""
     mode = normalize_mode(mode)
     if not is_mcp and name == PLAN_TOOL:
         if mode == "plan":

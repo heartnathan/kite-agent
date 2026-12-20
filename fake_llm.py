@@ -1,20 +1,20 @@
-"""假的 OpenAI 相容伺服器：本機測試用（不進 docker image，不需金鑰）。
+"""Fake OpenAI-compatible server for local tests (not in the docker image, no keys needed).
 
-用法：uvicorn fake_llm:app --port 9999 ，供應商 base_url 填 http://127.0.0.1:9999/v1
+Usage: uvicorn fake_llm:app --port 9999, then set the provider base_url to http://127.0.0.1:9999/v1
 
-使用者訊息中的指令（測試 agent 迴圈用）：
-  [[tool:名稱 {"參數": 值}]]   → 模型回傳一個工具呼叫（可寫多個 = 平行呼叫）
-  [[slow]]                      → 慢速串流（測試停止按鈕）
-  [[fail2]]                     → 前 2 次回 HTTP 503（測試自動重試）
-  [[echo-system]]               → 把 system prompt 原文回傳（測試注入內容）
-  [[count]]                     → 回傳收到的訊息數量
-  [[tools]]                     → 回傳收到的工具名稱（逗號分隔，測試權限模式隱藏工具）
-  [[chunky]]                    → 中速串流 60 個字（測試斷線續傳）
-  [[model]]                     → 回傳請求中的 model（測試聊天框模型選單 / 子代理繼承）
-  [[think]]                     → 先以 reasoning_content 串流推理內容，再回答（測試 thinking 事件）
-  ((tool:名稱 {"參數": 值}))   → 同 [[tool:…]]，可包在另一個工具參數裡交給子代理
-  [[as:名稱:文字]]              → 協作測試：提示中有「Your name is "名稱"」時回覆「文字」（同名多個取第一個；文字中的全形＠會轉成 @）
-最後一則若是工具結果，模型會回「工具結果：…」並結束。
+Directives in the user message (for testing the agent loop):
+  [[tool:name {"arg": value}]]   → the model returns a tool call (several = parallel calls)
+  [[slow]]                      → slow streaming (tests the Stop button)
+  [[fail2]]                     → the first 2 requests return HTTP 503 (tests automatic retry)
+  [[echo-system]]               → returns the system prompt verbatim (tests injected content)
+  [[count]]                     → returns the number of messages received
+  [[tools]]                     → returns the received tool names (comma separated; tests tools hidden by permission modes)
+  [[chunky]]                    → medium-speed stream of 60 characters (tests resuming after a disconnect)
+  [[model]]                     → returns the model from the request (tests the chat box model menu / subagent inheritance)
+  [[think]]                     → streams reasoning via reasoning_content first, then answers (tests thinking events)
+  ((tool:name {"arg": value}))   → same as [[tool:…]], can be wrapped inside another tool's arguments for a subagent
+  [[as:name:text]]              → collaboration tests: replies "text" when the prompt contains Your name is "name" (first match wins for duplicate names; a full-width ＠ in the text becomes @)
+If the last message is a tool result, the model replies "Tool result: …" and stops.
 """
 import json
 import re
@@ -51,20 +51,20 @@ def _plan(messages, tools=None, model=None):
     last = messages[-1] if messages else {}
     system = next((m.get("content") or "" for m in messages if m.get("role") == "system"), "")
     if last.get("role") == "tool":
-        return {"text": "工具結果：" + (last.get("content") or "")[:300]}
+        return {"text": "Tool result: " + (last.get("content") or "")[:300]}
     text = last.get("content") or ""
     if "## Your turn" in text and ("[[as:" in text or "[[slow]]" in text):
-        # 只看最近一則帶指令的群組訊息
+        # only look at the latest room message that carries a directive
         scope = [ln for ln in text.splitlines() if "[[as:" in ln or "[[slow]]" in ln][-1]
         if "[[slow]]" in scope:
             return {"text": "慢" * 200, "slow": True}
         for name, said in AS_RE.findall(scope):
             if f'Your name is "{name}"' in system + text:
-                return {"text": said.replace("＠", "@")}   # 全形＠：避免指令本身被當成點名
+                return {"text": said.replace("＠", "@")}   # full-width ＠ so the directive itself is not treated as a mention
         return {"text": "[PASS]"}
     if "[[plan]]" in text and "Output only a JSON array" in text:
-        return {"text": '```json\n[{"title": "查資料", "description": "查", "assignee": "A", "depends_on": []},'
-                        ' {"title": "寫報告", "description": "寫", "assignee": "B", "depends_on": [0]}]\n```'}
+        return {"text": '```json\n[{"title": "Research", "description": "look things up", "assignee": "A", "depends_on": []},'
+                        ' {"title": "Write report", "description": "write it", "assignee": "B", "depends_on": [0]}]\n```'}
     calls = TOOL_RE.findall(text) or ALT_TOOL_RE.findall(text)
     if calls:
         return {"calls": [(n, a or "{}") for n, a in calls]}
@@ -78,12 +78,12 @@ def _plan(messages, tools=None, model=None):
     if "[[model]]" in text:
         return {"text": f"MODEL:{model}"}
     if "[[count]]" in text:
-        return {"text": f"共 {len(messages)} 則訊息"}
+        return {"text": f"{len(messages)} messages in total"}
     if "[[slow]]" in text:
         return {"text": "慢" * 200, "slow": True}
     if "[[chunky]]" in text:
         return {"text": "流" * 60, "chunky": True}
-    return {"text": "你好，我是假模型。"}
+    return {"text": "Hello, I am a fake model."}
 
 
 @app.post("/v1/chat/completions")
@@ -95,10 +95,10 @@ async def chat(request: Request):
         n = FAIL_COUNTER.get(last_text, 0)
         if n < 2:
             FAIL_COUNTER[last_text] = n + 1
-            return JSONResponse({"error": {"message": "暫時無法服務"}}, status_code=503)
+            return JSONResponse({"error": {"message": "Temporarily unavailable"}}, status_code=503)
     if not body.get("stream"):
         sys_text = messages[0].get("content", "") if messages else ""
-        content = "摘要：使用者先前討論了測試。" if "summarizer" in sys_text else "pong"
+        content = "Summary: the user discussed testing earlier." if "summarizer" in sys_text else "pong"
         return {"id": "c1", "model": body.get("model"), "choices": [
             {"index": 0, "message": {"role": "assistant", "content": content},
              "finish_reason": "stop"}], "usage": {"total_tokens": 2}}
@@ -111,7 +111,7 @@ async def chat(request: Request):
                 yield _chunk({"tool_calls": [{"index": i, "id": f"call_{i}_{int(time.time()*1000)}",
                                               "type": "function",
                                               "function": {"name": name, "arguments": ""}}]})
-                # 參數分成兩段送，測試跨 chunk 累積
+                # arguments are sent in two parts to test accumulation across chunks
                 half = len(args) // 2
                 for part in (args[:half], args[half:]):
                     yield _chunk({"tool_calls": [{"index": i, "function": {"arguments": part}}]})

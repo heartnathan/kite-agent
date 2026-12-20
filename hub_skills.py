@@ -3,7 +3,8 @@
 Spec: https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx
 
 Each enabled Kite skill is served as skill://<name>/SKILL.md plus its supporting files.
-SKILL.md is rebuilt from the stored name / description / body, so the frontmatter in
+SKILL.md is rebuilt from the stored fields (name / description and the optional Agent Skills
+fields license / compatibility / metadata / allowed-tools) and body, so the frontmatter in
 the entry is always identical to the file content.
 """
 from __future__ import annotations
@@ -14,13 +15,15 @@ import json
 import os
 import re
 
+import skills as skills_mod
+
 EXT_ID = "io.modelcontextprotocol/skills"
 PAGE_SIZE = 50
 TTL_MS = 60_000
 MAX_RESOURCES = 512
 MAX_TOTAL = 16 * 1024 * 1024
-# Agent Skills naming rule: lowercase letters, digits, hyphens; no leading/trailing/double hyphen.
-AGENT_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?!-)){0,62}[a-z0-9]$|^[a-z0-9]$")
+# Agent Skills naming rule: lowercase letters, digits, hyphens; no leading/trailing/double hyphen; max 64.
+AGENT_NAME_RE = re.compile(r"^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 MIME = {".md": "text/markdown", ".txt": "text/plain", ".py": "text/x-python", ".js": "text/javascript",
         ".ts": "text/x-typescript", ".json": "application/json", ".yaml": "application/yaml",
@@ -43,8 +46,16 @@ def _yaml_str(s: str) -> str:
 
 
 def skill_md(sk: dict) -> str:
-    return (f"---\nname: {_yaml_str(sk['name'])}\ndescription: {_yaml_str(sk.get('description') or '')}\n"
-            f"---\n\n{(sk.get('body') or '').strip()}\n")
+    fm = skills_mod.frontmatter(sk)
+    lines = ["---"]
+    for k, v in fm.items():
+        if isinstance(v, dict):
+            lines.append(f"{k}:")
+            lines += [f"  {_yaml_str(mk)}: {_yaml_str(mv)}" for mk, mv in v.items()]
+        else:
+            lines.append(f"{k}: {_yaml_str(v)}")
+    lines.append("---")
+    return "\n".join(lines) + f"\n\n{(sk.get('body') or '').strip()}\n"
 
 
 def _digest(b: bytes) -> str:
@@ -77,7 +88,8 @@ class SkillCatalog:
         self.skipped: list[str] = []
         for name in sorted(merged):
             sk = merged[name]
-            if not AGENT_NAME_RE.match(name) or not (sk.get("description") or "").strip():
+            desc = (sk.get("description") or "").strip()
+            if not AGENT_NAME_RE.match(name) or not desc or len(desc) > skills_mod.MAX_DESCRIPTION:
                 self.skipped.append(name)
                 continue
             files = {f"skill://{name}/SKILL.md": skill_md(sk).encode("utf-8")}
@@ -89,7 +101,7 @@ class SkillCatalog:
                 continue
             entry = {
                 "uri": f"skill://{name}/SKILL.md",
-                "frontmatter": {"name": name, "description": sk.get("description") or ""},
+                "frontmatter": skills_mod.frontmatter(sk),
                 "resources": [{"uri": u, "digest": _digest(b), "size": len(b)} for u, b in files.items()],
             }
             self.skills[name] = {"entry": entry, "files": files}

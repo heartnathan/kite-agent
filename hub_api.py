@@ -1,10 +1,10 @@
-"""協作主控臺的 HTTP 介面。
+"""HTTP interface of the collaboration hub.
 
-/api/hub/*            主控臺（網頁登入 Cookie 或 Bearer KITE_PASSWORD）
-/api/hub/v1/*         對外：Kite 實例互連（Bearer KITE_HUB_TOKEN）＋ 外部 agent（Bearer 成員 Token）
-/mcp/hub              MCP 伺服器（Streamable HTTP、JSON 回應），Token 同上
-/a2a                  A2A JSON-RPC（Bearer KITE_HUB_TOKEN）
-/.well-known/agent-card.json、/.well-known/agent.json   A2A agent card（公開，不含密鑰）
+/api/hub/*            hub console (web login cookie or Bearer KITE_PASSWORD)
+/api/hub/v1/*         external: Kite instance interconnect (Bearer KITE_HUB_TOKEN) + external agents (Bearer member token)
+/mcp/hub              MCP server (Streamable HTTP, JSON responses), same tokens as above
+/a2a                  A2A JSON-RPC (Bearer KITE_HUB_TOKEN)
+/.well-known/agent-card.json, /.well-known/agent.json   A2A agent card (public, contains no secrets)
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _err(exc: HubError):
     return HTTPException(exc.status, str(exc))
 
 
-# ---------------------------------------------------------------- 請求模型
+# ---------------------------------------------------------------- request models
 
 class PeerIn(BaseModel):
     name: str | None = Field(None, max_length=64)
@@ -89,7 +89,7 @@ class MemberPatch(BaseModel):
 
 class PostIn(BaseModel):
     content: str = Field(..., min_length=1, max_length=100000)
-    sender_name: str = Field("使用者", max_length=64)
+    sender_name: str = Field("User", max_length=64)
 
 
 class TaskIn(BaseModel):
@@ -138,13 +138,13 @@ class V1Task(BaseModel):
     room_id: str = ""
 
 
-# ---------------------------------------------------------------- 路由
+# ---------------------------------------------------------------- routes
 
 
 def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     r = APIRouter()
 
-    # ---------- 對外驗證 ----------
+    # ---------- external authentication ----------
     def instance_ok(request: Request) -> bool:
         tok = _bearer(request)
         if tok and hub.token and secrets.compare_digest(tok.encode(), hub.token.encode()):
@@ -154,7 +154,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         return authed(request) and bool(password)
 
     def scope(request: Request):
-        """('instance', None) 或 ('member', member)；都不是 → 401。"""
+        """('instance', None) or ('member', member); neither → 401."""
         if instance_ok(request):
             return "instance", None
         m = hub.member_by_token(_bearer(request))
@@ -175,7 +175,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
             h = 0
         return max(h, int(body_depth or 0), 0)
 
-    # ---------- 主控臺 ----------
+    # ---------- hub console ----------
     @r.get("/api/hub/info")
     def info(request: Request):
         b = base_url(request)
@@ -224,12 +224,12 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
 
     @r.post("/api/hub/ask")
     def ask(body: AskIn):
-        """主控臺「直接詢問」：不經群組，直接呼叫某個 agent。"""
+        """Console "ask directly": call one agent directly, outside any room."""
         try:
             t = hub.resolve_target(body.target, body.room_id)
         except HubError as e:
             raise _err(e)
-        res = hub.invoke(t, body.message, room_id=body.room_id, sender="使用者")
+        res = hub.invoke(t, body.message, room_id=body.room_id, sender="User")
         return {"ok": bool(res.get("ok")), "target": t["name"], "reply": res.get("content") or "",
                 "run_id": res.get("run_id", "")}
 
@@ -308,7 +308,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     @r.post("/api/hub/rooms/{rid}/messages", status_code=201)
     def post(rid: str, body: PostIn):
         try:
-            return hub.post_message(rid, body.content, sender_name=body.sender_name or "使用者")
+            return hub.post_message(rid, body.content, sender_name=body.sender_name or "User")
         except HubError as e:
             raise _err(e)
 
@@ -323,7 +323,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
 
     @r.get("/api/hub/rooms/{rid}/poll")
     def poll(rid: str, after: int = 0, v: int = -1, wait: float = 25.0):
-        """長輪詢：有新訊息 / 發言狀態 / 任務變化就回傳（最多等 wait 秒）。"""
+        """Long poll: returns when there are new messages / speaking status / task changes (waits at most wait seconds)."""
         if not hub.get_room(rid):
             raise HTTPException(404, "Room not found")
         cur = hub.version_counter
@@ -368,7 +368,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     @r.post("/api/hub/tasks/{tid}/complete")
     def complete_task_ui(tid: str, body: CompleteIn):
         try:
-            return hub.complete_task(tid, body.result, body.failed, by="使用者")
+            return hub.complete_task(tid, body.result, body.failed, by="User")
         except HubError as e:
             raise _err(e)
 
@@ -380,7 +380,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     def jobs():
         return [hub.public_job(j) for j in sorted(hub.jobs.values(), key=lambda x: -x["created"])][:100]
 
-    # ---------- 對外：實例互連 ----------
+    # ---------- external: instance interconnect ----------
     @r.get("/api/hub/v1/card")
     def v1_card(request: Request):
         need_instance(request)
@@ -416,7 +416,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         job["cancel"].cancel()
         return {"ok": True}
 
-    # ---------- 對外：外部 agent 加入群組（REST） ----------
+    # ---------- external: external agents joining a room (REST) ----------
     def room_of(request: Request, room_id: str = ""):
         kind, m = scope(request)
         if kind == "member":
@@ -468,7 +468,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         room, me = room_of(request, body.room_id)
         try:
             msg = hub.post_message(room["id"], body.content, sender_id=me["id"] if me else "",
-                                   sender_name=me["name"] if me else (body.sender_name or "外部 agent"),
+                                   sender_name=me["name"] if me else (body.sender_name or "External agent"),
                                    sender_kind="external")
         except HubError as e:
             raise _err(e)
@@ -489,7 +489,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         room, me = room_of(request, body.room_id)
         try:
             t = hub.create_task(title=body.title, description=body.description, assignee=body.assignee,
-                                room_id=room["id"], created_by=me["name"] if me else "外部 agent",
+                                room_id=room["id"], created_by=me["name"] if me else "External agent",
                                 max_mode=hub_mod.INBOUND_MODE, members_only=True)
         except HubError as e:
             raise _err(e)
@@ -515,11 +515,11 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
             raise HTTPException(403, "This task is not assigned to you")
         try:
             return task_view(hub.complete_task(tid, body.result, body.failed,
-                                               by=me["name"] if me else "外部 agent"), me)
+                                               by=me["name"] if me else "External agent"), me)
         except HubError as e:
             raise _err(e)
 
-    # ---------- MCP 伺服器 ----------
+    # ---------- MCP server ----------
     def mcp_tools(kind):
         S = {"type": "string"}
         I = {"type": "integer"}
@@ -549,7 +549,15 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         return [{"name": n, "description": d,
                  "inputSchema": {"type": "object", "properties": p, "required": req}} for n, d, p, req in lst]
 
-    def mcp_call(kind, me, name, args):
+    def wait_or_cancel(job) -> None:
+        """Wait for a local job; past KITE_HUB_CALL_TIMEOUT_SEC cancel it so a caller never hangs forever."""
+        if not job["event"].wait(hub_mod.CALL_TIMEOUT):
+            job["cancel"].cancel()
+            job["event"].wait(10)
+            if job["status"] == "running":
+                job["status"], job["error"] = "error", f"Timed out after {hub_mod.CALL_TIMEOUT:g}s"
+
+    def mcp_call(kind, me, name, args, depth: int = 0):
         args = args or {}
         rid = me["room_id"] if me else str(args.get("room_id") or "")
         room = hub.get_room(rid) or (hub.find_room(rid) if rid else None)
@@ -558,8 +566,10 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         if name == "hub_list_rooms" and kind == "instance":
             return [{"id": x["id"], "name": x["name"], "topic": x["topic"]} for x in hub.list_rooms()]
         if name == "hub_ask_agent" and kind == "instance":
-            job = hub.start_job(str(args.get("agent") or ""), str(args.get("message") or ""), origin="mcp")
-            job["event"].wait()
+            # depth = the caller's X-Kite-Hub-Depth (as for /invoke and A2A), so chained calls hit MAX_DEPTH
+            job = hub.start_job(str(args.get("agent") or ""), str(args.get("message") or ""), origin="mcp",
+                                depth=depth)
+            wait_or_cancel(job)
             return {"ok": job["status"] == "done", "agent": job["agent"], "reply": job["reply"] or job["error"]}
         if not room:
             raise HubError("Room not found (the instance token requires room_id)")
@@ -571,14 +581,14 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
             return {"messages": msgs, "next_after": msgs[-1]["seq"] if msgs else int(args.get("after") or 0)}
         if name == "hub_post_message":
             msg = hub.post_message(room["id"], str(args.get("content") or ""), sender_id=me["id"] if me else "",
-                                   sender_name=me["name"] if me else "外部 agent", sender_kind="external")
+                                   sender_name=me["name"] if me else "External agent", sender_kind="external")
             return {"ok": True, "seq": msg["seq"]}
         if name == "hub_list_tasks":
             return [task_view(t, me) for t in hub.list_tasks(room["id"], str(args.get("status") or ""), 100)]
         if name == "hub_create_task":
             t = hub.create_task(title=str(args.get("title") or ""), description=str(args.get("description") or ""),
                                 assignee=str(args.get("assignee") or ""), room_id=room["id"],
-                                created_by=me["name"] if me else "外部 agent",
+                                created_by=me["name"] if me else "External agent",
                                 max_mode=hub_mod.INBOUND_MODE, members_only=True)
             return task_view(t, me)
         if name == "hub_claim_task" and me:
@@ -590,7 +600,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
             if me and t["assignee"] and t["assignee"] != me["id"]:
                 raise HubError("This task is not assigned to you")
             return task_view(hub.complete_task(t["id"], str(args.get("result") or ""), bool(args.get("failed")),
-                                               by=me["name"] if me else "外部 agent"), me)
+                                               by=me["name"] if me else "External agent"), me)
         raise HubError(f"Unknown tool: {name}")
 
     INSTRUCTIONS = ("You have joined a Kite collaboration room. Start with hub_room_info to learn about the room and its members, "
@@ -665,7 +675,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
                     res = {"tools": mcp_tools(kind)}
                 elif method == "tools/call":
                     try:
-                        out = mcp_call(kind, me, params.get("name"), params.get("arguments"))
+                        out = mcp_call(kind, me, params.get("name"), params.get("arguments"), depth_of(request))
                         text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
                         res = {"content": [{"type": "text", "text": text}], "isError": False}
                     except HubError as e:
@@ -769,7 +779,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
                                     depth=depth_of(request))
                 blocking = (params.get("configuration") or {}).get("blocking", True)
                 if blocking:
-                    job["event"].wait()
+                    wait_or_cancel(job)
                 return {"result": a2a_task(job)}
             if method == "tasks/get":
                 job = hub.jobs.get(str(params.get("id") or ""))

@@ -740,6 +740,38 @@ body.artDrag iframe { pointer-events: none; }
 #sessMenu button.danger { color: var(--err); }
 #sessMenu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
 #sideScrim { display: none; }
+/* projects (v2.9) */
+#projPicker { margin: 4px 14px 4px; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); }
+#projPicker label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 5px; }
+#projRow { display: flex; gap: 6px; align-items: center; }
+#projSelect { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px;
+  padding: 7px 8px; font-size: 13px; font-family: inherit; }
+#projInfo { font-size: 11.5px; color: var(--muted); margin-top: 6px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#projInfo:empty { display: none; }
+#projBadge { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; cursor: pointer;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; font-family: inherit; }
+#projBadge:hover { color: var(--text); border-color: var(--accent); }
+.sess-item .ptag { font-size: 11px; opacity: .7; }
+#projBg { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 55; }
+#projBg.show { display: flex; }
+:root[data-theme="light"] #projBg { background: rgba(20,20,19,.35); }
+#projModal { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; width: min(640px, 94vw); max-height: 88vh;
+  overflow-y: auto; padding: 22px; }
+#projModal h3 { font-size: 16px; margin-bottom: 14px; }
+#projModal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+#prjInstr { min-height: 140px; }
+#prjFiles { border: 1px dashed var(--border); border-radius: 9px; padding: 8px; min-height: 48px; }
+#prjFiles.drag { border-color: var(--accent); background: var(--hover); }
+#prjFiles .pf { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 7px; font-size: 13px; }
+#prjFiles .pf:hover { background: var(--hover); }
+#prjFiles .pf .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#prjFiles .pf .s { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+#prjFiles .pf .tag { font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; white-space: nowrap; }
+#prjFiles .pf .x { cursor: pointer; color: var(--err); opacity: .7; background: none; border: none; font-size: 13px; padding: 0 4px; }
+#prjFiles .pf .x:hover { opacity: 1; }
+#prjUsage { font-size: 11px; color: var(--muted); margin-left: auto; }
+#prjMsg { white-space: pre-line; }
+#sessMenu .mhead { font-size: 11.5px; color: var(--muted); padding: 6px 10px 4px; font-weight: 600; }
 @media (hover: none) { .sess-item .more { opacity: .75; } }
 @media (max-width: 768px) {
   #menuBtn { display: inline-block !important; }
@@ -772,6 +804,15 @@ body.artDrag iframe { pointer-events: none; }
     </div>
     <div id="agentInfo"></div>
   </div>
+  <div id="projPicker">
+    <label data-i18n="proj.label">PROJECT</label>
+    <div id="projRow">
+      <select id="projSelect" title="Project: chats in a project share its instructions and knowledge files" data-i18n-title="proj.selTitle" aria-label="Project" data-i18n-aria-label="proj.label"></select>
+      <button class="btn sm" id="projEditBtn" title="Edit the current project (instructions, knowledge files)" data-i18n-title="proj.editBtnTitle">✏️</button>
+      <button class="btn sm" id="projNewBtn" title="New project" data-i18n-title="proj.newTitle">＋</button>
+    </div>
+    <div id="projInfo"></div>
+  </div>
   <div id="sessSearchWrap"><input id="sessSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search chats (Ctrl+K)" data-i18n-placeholder="side.searchPh" aria-label="Search chats" data-i18n-aria-label="side.searchPh"></div>
   <div id="sessionList"></div>
   <div id="sidebarFoot">
@@ -789,6 +830,7 @@ body.artDrag iframe { pointer-events: none; }
   <div id="chatHead">
     <button class="btn hbtn" id="menuBtn" title="Sidebar" data-i18n-title="head.menu" style="display:none">☰</button>
     <div class="title" id="chatTitle" data-i18n="chat.newTitle">New chat</div>
+    <button id="projBadge" class="hidden" title="This chat's project: click to edit its instructions and files" data-i18n-title="proj.badgeTitle"></button>
     <span id="permBadge" class="smart" title="This conversation's permission mode" data-i18n-title="perm.badgeTitle" data-i18n="perm.smart">🧠 Smart</span>
     <div class="meta" id="chatMeta"></div>
     <button class="btn hbtn" id="sideBtn" title="To-do list and workspace files" data-i18n-title="head.sideTitle" data-i18n="head.side">📋 To-dos / files</button>
@@ -892,6 +934,32 @@ body.artDrag iframe { pointer-events: none; }
       <button class="btn danger" id="modalDelete" style="margin-right:auto" data-i18n="common.deleteBtn">🗑 Delete</button>
       <button class="btn" id="modalCancel" data-i18n="common.cancel">Cancel</button>
       <button class="btn primary" id="modalSave" data-i18n="common.save">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Project (v2.9) -->
+<div id="projBg">
+  <div id="projModal" role="dialog" aria-modal="true" aria-labelledby="projTitle">
+    <h3 id="projTitle" data-i18n="proj.newTitle">New project</h3>
+    <div class="field"><label for="prjName" data-i18n="form.nameReq">Name *</label><input id="prjName" maxlength="100"></div>
+    <div class="field"><label for="prjDesc" data-i18n="form.desc">Description</label><input id="prjDesc" maxlength="2000" placeholder="What is this project about?" data-i18n-placeholder="proj.descPh"></div>
+    <div class="field"><label for="prjInstr" data-i18n="proj.instr">Custom instructions</label>
+      <textarea id="prjInstr" maxlength="32000" placeholder="e.g. Answer formally; the code uses Python 3.12 and FastAPI." data-i18n-placeholder="proj.instrPh"></textarea>
+      <div class="spHint" data-i18n="proj.instrHint">Added to the start of the system prompt for every chat in this project.</div></div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:8px"><span data-i18n="proj.files">Knowledge files</span>
+        <span id="prjUsage"></span>
+        <button class="btn sm" id="prjUploadBtn" type="button" data-i18n="proj.upload">⬆ Add files</button></label>
+      <input type="file" id="prjFileInput" multiple style="display:none">
+      <div id="prjFiles"></div>
+      <div class="spHint" id="prjHint" style="margin-top:6px"></div>
+    </div>
+    <div class="spMsg" id="prjMsg"></div>
+    <div class="actions">
+      <button class="btn danger" id="prjDelete" style="margin-right:auto" data-i18n="common.deleteBtn">🗑 Delete</button>
+      <button class="btn" id="prjCancel" data-i18n="common.cancel">Cancel</button>
+      <button class="btn primary" id="prjSave" data-i18n="common.save">Save</button>
     </div>
   </div>
 </div>
@@ -1079,6 +1147,49 @@ body.artDrag iframe { pointer-events: none; }
 const I18N = {};
 /* i18n:zh-Hant:start */
 I18N["zh-Hant"] = {
+  "proj.label": "專案",
+  "proj.all": "所有對話",
+  "proj.selTitle": "專案：同一個專案裡的對話共用專案指示與知識檔案",
+  "proj.newTitle": "新增專案",
+  "proj.editTitle": "編輯專案",
+  "proj.editBtnTitle": "編輯目前的專案（指示、知識檔案）",
+  "proj.descPh": "這個專案在做什麼？",
+  "proj.instr": "自訂指示",
+  "proj.instrPh": "例如：用正式語氣回答；程式碼使用 Python 3.12 與 FastAPI。",
+  "proj.instrHint": "會加在這個專案所有對話的系統提示最前面。",
+  "proj.files": "知識檔案",
+  "proj.upload": "⬆ 加入檔案",
+  "proj.noFiles": "還沒有檔案。加入 agent 需要知道的文字、Markdown、程式碼或 PDF 檔（也可以拖曳到這裡）。",
+  "proj.saveFirst": "請先儲存專案，再加入知識檔案。",
+  "proj.filesHint": "每個檔案最多 {file}，每個專案合計 {total}、最多 {n} 個檔案。小檔案會直接放進上下文，較大的檔案需要時才讀取（存在工作區 /{dir}）。",
+  "proj.filesHintBrowser": "瀏覽器模式：只支援文字檔，每個最多 {file}、合計 {total}、最多 {n} 個；存在這個瀏覽器，每次傳訊息時一併送出。",
+  "proj.usage": "{used} / {total} · {n} 個檔案",
+  "proj.inCtx": "放進上下文",
+  "proj.onDemand": "需要時讀取",
+  "proj.removeFile": "移除",
+  "proj.delFile": "要從專案移除「{name}」嗎？",
+  "proj.uploading": "上傳中（{n} 個檔案）…",
+  "proj.uploaded": "已加入 {n} 個檔案。",
+  "proj.tooBig": "{name} 太大（上限 {max}）",
+  "proj.full": "專案空間已滿（上限 {max}）",
+  "proj.tooMany": "檔案太多（上限 {n} 個）",
+  "proj.notText": "{name} 不是文字檔",
+  "proj.noDocs": "{name}：PDF 與 Office 檔需要伺服器模式；請把文字存成 .txt 或 .md 再加入",
+  "proj.badName": "{name}：檔名無效",
+  "proj.nameReq": "請輸入專案名稱",
+  "proj.created": "專案已建立，現在可以加入知識檔案。",
+  "proj.saveFailed": "儲存失敗：{msg}",
+  "proj.loadFailed": "無法載入專案：{msg}",
+  "proj.confirmDel": "要刪除專案「{name}」嗎？裡面的對話會保留（只是移出專案）。",
+  "proj.keptFiles": "知識檔案會保留在工作區 /{dir}。",
+  "proj.moveTo": "移到專案",
+  "proj.none": "不屬於任何專案",
+  "proj.newEllipsis": "＋ 新增專案…",
+  "proj.moveFailed": "無法移動對話：{msg}",
+  "proj.badgeTitle": "這個對話所屬的專案：按一下編輯指示與檔案",
+  "proj.inputPh": "在「{name}」中傳訊息…（Enter 送出，Shift+Enter 換行）",
+  "proj.chats": "{n} 個對話",
+  "proj.tag": "專案：{name}",
   "common.loginRequired": "需要登入",
   "composer.stop": "停止",
   "perm.tip.smart": "智能：一般操作自動執行，高風險操作會在對話中跳出核准卡片",
@@ -1214,7 +1325,7 @@ I18N["zh-Hant"] = {
   "files.mvAll": "📦 全部移走",
   "files.wsEmpty": "（工作區是空的）",
   "files.moveWhere": "把「{name}」移到哪個資料夾？（相對於工作區根目錄）",
-  "files.legacyDir": "專案/舊檔",
+  "files.legacyDir": "{proj}/舊檔",
   "files.enterDir": "請輸入資料夾，例如 {dir}",
   "files.zipFailed": "下載為 ZIP 失敗：{msg}",
   "files.confirmDelDir": "刪除資料夾「{path}」以及裡面所有檔案？",
@@ -1253,7 +1364,7 @@ I18N["zh-Hant"] = {
   "v.truncated": "⚠ 檔案較大（{size}）：只顯示前 {max}，無法線上編輯。完整內容請下載。",
   "v.tooBigEdit": "檔案超過線上編輯上限（{max}），只能預覽。",
   "v.newPath": "新檔案路徑（相對於工作區根目錄；根目錄不能直接放檔案）",
-  "v.notesDir": "專案/筆記",
+  "v.notesDir": "{proj}/筆記",
   "v.badPath": "路徑不正確",
   "v.rootNoFiles": "工作區根目錄不能直接放檔案，請放到資料夾內，例如 {example}",
   "v.saved": "✓ 已儲存",
@@ -1576,6 +1687,49 @@ I18N["zh-Hant"] = {
 };
 /* i18n:zh-Hant:end */
 I18N.en = {
+  "proj.label": "PROJECT",
+  "proj.all": "All chats",
+  "proj.selTitle": "Project: chats in a project share its instructions and knowledge files",
+  "proj.newTitle": "New project",
+  "proj.editTitle": "Edit project",
+  "proj.editBtnTitle": "Edit the current project (instructions, knowledge files)",
+  "proj.descPh": "What is this project about?",
+  "proj.instr": "Custom instructions",
+  "proj.instrPh": "e.g. Answer formally; the code uses Python 3.12 and FastAPI.",
+  "proj.instrHint": "Added to the start of the system prompt for every chat in this project.",
+  "proj.files": "Knowledge files",
+  "proj.upload": "⬆ Add files",
+  "proj.noFiles": "No files yet. Add text, Markdown, code or PDF files the agent should know about (or drop them here).",
+  "proj.saveFirst": "Save the project first, then add knowledge files.",
+  "proj.filesHint": "Up to {file} per file, {total} and {n} files per project. Small files go straight into the context; larger ones are read when needed (stored in the workspace at /{dir}).",
+  "proj.filesHintBrowser": "Browser mode: text files only, up to {file} each, {total} and {n} files in total; stored in this browser and sent with every message.",
+  "proj.usage": "{used} / {total} · {n} files",
+  "proj.inCtx": "in context",
+  "proj.onDemand": "read when needed",
+  "proj.removeFile": "Remove",
+  "proj.delFile": "Remove \"{name}\" from the project?",
+  "proj.uploading": "Uploading {n} file(s)…",
+  "proj.uploaded": "Added {n} file(s).",
+  "proj.tooBig": "{name} is too large (limit {max})",
+  "proj.full": "Project storage is full (limit {max})",
+  "proj.tooMany": "Too many files (limit {n})",
+  "proj.notText": "{name} is not a text file",
+  "proj.noDocs": "{name}: PDF and Office files need server mode; save the text as a .txt or .md file instead",
+  "proj.badName": "{name}: invalid file name",
+  "proj.nameReq": "Enter a project name",
+  "proj.created": "Project created. You can add knowledge files now.",
+  "proj.saveFailed": "Save failed: {msg}",
+  "proj.loadFailed": "Could not load the project: {msg}",
+  "proj.confirmDel": "Delete the project \"{name}\"? Its chats are kept (they just leave the project).",
+  "proj.keptFiles": "Knowledge files stay in the workspace at /{dir}.",
+  "proj.moveTo": "Move to project",
+  "proj.none": "No project",
+  "proj.newEllipsis": "＋ New project…",
+  "proj.moveFailed": "Could not move the chat: {msg}",
+  "proj.badgeTitle": "This chat's project: click to edit its instructions and files",
+  "proj.inputPh": "Message in \"{name}\"… (Enter to send, Shift+Enter for a new line)",
+  "proj.chats": "{n} chats",
+  "proj.tag": "Project: {name}",
   "common.loginRequired": "Login required",
   "composer.stop": "Stop",
   "perm.tip.smart": "Smart: normal operations run automatically; high-risk operations show an approval card in the chat",
@@ -1711,7 +1865,7 @@ I18N.en = {
   "files.mvAll": "📦 Move all",
   "files.wsEmpty": "(the workspace is empty)",
   "files.moveWhere": "Move \"{name}\" to which folder? (relative to the workspace root)",
-  "files.legacyDir": "專案/old-files",
+  "files.legacyDir": "{proj}/old-files",
   "files.enterDir": "Please enter a folder, e.g. {dir}",
   "files.zipFailed": "Download as ZIP failed: {msg}",
   "files.confirmDelDir": "Delete folder \"{path}\" and all files in it?",
@@ -1750,7 +1904,7 @@ I18N.en = {
   "v.truncated": "⚠ Large file ({size}): showing only the first {max}; online editing is not available. Download it for the full content.",
   "v.tooBigEdit": "The file exceeds the online editing limit ({max}); preview only.",
   "v.newPath": "New file path (relative to the workspace root; files cannot go directly in the root)",
-  "v.notesDir": "專案/notes",
+  "v.notesDir": "{proj}/notes",
   "v.badPath": "Invalid path",
   "v.rootNoFiles": "Files cannot go directly in the workspace root; put it in a folder, e.g. {example}",
   "v.saved": "✓ Saved",
@@ -2126,6 +2280,8 @@ const state = {
   modelCache: {},          // provider_id → { models: [...], error, at }
   modelOpts: [],           // 模型選單 option 索引 → { provider_id, model }
   prePlanMode: null,       // mode used before switching to plan (Approve & run returns to it)
+  projects: [],            // v2.9 projects
+  currentProjectId: "",    // project filter in the sidebar; new chats are created inside it ("" = all chats)
 };
 
 /* ================= 共用 ================= */
@@ -2391,6 +2547,23 @@ const ServerStore = {
     return r.blob ? r.blob() : new Blob([await r.text()]);
   },
   async getHistory(sid) { return api(`/api/sessions/${sid}/history`); },
+  // ---- projects (v2.9)
+  async listProjects() { const r = await api("/api/projects"); if (r?.limits) state.projLimits = r.limits; return r?.projects || []; },
+  async getProject(id) { return api(`/api/projects/${encodeURIComponent(id)}`); },
+  async saveProject(p, id) {
+    if (id) return (await api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: J(p) })).project;
+    return (await api("/api/projects", { method: "POST", body: J(p) })).project;
+  },
+  async deleteProject(id) { return api(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }); },
+  async uploadProjectFiles(id, files) {
+    const fd = new FormData();
+    for (const f of files) fd.append("files", f, f.name);
+    return api(`/api/projects/${encodeURIComponent(id)}/files`, { method: "POST", body: fd });
+  },
+  async deleteProjectFile(id, name) {
+    return api(`/api/projects/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`, { method: "DELETE" });
+  },
+  async moveSession(sid, pid) { await api(`/api/sessions/${encodeURIComponent(sid)}`, { method: "PATCH", body: J({ project_id: pid || "" }) }); },
   async listProviders() {
     const d = await api("/api/providers");
     return { providers: d.providers.map((p) => ({ ...p, masked: p.api_key_masked })), default: d.default };
@@ -2434,7 +2607,9 @@ const ServerStore = {
     return { agent_id: state.currentAgentId, session_id: state.currentSessionId, message: text,
       permission_mode: state.permMode,
       // 本對話選的模型；"" = 跟隨全域預設（伺服器會記在對話上）
-      model: m ? m.model : "", provider_id: m ? m.provider_id : null };
+      model: m ? m.model : "", provider_id: m ? m.provider_id : null,
+      // v2.9: a new chat is created inside the selected project (existing chats keep their own)
+      project_id: state.currentSessionId ? null : (state.currentProjectId || null) };
   },
   async onEvent() { /* 伺服器已保存 */ },
   async truncate(sid, userIndex) {
@@ -2514,6 +2689,90 @@ const BrowserStore = {
   async deleteSession(id) {
     await KV.set("sessions", (await KV.get("sessions", [])).filter((s) => s.id !== id));
     await KV.del("msgs:" + id); await KV.del("state:" + id); await KV.del("run:" + id);
+  },
+  // ---- projects (v2.9): IndexedDB, instructions + small text files (sent with each message)
+  _projLimits() { return state.modeInfo?.projects?.browser || { file_max: 65536, total_max: 262144, max_files: 20 }; },
+  _projOut(p, sessions) {
+    const files = p.files || [];
+    return { id: p.id, name: p.name, description: p.description || "", instructions: p.instructions || "", folder: "",
+      created_at: p.created_at, updated_at: p.updated_at, file_count: files.length,
+      total_bytes: files.reduce((a, f) => a + (f.size || 0), 0), chat_count: sessions.filter((s) => s.project_id === p.id).length };
+  },
+  async listProjects() {
+    const ss = await KV.get("sessions", []);
+    return (await KV.get("projects", [])).map((p) => this._projOut(p, ss))
+      .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+  },
+  async getProject(id) {
+    const p = (await KV.get("projects", [])).find((x) => x.id === id);
+    if (!p) throw new Error(t("msg.notFound"));
+    return { project: this._projOut(p, await KV.get("sessions", [])), limits: { browser: this._projLimits() },
+      files: (p.files || []).map((f) => ({ name: f.name, size: f.size, inline: true })) };
+  },
+  async saveProject(data, id) {
+    const list = await KV.get("projects", []);
+    const name = String(data.name || "").replace(/\s+/g, " ").trim();
+    if (!name) throw new Error(t("proj.nameReq"));
+    let p;
+    if (id) {
+      p = list.find((x) => x.id === id);
+      if (!p) throw new Error(t("msg.notFound"));
+      Object.assign(p, { name, description: data.description ?? p.description, instructions: data.instructions ?? p.instructions, updated_at: nowIso() });
+    } else {
+      p = { id: uid("pj"), name, description: data.description || "", instructions: data.instructions || "", files: [], created_at: nowIso(), updated_at: nowIso() };
+      list.push(p);
+    }
+    await KV.set("projects", list);
+    return this._projOut(p, await KV.get("sessions", []));
+  },
+  async deleteProject(id) {
+    await KV.set("projects", (await KV.get("projects", [])).filter((x) => x.id !== id));
+    const ss = await KV.get("sessions", []);
+    for (const s of ss) if (s.project_id === id) s.project_id = null;
+    await KV.set("sessions", ss);
+    return { ok: true };
+  },
+  async uploadProjectFiles(id, files) {
+    const list = await KV.get("projects", []);
+    const p = list.find((x) => x.id === id);
+    if (!p) throw new Error(t("msg.notFound"));
+    const lim = this._projLimits();
+    p.files = p.files || [];
+    const added = [], errors = [];
+    for (const f of files) {
+      const name = projFileName(f.name);
+      if (!name) { errors.push({ name: f.name, error: t("proj.badName", { name: f.name }) }); continue; }
+      if (/\.(pdf|docx|xlsx|pptx|odt|ods|odp)$/i.test(name)) { errors.push({ name, error: t("proj.noDocs", { name }) }); continue; }
+      if (f.size > lim.file_max) { errors.push({ name, error: t("proj.tooBig", { name, max: fmtBytes(lim.file_max) }) }); continue; }
+      let text;
+      try { text = await readFileText(f); } catch { text = null; }
+      if (text == null || text.includes("\u0000")) { errors.push({ name, error: t("proj.notText", { name }) }); continue; }
+      const others = p.files.filter((x) => x.name !== name);
+      if (others.length + 1 > lim.max_files) { errors.push({ name, error: t("proj.tooMany", { n: lim.max_files }) }); continue; }
+      if (others.reduce((a, x) => a + (x.size || 0), 0) + text.length > lim.total_max) { errors.push({ name, error: t("proj.full", { max: fmtBytes(lim.total_max) }) }); continue; }
+      p.files = [...others, { name, size: text.length, content: text }];
+      added.push({ name, size: text.length, inline: true });
+    }
+    if (added.length) { p.updated_at = nowIso(); await KV.set("projects", list); }
+    if (errors.length && !added.length) throw new Error(errors.map((e) => e.error).join("\n"));
+    return { files: added, errors };
+  },
+  async deleteProjectFile(id, name) {
+    const list = await KV.get("projects", []);
+    const p = list.find((x) => x.id === id);
+    if (!p) throw new Error(t("msg.notFound"));
+    p.files = (p.files || []).filter((f) => f.name !== name);
+    p.updated_at = nowIso();
+    await KV.set("projects", list);
+    return { ok: true };
+  },
+  async moveSession(sid, pid) { await this._patchSession(sid, { project_id: pid || null }); },
+  async _projectPayload(pid) {
+    if (!pid) return null;
+    const p = (await KV.get("projects", [])).find((x) => x.id === pid);
+    if (!p) return null;
+    return { name: p.name, description: p.description || "", instructions: p.instructions || "",
+      files: (p.files || []).map((f) => ({ name: f.name, content: f.content || "" })) };
   },
   async getHistory(sid) {
     return { messages: await KV.get("msgs:" + sid, []),
@@ -2660,14 +2919,16 @@ const BrowserStore = {
       const sessions = await KV.get("sessions", []);
       sessions.push({ id: sid, agent_id: agent.id, title: text.replace(/\s+/g, " ").slice(0, 40),
         permission_mode: state.permMode, model: ms ? ms.model : "", provider_id: ms ? ms.provider_id : "",
-        created_at: nowIso(), updated_at: nowIso() });
+        project_id: state.currentProjectId || null, created_at: nowIso(), updated_at: nowIso() });
       await KV.set("sessions", sessions);
       state.currentSessionId = sid;
     }
     const msgs = await KV.get("msgs:" + sid, []);
     const st = await KV.get("state:" + sid, { todos: [], summary: "", summary_covered: 0 });
     const covered = Math.min(st.summary_covered || 0, msgs.length);
+    const sessProject = ((await KV.get("sessions", [])).find((x) => x.id === sid) || {}).project_id || null;
     return {
+      project: await this._projectPayload(sessProject),
       message: text, session_id: sid, client_id: state.clientId,
       session_title: ((await KV.get("sessions", [])).find((x) => x.id === sid) || {}).title || "",
       agent, agents, provider: { base_url: prov.base_url, api_key: prov.api_key }, model,
@@ -2867,11 +3128,202 @@ $("#modalBg").onclick = (e) => { if (e.target.id === "modalBg") $("#modalBg").cl
 $("#agentEditBtn").onclick = () => openAgentModal(state.currentAgentId);
 $("#agentNewBtn").onclick = () => openAgentModal(null);
 
+/* ================= Projects (v2.9, claude.ai style) ================= */
+function projById(id) { return id ? state.projects.find((p) => p.id === id) || null : null; }
+function projFileName(n) {
+  const x = String(n || "").replace(/\\/g, "/").split("/").pop().replace(/[\x00-\x1f\x7f:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+  return !x || x.startsWith(".") || x.length > 120 ? null : x;
+}
+function readFileText(f) {
+  if (typeof f.text === "function") return f.text();
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsText(f); });
+}
+async function loadProjects() {
+  try { state.projects = await S.listProjects(); } catch { state.projects = []; }
+  if (state.currentProjectId && !projById(state.currentProjectId)) setCurrentProject("");
+  renderProjectPicker();
+}
+function renderProjectPicker() {
+  const sel = $("#projSelect");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">${esc(t("proj.all"))}</option>`
+    + state.projects.map((p) => `<option value="${esc(p.id)}">📁 ${esc(p.name)}</option>`).join("");
+  sel.value = state.currentProjectId || "";
+  const p = projById(state.currentProjectId);
+  $("#projEditBtn").disabled = !p;
+  $("#projInfo").textContent = p ? [p.description, t("proj.chats", { n: p.chat_count || 0 })].filter(Boolean).join(" · ") : "";
+  syncProjBadge();
+}
+function setCurrentProject(id) {
+  state.currentProjectId = id || "";
+  try { localStorage.setItem("kiteProject", state.currentProjectId); } catch { /* ignore */ }
+}
+function sessionProjectId() {
+  if (!state.currentSessionId) return state.currentProjectId || "";
+  const cur = state.sessions.find((x) => x.id === state.currentSessionId);
+  return cur ? cur.project_id || "" : state.currentProjectId || "";
+}
+function syncProjBadge() {
+  const b = $("#projBadge");
+  if (!b) return;
+  const p = projById(sessionProjectId());
+  b.classList.toggle("hidden", !p);
+  b.textContent = p ? "📁 " + p.name : "";
+  b.dataset.pid = p ? p.id : "";
+}
+$("#projSelect").onchange = (e) => {
+  setCurrentProject(e.target.value);
+  renderProjectPicker();
+  if (state.streaming) renderSessionList(); else newSession();
+};
+$("#projNewBtn").onclick = () => openProjectModal(null);
+$("#projEditBtn").onclick = () => { if (state.currentProjectId) openProjectModal(state.currentProjectId); };
+$("#projBadge").onclick = () => { if ($("#projBadge").dataset.pid) openProjectModal($("#projBadge").dataset.pid); };
+async function moveChat(s, pid) {
+  try { await S.moveSession(s.id, pid || ""); }
+  catch (e) { alert(t("proj.moveFailed", { msg: e.message })); return; }
+  s.project_id = pid || null;
+  const x = state.sessions.find((y) => y.id === s.id);
+  if (x) x.project_id = pid || null;
+  await loadProjects();
+  renderSessionList();
+  await loadSessions();
+}
+const PJ = { id: null, files: [], limits: null, moveSid: null, busy: false };
+function pjMsg(text, cls) { const el = $("#prjMsg"); el.textContent = text || ""; el.className = "spMsg" + (cls ? " " + cls : ""); }
+async function openProjectModal(id, opts = {}) {
+  PJ.id = id || null; PJ.files = []; PJ.moveSid = opts.moveSid || null;
+  pjMsg("");
+  $("#projTitle").textContent = id ? t("proj.editTitle") : t("proj.newTitle");
+  $("#prjName").value = ""; $("#prjDesc").value = ""; $("#prjInstr").value = "";
+  $("#prjDelete").classList.toggle("hidden", !id);
+  if (id) {
+    try {
+      const r = await S.getProject(id);
+      $("#prjName").value = r.project.name || "";
+      $("#prjDesc").value = r.project.description || "";
+      $("#prjInstr").value = r.project.instructions || "";
+      PJ.files = r.files || []; PJ.limits = r.limits || PJ.limits; PJ.folder = r.project.folder || "";
+    } catch (e) { alert(t("proj.loadFailed", { msg: e.message })); return; }
+  }
+  renderProjectFiles();
+  $("#projBg").classList.add("show");
+  $("#prjName").focus();
+}
+function closeProjectModal() { $("#projBg").classList.remove("show"); PJ.moveSid = null; }
+function projLimits() {
+  if (state.mode === "browser") return (PJ.limits && PJ.limits.browser) || state.modeInfo?.projects?.browser || { file_max: 65536, total_max: 262144, max_files: 20 };
+  return PJ.limits || state.projLimits || state.modeInfo?.projects || { file_max: 2097152, total_max: 20971520, max_files: 100 };
+}
+function renderProjectFiles() {
+  const box = $("#prjFiles"), lim = projLimits();
+  $("#prjUploadBtn").disabled = !PJ.id;
+  if (!PJ.id) {
+    box.innerHTML = `<div class="spEmpty">${esc(t("proj.saveFirst"))}</div>`;
+    $("#prjUsage").textContent = ""; $("#prjHint").textContent = "";
+    return;
+  }
+  const used = PJ.files.reduce((a, f) => a + (f.size || 0), 0);
+  $("#prjUsage").textContent = t("proj.usage", { used: fmtBytes(used), total: fmtBytes(lim.total_max), n: PJ.files.length });
+  $("#prjHint").textContent = state.mode === "browser"
+    ? t("proj.filesHintBrowser", { file: fmtBytes(lim.file_max), total: fmtBytes(lim.total_max), n: lim.max_files })
+    : t("proj.filesHint", { file: fmtBytes(lim.file_max), total: fmtBytes(lim.total_max), n: lim.max_files, dir: (PJ.folder ? PJ.folder + "/" : "") + "knowledge" });
+  if (!PJ.files.length) { box.innerHTML = `<div class="spEmpty">${esc(t("proj.noFiles"))}</div>`; return; }
+  box.innerHTML = PJ.files.map((f, i) => `<div class="pf" data-i="${i}"><span>📄</span><span class="n" title="${esc(f.name)}">${esc(f.name)}</span>`
+    + `<span class="tag">${esc(f.inline === false ? t("proj.onDemand") : t("proj.inCtx"))}</span><span class="s">${esc(fmtBytes(f.size))}</span>`
+    + `<button class="x" type="button" data-i="${i}" title="${esc(t("proj.removeFile"))}" aria-label="${esc(t("proj.removeFile"))}">✕</button></div>`).join("");
+}
+async function refreshProjectFiles() {
+  if (!PJ.id) return;
+  try { const r = await S.getProject(PJ.id); PJ.files = r.files || []; PJ.limits = r.limits || PJ.limits; PJ.folder = r.project.folder || ""; } catch { /* keep */ }
+  renderProjectFiles();
+}
+async function uploadProjectFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length || !PJ.id || PJ.busy) return;
+  PJ.busy = true;
+  pjMsg(t("proj.uploading", { n: files.length }));
+  try {
+    const r = await S.uploadProjectFiles(PJ.id, files);
+    const errs = (r.errors || []).map((e) => e.error);
+    pjMsg([t("proj.uploaded", { n: (r.files || []).length }), ...errs].join("\n"), errs.length ? "warn" : "ok");
+  } catch (e) { pjMsg(e.message, "err"); }
+  finally { PJ.busy = false; }
+  await refreshProjectFiles();
+  loadProjects();
+}
+$("#prjUploadBtn").onclick = () => $("#prjFileInput").click();
+$("#prjFileInput").onchange = (e) => { uploadProjectFiles(e.target.files); e.target.value = ""; };
+$("#prjFiles").addEventListener("click", async (e) => {
+  const x = e.target.closest("button.x");
+  if (!x) return;
+  const f = PJ.files[+x.dataset.i];
+  if (!f || !confirm(t("proj.delFile", { name: f.name }))) return;
+  try { await S.deleteProjectFile(PJ.id, f.name); pjMsg(""); } catch (err) { pjMsg(err.message, "err"); }
+  await refreshProjectFiles();
+  loadProjects();
+});
+$("#prjFiles").addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); if (PJ.id) $("#prjFiles").classList.add("drag"); });
+$("#prjFiles").addEventListener("dragleave", () => $("#prjFiles").classList.remove("drag"));
+$("#prjFiles").addEventListener("drop", (e) => {
+  e.preventDefault(); e.stopPropagation();
+  $("#prjFiles").classList.remove("drag");
+  uploadProjectFiles(e.dataTransfer?.files);
+});
+$("#projBg").addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); });
+$("#projBg").addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
+$("#prjSave").onclick = async () => {
+  const name = $("#prjName").value.replace(/\s+/g, " ").trim();
+  if (!name) { pjMsg(t("proj.nameReq"), "err"); $("#prjName").focus(); return; }
+  const body = { name, description: $("#prjDesc").value.trim(), instructions: $("#prjInstr").value };
+  const wasNew = !PJ.id;
+  let p;
+  try { p = await S.saveProject(body, PJ.id); }
+  catch (e) { pjMsg(t("proj.saveFailed", { msg: e.message }), "err"); return; }
+  if (wasNew) {
+    PJ.id = p.id; PJ.folder = p.folder || ""; PJ.files = [];
+    const moveSid = PJ.moveSid;
+    PJ.moveSid = null;
+    if (moveSid) {
+      const s = state.sessions.find((x) => x.id === moveSid) || { id: moveSid };
+      await moveChat(s, p.id);
+    } else if (!state.streaming) {
+      setCurrentProject(p.id);
+      await loadProjects();
+      newSession();
+    }
+    await loadProjects();
+    $("#projTitle").textContent = t("proj.editTitle");
+    $("#prjDelete").classList.remove("hidden");
+    renderProjectFiles();
+    pjMsg(t("proj.created"), "ok");
+    return;
+  }
+  closeProjectModal();
+  await loadProjects();
+};
+$("#prjCancel").onclick = closeProjectModal;
+$("#projBg").onclick = (e) => { if (e.target.id === "projBg") closeProjectModal(); };
+$("#prjDelete").onclick = async () => {
+  if (!PJ.id) return;
+  const name = $("#prjName").value || (projById(PJ.id) || {}).name || "";
+  const extra = state.mode === "server" && PJ.folder ? "\n" + t("proj.keptFiles", { dir: PJ.folder + "/knowledge" }) : "";
+  if (!confirm(t("proj.confirmDel", { name }) + extra)) return;
+  try { await S.deleteProject(PJ.id); } catch (e) { pjMsg(e.message, "err"); return; }
+  const was = PJ.id;
+  closeProjectModal();
+  if (state.currentProjectId === was) setCurrentProject("");
+  await loadProjects();
+  await loadSessions();
+  syncProjBadge();
+};
+
 /* ================= Sessions ================= */
 async function loadSessions() {
   if (!state.currentAgentId) return;
   state.sessions = await S.listSessions(state.currentAgentId);
   renderSessionList();
+  syncProjBadge();
 }
 function sessGroupOf(iso) {
   const d = new Date(iso || 0);
@@ -2888,7 +3340,9 @@ function sessRow(s) {
   const div = document.createElement("div");
   div.className = "sess-item" + (s.id === state.currentSessionId ? " active" : "") + (s.pinned ? " pinned" : "");
   div.dataset.sid = s.id;
+  const sp = !state.currentProjectId && s.project_id ? projById(s.project_id) : null;
   div.innerHTML = `<span>${esc(curAgent()?.avatar || "💬")}</span><span class="t">${esc(s.title || t("chat.untitled"))}</span>`
+    + (sp ? `<span class="ptag" title="${esc(t("proj.tag", { name: sp.name }))}">📁</span>` : "")
     + (s.pinned ? `<span class="pin" title="${esc(t("side.pinned"))}">📌</span>` : "")
     + `<span class="more" role="button" tabindex="0" aria-haspopup="menu" title="${esc(t("side.more"))}" aria-label="${esc(t("side.more"))}">⋯</span>`;
   div.onclick = (e) => {
@@ -2907,11 +3361,14 @@ function renderSessionList() {
   const box = $("#sessionList");
   if (!box) return;
   const q = ($("#sessSearch")?.value || "").trim().toLowerCase();
-  if (!state.sessions.length) {
+  const all = state.sessions;
+  const pf = state.currentProjectId;
+  const scoped = pf ? all.filter((s) => (s.project_id || "") === pf) : all;
+  if (!scoped.length) {
     box.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:12px;text-align:center">${t("side.noChats")}</div>`;
     return;
   }
-  const list = q ? state.sessions.filter((s) => (s.title || t("chat.untitled")).toLowerCase().includes(q)) : state.sessions;
+  const list = q ? scoped.filter((s) => (s.title || t("chat.untitled")).toLowerCase().includes(q)) : scoped;
   box.innerHTML = "";
   if (!list.length) {
     box.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:12px;text-align:center">${esc(t("side.noMatch"))}</div>`;
@@ -2940,7 +3397,8 @@ function openSessMenu(s, anchor) {
   m.id = "sessMenu";
   m.dataset.sid = s.id;
   m.setAttribute("role", "menu");
-  const items = [["rename", "✏️ " + t("side.rename")], ["pin", s.pinned ? "📍 " + t("side.unpin") : "📌 " + t("side.pin")], "-",
+  const items = [["rename", "✏️ " + t("side.rename")], ["pin", s.pinned ? "📍 " + t("side.unpin") : "📌 " + t("side.pin")],
+    ["move", "📁 " + t("proj.moveTo")], "-",
     ["md", "⬇ " + t("side.exportMd")], ["json", "⬇ " + t("side.exportJson")], "-", ["del", "🗑 " + t("common.delete"), "danger"]];
   m.innerHTML = items.map((it) => (it === "-" ? "<hr>" : `<button role="menuitem" data-a="${it[0]}" class="${it[2] || ""}">${esc(it[1])}</button>`)).join("");
   document.body.appendChild(m);
@@ -2953,6 +3411,7 @@ function openSessMenu(s, anchor) {
     const b = e.target.closest("button");
     if (!b) return;
     e.stopPropagation();
+    if (b.dataset.a === "move") { renderMoveMenu(m, s); return; }
     closeSessMenu();
     sessAction(b.dataset.a, s);
   };
@@ -2965,8 +3424,19 @@ function openSessMenu(s, anchor) {
 }
 document.addEventListener("click", (e) => { if ($("#sessMenu") && !e.target.closest("#sessMenu")) closeSessMenu(); });
 $("#sessionList").addEventListener("scroll", closeSessMenu);
+function renderMoveMenu(m, s) {
+  const cur = s.project_id || "";
+  const btn = (a, label, on) => `<button role="menuitem" data-a="${esc(a)}"${on ? ' aria-checked="true"' : ""}>${on ? "✓ " : ""}${esc(label)}</button>`;
+  m.innerHTML = `<div class="mhead">${esc(t("proj.moveTo"))}</div>`
+    + btn("mv:", t("proj.none"), !cur)
+    + state.projects.map((p) => btn("mv:" + p.id, "📁 " + p.name, cur === p.id)).join("")
+    + "<hr>" + btn("mvnew", t("proj.newEllipsis"), false);
+  m.querySelector("button")?.focus();
+}
 async function sessAction(a, s) {
   const row = $$("#sessionList .sess-item").find((x) => x.dataset.sid === s.id);
+  if (a.startsWith("mv:")) return moveChat(s, a.slice(3));
+  if (a === "mvnew") return openProjectModal(null, { moveSid: s.id });
   if (a === "rename") return startRename(s, row);
   if (a === "pin") {
     try { await S.pinSession(s.id, !s.pinned); s.pinned = s.pinned ? 0 : 1; }
@@ -3090,7 +3560,9 @@ function newSession() {
   hideSlash();
   artReset();
   closeDrawer();
-  $("#input").placeholder = t("composer.ph");
+  const np = projById(state.currentProjectId);
+  $("#input").placeholder = np ? t("proj.inputPh", { name: np.name }) : t("composer.ph");
+  syncProjBadge();
   showPerm(agentDefaultPerm());
   showModel(null, null);
   state.todos = [];
@@ -3104,6 +3576,7 @@ async function openSession(id) {
   state.prePlanMode = null;
   const s = state.sessions.find((x) => x.id === id) || {};
   $("#chatTitle").textContent = s.title || t("chat.defaultTitle");
+  syncProjBadge();
   showPerm(s.permission_mode || agentDefaultPerm());
   showModel(s.model_provider_id ?? s.provider_id, s.model);
   showMessages();
@@ -3566,10 +4039,15 @@ function cidQuery() { return state.mode === "browser" && state.clientId ? `?clie
 /* 檔案面板（2.4.0）：預設只列資料夾（收合），點資料夾才載入裡面的檔案；根目錄不放檔案，
    2.4.0 之前留在根目錄的舊檔放在虛擬群組「根目錄舊檔」，可一鍵移到資料夾。 */
 const FT = { open: new Set(), cache: {}, legacyOpen: false };
+function chatsDir() { return state.modeInfo?.dirs?.chats || "\u5c0d\u8a71"; }
+function projDir() { return state.modeInfo?.dirs?.projects || "\u5c08\u6848"; }
+function isConvPath(p) { const c = chatsDir() + "/"; return String(p || "").startsWith(c) && !String(p).slice(c.length).includes("/") && String(p).length > c.length; }
+function legacyDir() { return t("files.legacyDir", { proj: projDir() }); }
+function notesDir() { return t("v.notesDir", { proj: projDir() }); }
 function convTag(sid) { return sid ? "·" + String(sid).replace(/[^A-Za-z0-9]/g, "").slice(-8) : ""; }
 function isCurConvDir(path) {
   const t = convTag(state.currentSessionId);
-  return !!t && /^對話\/[^/]+$/.test(path) && path.endsWith(t);
+  return !!t && isConvPath(path) && path.endsWith(t);
 }
 async function curConvDir(create) {
   const sid = state.currentSessionId;
@@ -3599,13 +4077,13 @@ function ftFileRow(f, depth, legacy) {
 function ftDirRow(dd, depth) {
   const open = FT.open.has(dd.path);
   const cur = isCurConvDir(dd.path);
-  const top = depth === 0 && ["對話", "專案"].includes(dd.name);
-  const label = /^對話\/[^/]+$/.test(dd.path) ? dd.name.replace(/·[A-Za-z0-9]{1,8}$/, "")
-    : top ? (dd.name === "專案" ? t("files.dir.projects") : t("files.dir.chats")) : dd.name;
+  const top = depth === 0 && [chatsDir(), projDir()].includes(dd.name);
+  const label = isConvPath(dd.path) ? dd.name.replace(/·[A-Za-z0-9]{1,8}$/, "")
+    : top ? (dd.name === projDir() ? t("files.dir.projects") : t("files.dir.chats")) : dd.name;
   return `<div class="fileItem ftDir${open ? " open" : ""}${cur ? " cur" : ""}" style="--d:${depth}" data-dir="${esc(dd.path)}" tabindex="0">
     <span class="chev">›</span><span class="fic">${open ? "📂" : "📁"}</span><span class="dn" title="${esc(dd.path)}">${esc(label)}${cur ? `<span class="tag">${t("files.curChat")}</span>` : ""}</span>
     <span class="sz">${dd.items ? t("tc.items", { n: dd.items }) : t("files.emptyShort")}</span>
-    <span class="acts"><button class="ftAct" data-a="zip" title="${t("files.zipTitle")}">🗜</button>${top ? (dd.name === "專案" ? `<button class="ftAct" data-a="mk" title="${t("files.newProject")}">＋</button>` : "") : `<button class="ftAct" data-a="mk" title="${t("files.newSub")}">＋</button><button class="ftAct" data-a="ren" title="${t("files.rename")}">✎</button><span class="x" data-a="del" title="${t("files.delDir")}">✕</span>`}</span></div>`;
+    <span class="acts"><button class="ftAct" data-a="zip" title="${t("files.zipTitle")}">🗜</button>${top ? (dd.name === projDir() ? `<button class="ftAct" data-a="mk" title="${t("files.newProject")}">＋</button>` : "") : `<button class="ftAct" data-a="mk" title="${t("files.newSub")}">＋</button><button class="ftAct" data-a="ren" title="${t("files.rename")}">✎</button><span class="x" data-a="del" title="${t("files.delDir")}">✕</span>`}</span></div>`;
 }
 function ftRender(p, depth) {
   const d = FT.cache[p];
@@ -3654,10 +4132,10 @@ async function loadFiles() {
 }
 async function ftMoveTo(path, defDir) {
   const name = path.split("/").pop();
-  let dir = prompt(t("files.moveWhere", { name }), defDir || t("files.legacyDir"));
+  let dir = prompt(t("files.moveWhere", { name }), defDir || legacyDir());
   if (dir == null) return false;
   dir = dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  if (!dir || dir.split("/").includes("..")) { alert(t("files.enterDir", { dir: t("files.legacyDir") })); return false; }
+  if (!dir || dir.split("/").includes("..")) { alert(t("files.enterDir", { dir: legacyDir() })); return false; }
   await api(withCid(fileApiPath(path)), { method: "PATCH", body: J({ to: dir + "/" + name, client_id: state.clientId }) });
   FT.open.add(dir.split("/")[0]);
   return true;
@@ -3692,7 +4170,7 @@ async function ftAction(a, row) {
       await api(withCid(fileApiPath(p)), { method: "PATCH", body: J({ to, client_id: state.clientId }) });
       if (row.dataset.dir && FT.open.delete(p)) FT.open.add(to);
     } else if (a === "mk") {
-      const n = prompt(p === "專案" ? t("files.newProjectName") : t("files.newDirIn", { path: p }), "");
+      const n = prompt(p === projDir() ? t("files.newProjectName") : t("files.newDirIn", { path: p }), "");
       if (!n || !n.trim()) return;
       await api(withCid("/api/files/mkdir"), { method: "POST", body: J({ path: p + "/" + n.trim().replace(/^\/+/, ""), client_id: state.clientId }) });
       FT.open.add(p);
@@ -3700,13 +4178,13 @@ async function ftAction(a, row) {
       await ftZipDownload(p);
       return;
     } else if (a === "mv") {
-      if (!(await ftMoveTo(p, (await curConvDir(false)) || t("files.legacyDir")))) return;
+      if (!(await ftMoveTo(p, (await curConvDir(false)) || legacyDir()))) return;
     } else if (a === "mvall") {
       const files = FT.cache[""]?.root_files || [];
-      let dir = prompt(t("files.moveAllWhere", { n: files.length }), t("files.legacyDir"));
+      let dir = prompt(t("files.moveAllWhere", { n: files.length }), legacyDir());
       if (dir == null) return;
       dir = dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-      if (!dir || dir.split("/").includes("..")) return alert(t("files.enterDir", { dir: t("files.legacyDir") }));
+      if (!dir || dir.split("/").includes("..")) return alert(t("files.enterDir", { dir: legacyDir() }));
       const bad = [];
       for (const f of files) {
         try { await api(withCid(fileApiPath(f.path)), { method: "PATCH", body: J({ to: dir + "/" + f.name, client_id: state.clientId }) }); }
@@ -3744,7 +4222,7 @@ async function uploadFiles(fileList) {
   if (state.clientId) fd.append("client_id", state.clientId);
   try {
     const r = await api("/api/files/upload", { method: "POST", body: fd });
-    if (sid && r.dir) { state.convDirs = state.convDirs || {}; state.convDirs[sid] = r.dir; FT.open.add("對話"); FT.open.add(r.dir); }
+    if (sid && r.dir) { state.convDirs = state.convDirs || {}; state.convDirs[sid] = r.dir; FT.open.add(chatsDir()); FT.open.add(r.dir); }
     else FT.open.add("uploads");
     const names = r.files.map((f) => "/" + f.path).join(t("common.listSep"));
     const input = $("#input");
@@ -4193,11 +4671,11 @@ function newFileInViewer() {
   if (!state.modeInfo?.workspace) return;
   if (V.open && !confirmDiscard()) return;
   const cd = state.currentSessionId && state.convDirs?.[state.currentSessionId];
-  let p = prompt(t("v.newPath"), (cd || t("v.notesDir")) + "/new.md");
+  let p = prompt(t("v.newPath"), (cd || notesDir()) + "/new.md");
   if (!p) return;
   p = p.trim().replace(/\\/g, "/").replace(/^\/+/, "");
   if (!p || p.endsWith("/") || p.split("/").includes("..")) return alert(t("v.badPath"));
-  if (!p.includes("/")) return alert(t("v.rootNoFiles", { example: t("v.notesDir") + "/" + p }));
+  if (!p.includes("/")) return alert(t("v.rootNoFiles", { example: notesDir() + "/" + p }));
   const name = p.split("/").pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
   const kind = { md: "markdown", markdown: "markdown", html: "html", htm: "html", svg: "svg", csv: "csv", tsv: "tsv", json: "json" }[ext] || "text";
   V.info = { path: p, name, ext, kind, size: 0, mtime: 0, editable: true, etag: null, eol: "lf", bom: false, limits: state.modeInfo.limits || {} };
@@ -5801,6 +6279,7 @@ document.addEventListener("keydown", (e) => {
   if (document.body.classList.contains("sideOpen")) { e.preventDefault(); return closeDrawer(); }
   if ($("#settingsBg").classList.contains("show")) return closeSettings();
   if ($("#modalBg").classList.contains("show")) return $("#modalBg").classList.remove("show");
+  if ($("#projBg").classList.contains("show")) return closeProjectModal();
   if (state.streaming) stopRun();
 });
 
@@ -5809,6 +6288,8 @@ document.addEventListener("keydown", (e) => {
   try {
     await initMode();
     await loadHealth();
+    try { state.currentProjectId = localStorage.getItem("kiteProject") || ""; } catch { /* ignore */ }
+    await loadProjects();
     await loadAgents();
     renderTodos();
     try { const d = await S.listProviders(); state.providers = d.providers || []; state.default = d.default || state.default; } catch { /* 忽略 */ }

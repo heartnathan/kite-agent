@@ -1,4 +1,4 @@
-"""執行控制：取消權杖（停止按鈕）、核准閘門（智能權限模式）與執行中任務登記表。"""
+"""Run control: cancel tokens (Stop button), approval gates (smart permission mode) and the registry of running tasks."""
 from __future__ import annotations
 
 import threading
@@ -6,7 +6,7 @@ import time
 
 
 class Cancelled(Exception):
-    """使用者按下停止。"""
+    """The user pressed Stop."""
 
 
 class CancelToken:
@@ -29,7 +29,7 @@ class CancelToken:
         return self._ev.wait(seconds)
 
     def register(self, fn) -> int:
-        """登記取消時要呼叫的函式（關閉連線、殺掉子行程…）。已取消則立刻呼叫。"""
+        """Register a function to call on cancel (close connections, kill child processes…). Called immediately if already cancelled."""
         with self._lock:
             self._n += 1
             hid = self._n
@@ -61,12 +61,12 @@ def _safe(fn):
 
 
 class ApprovalGate:
-    """智能權限模式的核准閘門。
+    """Approval gate for the smart permission mode.
 
-    工具執行緒呼叫 request() 後會阻塞等待（不設逾時），直到：
-      - 使用者在前端按「允許 / 拒絕」（POST /api/runs/{run_id}/approve → resolve()）
-      - 使用者按停止，或卡在等待核准且無人連著超過時限（RunRegistry.reap_orphans）→ CancelToken 取消 → 視為拒絕
-    remember=True 會記住這一類操作（本對話之後不再詢問），並呼叫 on_remember(category)。
+    A tool thread calling request() blocks (no timeout) until:
+      - the user presses Allow / Deny in the UI (POST /api/runs/{run_id}/approve → resolve())
+      - the user presses Stop, or the run waits for approval with nobody connected past the limit (RunRegistry.reap_orphans) → CancelToken cancelled → treated as denied
+    remember=True remembers this category of action (not asked again in this conversation) and calls on_remember(category).
     """
 
     def __init__(self, run_id: str, emit, cancel: "CancelToken", remembered=None,
@@ -103,7 +103,7 @@ class ApprovalGate:
                    "tool": tool, "arguments": arguments, "reason": reason,
                    "category": category, **extra})
         try:
-            ev.wait()          # 刻意不設逾時：等使用者決定（keepalive 由 SSE 層持續送出）
+            ev.wait()          # deliberately no timeout: wait for the user's decision (the SSE layer keeps sending keepalives)
         finally:
             self.cancel.unregister(hid)
             with self._lock:
@@ -122,7 +122,7 @@ class ApprovalGate:
             if item["remember"] and item["category"] not in self.remembered:
                 new_cat = item["category"]
                 self.remembered.add(new_cat)
-            if item["remember"]:      # 同類別、正在等待的其他呼叫一併允許
+            if item["remember"]:      # other waiting calls of the same category are allowed too
                 for k, it in self._pending.items():
                     if k != call_id and it["category"] == item["category"] and not it["event"].is_set():
                         it["allow"] = True
@@ -143,11 +143,11 @@ class ApprovalGate:
 
 
 class RunLog:
-    """一次執行的事件紀錄（可續傳）。
+    """Event log of one run (resumable).
 
-    每個事件依序編號（seq 從 1 開始），SSE 以 `id: <seq>` 送出。
-    用戶端斷線後可用 GET /api/runs/{run_id}/events?after=<seq>（或 Last-Event-ID）
-    從斷點接續，每個事件恰好收到一次。執行結束後紀錄保留一段時間（RUN_LOG_TTL）。
+    Every event is numbered in order (seq starts at 1) and sent over SSE as `id: <seq>`.
+    After a disconnect the client can resume with GET /api/runs/{run_id}/events?after=<seq> (or Last-Event-ID),
+    receiving every event exactly once. The log is kept for a while after the run ends (RUN_LOG_TTL).
     """
 
     def __init__(self, run_id: str, session_id: str | None = None):
@@ -160,8 +160,8 @@ class RunLog:
         self.created_at = time.time()
         self.finished_at: float | None = None
         self.subscribers = 0
-        self.detached_since: float | None = time.time()   # 沒有任何用戶端在看的起始時間
-        self.last_message_seq = 0                         # 最後一個 "message" 事件的 seq
+        self.detached_since: float | None = time.time()   # since when no client has been watching
+        self.last_message_seq = 0                         # seq of the last "message" event
 
     def append(self, ev: dict) -> int:
         with self._lock:
@@ -192,7 +192,7 @@ class RunLog:
             return len(self._events)
 
     def since(self, after: int) -> tuple[list[tuple[int, dict]], bool]:
-        """回傳 (seq > after 的事件, 是否已結束)；兩者取自同一個快照。"""
+        """Return (events with seq > after, finished?); both from the same snapshot."""
         after = max(0, int(after or 0))
         with self._lock:
             items = [(i + 1, e) for i, e in enumerate(self._events[after:], start=after)]
@@ -213,10 +213,10 @@ class RunLog:
 
 
 class RunRegistry:
-    """run_id → CancelToken（與核准閘門、事件紀錄），供 /api/runs/{id}/cancel、/approve、/events 使用。
+    """run_id → CancelToken (plus approval gate and event log), used by /api/runs/{id}/cancel, /approve and /events.
 
-    _runs / _gates 只含「執行中」的任務；_logs 另外保留已結束任務的事件紀錄（供續傳），
-    超過 log_ttl 秒或超過 max_logs 筆就清掉。
+    _runs / _gates hold only running tasks; _logs also keeps the event logs of finished tasks (for resuming),
+    dropped after log_ttl seconds or beyond max_logs entries.
     """
 
     def __init__(self, log_ttl: float = 900.0, max_logs: int = 300):
@@ -231,7 +231,7 @@ class RunRegistry:
         self._reaper: threading.Thread | None = None
 
     def start_reaper(self, interval: float = 0.5):
-        """背景清理：取消無人看管的核准等待、清掉過期的事件紀錄。"""
+        """Background cleanup: cancel unattended approval waits and drop expired event logs."""
         with self._lock:
             if self._reaper is not None:
                 return
@@ -278,7 +278,7 @@ class RunRegistry:
             return run_id in self._runs or run_id in self._logs
 
     def remove(self, run_id: str):
-        """任務結束：不再可取消 / 核准；事件紀錄保留供續傳。"""
+        """Run finished: no longer cancellable / approvable; the event log is kept for resuming."""
         with self._lock:
             self._runs.pop(run_id, None)
             self._gates.pop(run_id, None)
@@ -317,10 +317,10 @@ class RunRegistry:
                 self._logs.pop(rid, None)
 
     def reap_orphans(self, grace: float) -> list[str]:
-        """等待核准、但超過 grace 秒沒有任何用戶端連著的任務 → 取消（等待中的核准視為拒絕）。
+        """Cancel runs waiting for approval with no client connected for more than grace seconds (the pending approval counts as denied).
 
-        執行中（呼叫 LLM、跑工具）的任務即使沒人在看也會繼續跑完；只有卡在等人核准的才收掉，
-        避免分頁關掉後任務永遠掛著。"""
+        Runs that are working (calling the LLM, running tools) finish even when nobody is watching; only runs stuck waiting for a person are stopped,
+        so a task never hangs forever after its tab is closed."""
         if grace is None or grace < 0:
             return []
         now = time.time()
@@ -342,7 +342,7 @@ RUNS = RunRegistry()
 
 
 def run_cancellable(fn, cancel: "CancelToken | None"):
-    """在背景執行緒跑會阻塞的呼叫；取消時立刻返回（不必等網路讀取結束）。"""
+    """Run a blocking call in a background thread; return immediately on cancel (without waiting for the network read to finish)."""
     if cancel is None:
         return fn()
     cancel.raise_if()
@@ -367,7 +367,7 @@ def run_cancellable(fn, cancel: "CancelToken | None"):
 
 
 def iter_cancellable(make_iter, cancel: "CancelToken | None"):
-    """把會阻塞的生成器（例如 LLM 串流）放到背景執行緒；取消時立刻停止迭代。"""
+    """Run a blocking generator (e.g. an LLM stream) in a background thread; stop iterating immediately on cancel."""
     if cancel is None:
         yield from make_iter()
         return
