@@ -114,6 +114,8 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 - **`read_file`** 以 `cat -n` 格式附行號（行號不屬於檔案內容）。
 - **思考過程**：模型串流的推理內容（`reasoning_content`、`reasoning`、thinking 區塊）顯示在可折疊的「思考」區塊，不寫入歷史。
 - **聊天介面**：每則訊息可複製、可編輯後重送自己的訊息、可重新產生最後一則回覆、工具呼叫可折疊成一行摘要、程式碼區塊含語言標籤／高亮／複製、淺色／深色／跟隨系統主題、側欄對話搜尋與依日期分組。
+- **Artifacts 側欄**（v2.8）：agent 建立或修改的檔案（html、svg、md、csv、json、程式碼、圖片）會在回覆中顯示為標籤，並在可調寬度的右側面板開啟（預覽／原始碼／編輯、複製、下載），可切換本對話的其他產出與先前版本。寬螢幕執行中會自動開啟。
+- **對話選單**（v2.8）：重新命名、置頂／取消置頂（置頂對話排最上）、匯出 Markdown 或 JSON（`GET /api/sessions/{id}/export?format=md|json`）、刪除。手機上側欄為抽屜、Artifacts 面板全螢幕。
 - **斜線指令**：`/new`、`/clear`、`/compact [重點]`、`/plan`、`/model`、`/help`。
 - **快捷鍵**：Enter 送出、Shift+Enter 換行、Esc 停止、Ctrl/Cmd+K 搜尋對話、Ctrl/Cmd+Shift+O 新對話。
 - 新端點：`POST /api/sessions/{id}/truncate`（`{"user_index": n}`）、`POST /api/sessions/{id}/compact`（`{"instructions": "..."}`）。

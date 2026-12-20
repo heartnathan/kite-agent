@@ -456,7 +456,7 @@ try:
     mcp_client.clean_headers({"Authorization": "Bearer 中文"})
     ok = False
 except mcp_client.MCPError as e:
-    ok = "非 ASCII" in str(e)
+    ok = "non-ASCII" in str(e)
 check("標頭值含非 ASCII 字元給出清楚錯誤", ok)
 check("網址修剪空白 / 零寬字元、保留結尾斜線",
       mcp_client.validate_config({"name": "x", "url": " \u200bhttps://a.b/mcp/ \n"})["url"] == "https://a.b/mcp/")
@@ -496,8 +496,8 @@ try:
 except mcp_client.MCPError as e:
     msg = str(e)
 check("403 HTML 錯誤頁轉成純文字、含方法與網址",
-      msg.startswith("SSE HTTP 403（GET http://127.0.0.1") and "Your client does not have permission" in msg
-      and "<" not in msg and "認證" in msg, msg)
+      msg.startswith("SSE HTTP 403 (GET http://127.0.0.1") and "Your client does not have permission" in msg
+      and "<" not in msg and "auth" in msg, msg)
 
 # ---- 2.4.4：MCP 連線安全與穩定性（逐項回歸測試）----
 section("遠端 MCP 2.4.4")
@@ -535,7 +535,7 @@ check("關閉時 DELETE 不帶 Content-Type", _dels and "content-type" not in _d
 for _v, _ok in (("2025-06-18", True), ("2025-03-26", True), ("2024-11-05", True), ("1999-01-01", False), ("bogus", False)):
     _e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_URL + f"?ver={_v}", "headers": MCP_HDR}))
     check(f"協定版本 {_v} → {'接受' if _ok else '拒絕並中斷'}",
-          (_e is None) if _ok else (isinstance(_e, mcp_client.MCPProtocolError) and "協定版本" in str(_e)), _e)
+          (_e is None) if _ok else (isinstance(_e, mcp_client.MCPProtocolError) and "protocol version" in str(_e)), _e)
 
 # JSON-RPC id 以字串回傳（3）
 r = mcp_client.test_server({"name": "m", "url": MCP_URL + "?strid=1", "headers": MCP_HDR})
@@ -548,7 +548,7 @@ check("id 比對：數字 / 字串互通、None / bool 不誤配",
 mock_mcp.LOG.clear()
 _e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_BASE + "/xo/mcp",
                                                "headers": {**MCP_HDR, "X-Api-Key": "sekrit"}}))
-check("跨來源轉址預設拒絕（清楚的錯誤）", isinstance(_e, mcp_client.MCPRedirectError) and "不同來源" in str(_e), _e)
+check("跨來源轉址預設拒絕（清楚的錯誤）", isinstance(_e, mcp_client.MCPRedirectError) and "different origin" in str(_e), _e)
 check("跨來源轉址被拒時，新來源完全沒收到請求", not any(e["host"].startswith("localhost") for e in mock_mcp.LOG),
       [(e["host"], e["path"]) for e in mock_mcp.LOG])
 os.environ["KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT"] = "1"
@@ -583,7 +583,7 @@ for _q in ("hang", "wrongid"):
     _t0 = time.time()
     _e = _mcp_err(_c.list_tools)
     check(f"SSE {_q}：超過 KITE_MCP_REQUEST_TIMEOUT_SEC 就逾時（不會永遠卡住）",
-          isinstance(_e, mcp_client.MCPTimeout) and time.time() - _t0 < 4 and "逾時" in str(_e), (_e, time.time() - _t0))
+          isinstance(_e, mcp_client.MCPTimeout) and time.time() - _t0 < 4 and "timed out" in str(_e), (_e, time.time() - _t0))
     _c.close()
 os.environ.pop("KITE_MCP_REQUEST_TIMEOUT_SEC", None)
 check("KITE_MCP_REQUEST_TIMEOUT_SEC 預設 60 秒、0 = 不限", mcp_client.request_timeout_default() == 60.0)
@@ -645,10 +645,10 @@ check("close() 的 DELETE 經過轉址處理（不是直接 httpx.delete）",
 for _p in ("inf", "same"):
     r = mcp_client.test_server({"name": "m", "url": MCP_URL + f"?pages={_p}", "headers": MCP_HDR}, timeout=20)
     check(f"tools/list 分頁（{_p}）超過上限時回報「已截斷」而不是默默停止",
-          r["ok"] and r.get("truncated") is True and "截斷" in r.get("warning", ""), {k: r.get(k) for k in ("truncated", "warning")})
+          r["ok"] and r.get("truncated") is True and "truncated" in r.get("warning", ""), {k: r.get(k) for k in ("truncated", "warning")})
 _mgr = mcp_client.MCPManager([{"name": "pg", "url": MCP_URL + "?pages=same", "headers": MCP_HDR}], CancelToken())
 _mgr.discover()
-check("MCPManager 把截斷記在 warnings（agent 會顯示提示）", "截斷" in _mgr.warnings.get("pg", ""), _mgr.warnings)
+check("MCPManager 把截斷記在 warnings（agent 會顯示提示）", "truncated" in _mgr.warnings.get("pg", ""), _mgr.warnings)
 _mgr.close()
 _old_max = mcp_client._TOOL_CACHE_MAX
 mcp_client._TOOL_CACHE_MAX = 5
@@ -712,7 +712,7 @@ check("環境有 HTTP(S)_PROXY 時預設仍直連（不經 proxy），診斷列�
 os.environ["KITE_MCP_USE_ENV_PROXY"] = "1"
 _e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": MCP_URL, "headers": MCP_HDR}, timeout=5))
 check("KITE_MCP_USE_ENV_PROXY=1 才走環境 proxy（假 proxy → 連線失敗）",
-      isinstance(_e, mcp_client.MCPError) and "連線失敗" in str(_e) and _e.diagnostics["env_proxy_enabled"] is True, _e)
+      isinstance(_e, mcp_client.MCPError) and "connection failed" in str(_e) and _e.diagnostics["env_proxy_enabled"] is True, _e)
 os.environ.pop("KITE_MCP_USE_ENV_PROXY", None)
 for k, v in _saved.items():
     if v is None:
@@ -759,7 +759,7 @@ _public_only.ip_check = lambda ip: _ng.check_ip(ip, allow_private=False)
 _e = _mcp_err(lambda: mcp_client.test_server({"name": "m", "url": f"http://rebind.example:{MCP_PORT}/mcp",
                                                "headers": MCP_HDR}, url_check=_public_only, timeout=5))
 _ng.resolve_ips = _orig_resolve
-check("DNS rebinding：檢查時是公網 IP、連線時變 127.0.0.1 → MCP 連線被擋", _e is not None and "封鎖" in str(_e), _e)
+check("DNS rebinding：檢查時是公網 IP、連線時變 127.0.0.1 → MCP 連線被擋", _e is not None and "blocked" in str(_e), _e)
 
 import shutil, subprocess  # noqa: E401,E402
 if shutil.which("node"):
@@ -2742,6 +2742,94 @@ _ui = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
 check("index.html: claude-style UI hooks present",
       all(x in _ui for x in ('value="plan"', 'id="sessSearch"', 'id="slashMenu"', 'id="themeBtn"', "function enhanceCode",
                              'case "thinking"', 'case "plan"', "/truncate", "/compact", "kiteTheme")))
+
+# ---- v2.8: sidebar chat actions (rename / pin / export) + artifacts panel hooks ----
+section("UI 2.8: rename / pin / export chats")
+_before = web.db.get_session(_tsid)
+_r = c.patch(f"/api/sessions/{_tsid}", json={"title": "  Renamed   chat  "})
+_after = web.db.get_session(_tsid)
+check("rename: PATCH title normalizes whitespace and keeps updated_at", _r.status_code == 200
+      and _r.json()["session"]["title"] == "Renamed chat" and _after["updated_at"] == _before["updated_at"], (_r.text, _before, _after))
+check("rename: blank title rejected (400), too long 422, unknown session 404",
+      c.patch(f"/api/sessions/{_tsid}", json={"title": "   "}).status_code == 400
+      and c.patch(f"/api/sessions/{_tsid}", json={"title": "x" * 201}).status_code == 422
+      and c.patch("/api/sessions/se_nope", json={"title": "x"}).status_code == 404)
+_other = _ui_chat("ui-pin-other")
+_r = c.patch(f"/api/sessions/{_tsid}", json={"pinned": True})
+_lst = c.get("/api/sessions?agent_id=builtin").json()["sessions"]
+check("pin: PATCH pinned=true persists and sorts first", _r.status_code == 200 and _r.json()["session"]["pinned"] == 1
+      and _lst[0]["id"] == _tsid and any(x["id"] == _other for x in _lst), [(x["id"], x.get("pinned")) for x in _lst[:3]])
+check("pin: list without agent filter also puts pinned first", c.get("/api/sessions").json()["sessions"][0]["id"] == _tsid)
+c.patch(f"/api/sessions/{_tsid}", json={"pinned": False})
+check("unpin: pinned=false clears it", web.db.get_session(_tsid)["pinned"] == 0
+      and c.get("/api/sessions?agent_id=builtin").json()["sessions"][0]["id"] == _other)
+check("pin: bad type 422", c.patch(f"/api/sessions/{_tsid}", json={"pinned": "maybe"}).status_code == 422)
+_r = c.get(f"/api/sessions/{_tsid}/export?format=md")
+check("export md: markdown attachment with title, user turns and assistant",
+      _r.status_code == 200 and _r.headers["content-type"].startswith("text/markdown")
+      and "attachment" in _r.headers.get("content-disposition", "") and _r.text.startswith("# Renamed chat")
+      and "## User" in _r.text and "ui-first" in _r.text and "## Assistant" in _r.text, _r.text[:300])
+_r = c.get(f"/api/sessions/{_tsid}/export?format=md&lang=zh-Hant")
+check("export md: zh-Hant labels", _r.status_code == 200 and "## 使用者" in _r.text)
+_r = c.get(f"/api/sessions/{_tsid}/export?format=json")
+_j = _r.json() if _r.status_code == 200 else {}
+check("export json: session meta + OpenAI-format messages", _r.status_code == 200 and _j.get("kite_export") == 1
+      and _j["session"]["id"] == _tsid and _j["session"]["title"] == "Renamed chat" and _j["session"]["pinned"] is False
+      and [m["content"] for m in _j["messages"] if m["role"] == "user"][:1] == ["ui-first"]
+      and 'filename="Renamed_chat.json"' in _r.headers.get("content-disposition", ""), (_r.status_code, _r.headers.get("content-disposition")))
+c.patch(f"/api/sessions/{_tsid}", json={"title": "報告/草稿:1"})
+_cd = c.get(f"/api/sessions/{_tsid}/export?format=md").headers.get("content-disposition", "")
+check("export: unicode title → safe filename + RFC 5987 filename*", "filename*=UTF-8''" in _cd and "/" not in _cd.split("filename*=")[1]
+      and "%E5%A0%B1%E5%91%8A_%E8%8D%89%E7%A8%BF_1.md" in _cd, _cd)
+check("export: bad format 400, unknown session 404, needs login 401",
+      c.get(f"/api/sessions/{_tsid}/export?format=pdf").status_code == 400
+      and c.get("/api/sessions/se_nope/export").status_code == 404
+      and TestClient(web.app).get(f"/api/sessions/{_tsid}/export").status_code == 401)
+_md = web.session_markdown({"id": "s", "title": ""}, [
+    {"role": "user", "content": [{"type": "text", "text": "multi"}]},
+    {"role": "assistant", "content": None, "reasoning_content": "hmm",
+     "tool_calls": [{"id": "1", "function": {"name": "write_file", "arguments": "{\"path\": \"a.md\"}"}}]},
+    {"role": "tool", "tool_call_id": "1", "content": "x" * 3000},
+    {"role": "assistant", "content": "done"}])
+check("session_markdown: untitled, multimodal user, thinking, tool call + truncated result, one assistant heading",
+      _md.startswith("# Untitled chat") and "multi" in _md and "<summary>Thinking</summary>" in _md and "`write_file`" in _md
+      and " …" in _md and _md.count("## Assistant") == 1 and "done" in _md, _md[:400])
+_saved_env = {k: os.environ.get(k) for k in ("DATABASE_URL", "TURSO_AUTH_TOKEN", "LIBSQL_PATH")}
+try:
+    for _k in ("DATABASE_URL", "TURSO_AUTH_TOKEN"):
+        os.environ.pop(_k, None)
+    _old3 = os.path.join(TMP, "mig", "old3.db")
+    _cx = sqlite3.connect(_old3)
+    _cx.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, title TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    _cx.execute("INSERT INTO sessions VALUES ('se_old', 'builtin', 'old', 't', 't')")
+    _cx.commit()
+    _cx.close()
+    os.environ["LIBSQL_PATH"] = _old3
+    _odb3 = DB()
+    _p0 = _odb3.get_session("se_old").get("pinned")
+    _odb3.set_session_pinned("se_old", True)
+    _odb3.rename_session("se_old", "  new name ")
+    check("db migration: old sessions table gains pinned (default 0); rename keeps updated_at",
+          not _p0 and _odb3.get_session("se_old")["pinned"] == 1 and _odb3.get_session("se_old")["title"] == "new name"
+          and _odb3.get_session("se_old")["updated_at"] == "t", _odb3.get_session("se_old"))
+    _odb3.close()
+finally:
+    for _k, _v in _saved_env.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+_ui = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+check("index.html: artifacts panel + chat actions hooks present",
+      all(x in _ui for x in ('id="artifactPanel"', 'id="artResize"', 'id="artSel"', 'id="artVer"', "function artTrack",
+                             "kiteArtW", "function openSessMenu", "function startRename", "/export?format=", 'id="sideScrim"')))
+_con = open(os.path.join(ROOT, "static", "console.html"), encoding="utf-8").read()
+_css = _con[_con.index("<style>"):_con.index("</style>")]
+_css_noroot = _css[_css.index("}", _css.index(":root")) + 1:]
+check("console.html: no hard-coded colours outside the fallback palette", not re.search(r"#[0-9a-fA-F]{3,6}\b", _css_noroot),
+      re.findall(r".{20}#[0-9a-fA-F]{3,6}\b", _css_noroot))
+check("no forbidden character in UI files", all("\u7e41" not in open(os.path.join(ROOT, "static", f), encoding="utf-8").read()
+                                                 for f in ("index.html", "console.html", "login.html")))
 
 db_mod.TursoConnection = _real_turso
 for k in ("DATABASE_URL", "TURSO_AUTH_TOKEN", "KITE_PASSWORD"):

@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="c.pageTitle">Collaboration Hub · Kite Agent</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<meta name="theme-color" content="#0b0e14">
+<meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
 <style>
 :root {
-  --bg: #0b0e14; --panel: #11151f; --panel2: #161b28; --border: #232a3b;
-  --text: #e6e9f0; --muted: #8a93a8; --accent: #4f7cff; --accent2: #7c5cff;
-  --ok: #2fbf71; --err: #ff5d5d; --warn: #ffb020;
+  /* fallback only: /theme.css (linked below) supplies the light / dark palette */
+  --bg: #262624; --panel: #1f1e1d; --panel2: #30302e; --border: #3e3e3a;
+  --text: #ece9e0; --muted: #a3a199; --accent: #d97757; --accent2: #c96442;
+  --ok: #4caf7a; --err: #f07167; --warn: #e5a643; --on-accent: #ffffff;
   --mono: "SF Mono", "Cascadia Code", Consolas, monospace;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -18,12 +20,12 @@ html, body { height: 100%; }
 body { font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif;
   background: var(--bg); color: var(--text); display: flex; overflow: hidden; font-size: 14px; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: #2a3245; border-radius: 4px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 a { color: var(--accent); }
 .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   padding: 7px 12px; font-size: 13px; cursor: pointer; transition: .15s; white-space: nowrap; }
 .btn:hover { border-color: var(--accent); }
-.btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); border: none; color: #fff; }
+.btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); border: none; color: var(--on-accent); }
 .btn.danger { color: var(--err); }
 .btn.sm { padding: 4px 8px; font-size: 12px; border-radius: 6px; }
 .btn:disabled { opacity: .5; cursor: default; }
@@ -71,18 +73,19 @@ label { font-size: 12px; color: var(--muted); display: block; margin: 10px 0 4px
 .badge { font-size: 10.5px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); }
 .msg .bubble { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px;
   line-height: 1.6; word-wrap: break-word; overflow-wrap: anywhere; }
-.msg.user .bubble { background: #17223d; border-color: #24365f; }
-.msg.err .bubble { border-color: #5a2a2a; color: #ffb4b4; }
+.msg.user .bubble { background: var(--panel2); border-color: var(--border);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.msg.err .bubble { border-color: var(--err); color: var(--err); }
 .msg.sys { justify-content: center; } .msg.sys .bubble { background: transparent; border: none; color: var(--muted); font-size: 12px; text-align: center; }
 .bubble pre { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px;
   overflow-x: auto; font-family: var(--mono); font-size: 12.5px; margin: 6px 0; white-space: pre; }
 .bubble code { font-family: var(--mono); font-size: 12.5px; background: var(--bg); padding: 1px 4px; border-radius: 4px; }
 .bubble pre code { background: none; padding: 0; }
-.mention { color: #9db4ff; font-weight: 600; }
+.mention { color: var(--accent); font-weight: 600; }
 .live { opacity: .92; } .live .bubble { border-style: dashed; }
 .tools { font-size: 11.5px; color: var(--muted); margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
 .tools span { border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; }
-.approve { margin-top: 8px; border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; background: #2a2210; font-size: 12.5px; }
+.approve { margin-top: 8px; border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; background: var(--panel2); background: color-mix(in srgb, var(--warn) 12%, var(--panel)); font-size: 12.5px; }
 .approve .acts { display: flex; gap: 6px; margin-top: 6px; }
 #empty { margin: auto; text-align: center; color: var(--muted); max-width: 520px; line-height: 1.8; padding: 20px; }
 #empty h3 { color: var(--text); margin-bottom: 8px; }
@@ -106,9 +109,13 @@ label { font-size: 12px; color: var(--muted); display: block; margin: 10px 0 4px
 .card .d { font-size: 12px; color: var(--muted); margin-top: 4px; white-space: pre-wrap; max-height: 120px; overflow: auto; }
 .card .acts { display: flex; gap: 5px; margin-top: 6px; flex-wrap: wrap; }
 .st { font-size: 11px; padding: 1px 7px; border-radius: 10px; }
-.st.pending { background: #2a3245; } .st.running { background: #3a2f0f; color: var(--warn); }
-.st.waiting { background: #2b2346; color: #b9a6ff; } .st.done { background: #11331f; color: var(--ok); }
-.st.failed { background: #3a1616; color: var(--err); } .st.cancelled { background: #262a33; color: var(--muted); }
+.st { background: var(--panel2); border: 1px solid var(--border); }
+.st.pending { color: var(--muted); }
+.st.running { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, var(--panel)); }
+.st.waiting { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--panel)); }
+.st.done { color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, var(--panel)); }
+.st.failed { color: var(--err); background: color-mix(in srgb, var(--err) 15%, var(--panel)); }
+.st.cancelled { color: var(--muted); }
 .result { margin-top: 6px; font-size: 12.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
   padding: 7px 9px; max-height: 260px; overflow: auto; white-space: pre-wrap; }
 details summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-top: 4px; }
@@ -116,6 +123,7 @@ details summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-
 /* ---- 對話框 ---- */
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 50; }
 #modal.show { display: flex; }
+:root[data-theme="light"] #modal { background: rgba(20,20,19,.35); }
 #modalBox { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(560px, 94vw);
   max-height: 88vh; overflow-y: auto; padding: 18px 20px; }
 #modalBox h3 { font-size: 15px; margin-bottom: 4px; }

@@ -52,7 +52,7 @@ from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 if set(perm_mod.MODES) - set(getattr(db_mod, "PERMISSION_MODES", ())):
     db_mod.PERMISSION_MODES = tuple(dict.fromkeys((*getattr(db_mod, "PERMISSION_MODES", ()), *perm_mod.MODES)))
 
-VERSION = "2.7.0"
+VERSION = "2.8.0"
 mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定
@@ -590,6 +590,7 @@ class SessionPatch(BaseModel):
     clear_permission_allow: bool = False     # true = 清除「本對話都允許」的操作類別
     model: str | None = Field(None, max_length=200)          # 本對話的模型；"" = 改回跟隨全域預設
     provider_id: str | None = Field(None, max_length=100)
+    pinned: bool | None = None               # v2.8：釘選（側欄置頂）
 
 
 @app.patch("/api/sessions/{session_id}")
@@ -600,7 +601,12 @@ def update_session(session_id: str, body: SessionPatch):
     if body.permission_mode is not None and body.permission_mode not in perm_mod.MODES:
         raise HTTPException(400, f"Permission mode '{body.permission_mode}' is not supported by this server yet")
     if body.title is not None:
-        d.update_session_title(session_id, body.title)
+        title = re.sub(r"\s+", " ", body.title).strip()
+        if not title:
+            raise HTTPException(400, "Title cannot be empty")
+        d.rename_session(session_id, title)     # rename keeps the chat's place (no updated_at bump)
+    if body.pinned is not None:
+        d.set_session_pinned(session_id, body.pinned)
     if body.permission_mode is not None or body.clear_permission_allow:
         d.set_session_permission(session_id, mode=body.permission_mode,
                                  allow=[] if body.clear_permission_allow else None)
@@ -661,6 +667,93 @@ def list_messages(session_id: str):
             out.append({"id": m["id"], "role": m["role"], "content": m["content"],
                         "status": m.get("status"), "created_at": m.get("created_at")})
     return {"messages": out}
+
+
+# ---- v2.8: export a chat as Markdown or JSON (sidebar chat menu) ----
+_EXPORT_LABELS = {
+    "en": {"user": "User", "assistant": "Assistant", "tool": "Tool", "result": "Result",
+           "exported": "Exported from Kite", "untitled": "Untitled chat", "thinking": "Thinking"},
+    "zh-Hant": {"user": "使用者", "assistant": "助理", "tool": "工具", "result": "結果",
+                "exported": "從 Kite 匯出", "untitled": "未命名對話", "thinking": "思考過程"},
+}
+
+
+def _export_text(c) -> str:
+    if c is None:
+        return ""
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in c)
+    return json.dumps(c, ensure_ascii=False)
+
+
+def session_markdown(session: dict, messages: list[dict], lang: str = "en") -> str:
+    L = _EXPORT_LABELS.get(lang) or _EXPORT_LABELS["en"]
+    title = (session.get("title") or "").strip() or L["untitled"]
+    out = [f"# {title}", "", f"_{L['exported']} · {session.get('id', '')} · {session.get('updated_at') or ''}_", ""]
+    last = None
+    for m in messages:
+        role = m.get("role")
+        if role == "user":
+            out += [f"## {L['user']}", "", _export_text(m.get("content")).strip(), ""]
+            last = "user"
+        elif role == "assistant":
+            if last != "assistant":
+                out += [f"## {L['assistant']}", ""]
+            th = m.get("reasoning_content") or m.get("thinking")
+            if isinstance(th, str) and th.strip():
+                out += [f"<details><summary>{L['thinking']}</summary>", "", th.strip(), "", "</details>", ""]
+            txt = _export_text(m.get("content")).strip()
+            if txt:
+                out += [txt, ""]
+            for tc in m.get("tool_calls") or []:
+                fn = (tc or {}).get("function") or {}
+                args = fn.get("arguments") or ""
+                if not isinstance(args, str):
+                    args = json.dumps(args, ensure_ascii=False)
+                if len(args) > 2000:
+                    args = args[:2000] + " …"
+                out += [f"> **{L['tool']}:** `{fn.get('name', '?')}`", "", "```json", args, "```", ""]
+            last = "assistant"
+        elif role == "tool":
+            res = _export_text(m.get("content"))
+            if len(res) > 2000:
+                res = res[:2000] + " …"
+            out += [f"<details><summary>{L['result']}</summary>", "", "```", res, "```", "", "</details>", ""]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def _export_filename(title: str, ext: str) -> str:
+    base = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (title or "").strip())[:80].strip(" ._") or "kite-chat"
+    return f"{base}.{ext}"
+
+
+@app.get("/api/sessions/{session_id}/export")
+def export_session(session_id: str, format: str = "md", lang: str = "en"):
+    d = need_db()
+    s = d.get_session(session_id)
+    if not s:
+        raise HTTPException(404, "Session not found")
+    fmt = (format or "md").lower()
+    if fmt not in ("md", "markdown", "json"):
+        raise HTTPException(400, "format must be md or json")
+    msgs = db_history(d, session_id)
+    if fmt == "json":
+        meta = {k: s.get(k) for k in ("id", "agent_id", "title", "created_at", "updated_at", "permission_mode",
+                                       "model", "model_provider_id")}
+        meta["pinned"] = bool(s.get("pinned"))
+        body = json.dumps({"kite_export": 1, "session": meta, "messages": msgs}, ensure_ascii=False, indent=2)
+        ext, ctype = "json", "application/json; charset=utf-8"
+    else:
+        body = session_markdown(s, msgs, lang)
+        ext, ctype = "md", "text/markdown; charset=utf-8"
+    fname = _export_filename(s.get("title") or "", ext)
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", fname).strip("_") or f"kite-chat.{ext}"
+    from fastapi.responses import Response
+    return Response(body, media_type=ctype, headers={
+        "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(fname)}",
+        "X-Content-Type-Options": "nosniff"})
 
 
 @app.delete("/api/sessions/{session_id}")

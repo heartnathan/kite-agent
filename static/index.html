@@ -482,7 +482,7 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 #settingsPanel { width: min(760px, 95vw); }
 #modal { width: min(640px, 94vw); }
 @media (max-width: 1000px) { #sidePanel { position: fixed; right: 0; top: 0; bottom: 0; z-index: 30; } }
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   #sidebar { position: fixed; z-index: 40; height: 100%; transform: translateX(-100%); transition: .2s; }
   #sidebar.open { transform: none; }
   #messages, #composer { padding-left: 4%; padding-right: 4%; }
@@ -700,10 +700,60 @@ body.streaming .msgActs [data-a="regen"], body.streaming .msgActs [data-a="edit"
 #permBadge.plan { color: var(--accent); border-color: var(--accent); }
 #themeBtn { min-width: 38px; }
 @media (max-width: 760px) { #messages { padding: 16px 4% 8px; } #composer { padding: 6px 3% 10px; } }
+
+/* ================= v2.8: artifact side panel / chat actions / mobile ================= */
+#artifactPanel { width: 560px; min-width: 320px; max-width: 75vw; border-left: 1px solid var(--border); background: var(--panel);
+  display: flex; position: relative; flex-shrink: 0; }
+#artifactPanel.hidden { display: none; }
+#artResize { position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 5; touch-action: none; }
+#artResize:hover, body.artDrag #artResize { background: var(--accent); opacity: .5; }
+body.artDrag { user-select: none; cursor: col-resize; }
+body.artDrag iframe { pointer-events: none; }
+#artInner { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#artBar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--panel2); }
+#artBar.hidden { display: none; }
+#artBar select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px;
+  font-size: 12px; min-width: 0; font-family: inherit; }
+#artSel { flex: 1; } #artVer.hidden { display: none; }
+#artHost { flex: 1; min-height: 0; display: flex; }
+#artHost #viewer { width: 100%; height: 100%; border: none; border-radius: 0; background: var(--panel); }
+.artChip { display: flex; align-items: center; gap: 10px; margin: 8px 0; padding: 9px 12px; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--panel2); cursor: pointer; max-width: 420px; font-size: 13px; line-height: 1.35; }
+.artChip:hover { border-color: var(--accent); }
+.artChip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.artChip .aic { font-size: 20px; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; background: var(--bg);
+  border: 1px solid var(--border); flex-shrink: 0; }
+.artChip .anm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.artChip .ast { font-size: 11.5px; color: var(--muted); }
+.artChip .atx { min-width: 0; flex: 1; }
+.sess-item .pin { font-size: 11px; opacity: .75; }
+.sess-item .more { opacity: 0; padding: 0 4px; border-radius: 6px; font-size: 15px; line-height: 1; }
+.sess-item:hover .more, .sess-item.menuOpen .more, .sess-item.active .more { opacity: .75; }
+.sess-item .more:hover { background: var(--hover2); opacity: 1; }
+.sess-item input.ren { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--accent); border-radius: 6px;
+  padding: 3px 6px; font-size: 13px; font-family: inherit; outline: none; }
+#sessMenu { position: fixed; z-index: 90; background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 4px;
+  min-width: 190px; box-shadow: 0 8px 28px rgba(0,0,0,.25); }
+#sessMenu button { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--text); padding: 7px 10px;
+  border-radius: 7px; font-size: 13px; cursor: pointer; font-family: inherit; }
+#sessMenu button:hover { background: var(--hover2); }
+#sessMenu button.danger { color: var(--err); }
+#sessMenu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
+#sideScrim { display: none; }
+@media (hover: none) { .sess-item .more { opacity: .75; } }
+@media (max-width: 768px) {
+  #menuBtn { display: inline-block !important; }
+  #sideScrim { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 39; }
+  body.sideOpen #sideScrim { display: block; }
+  #artifactPanel { position: fixed; inset: 0; width: 100% !important; max-width: none; min-width: 0; z-index: 60; border: none; }
+  #artResize { display: none; }
+  .artChip { max-width: 100%; }
+}
 </style>
 </head>
 <body>
 
+<div id="sideScrim" aria-label="Close sidebar" data-i18n-aria-label="side.closeSidebar"></div>
 <aside id="sidebar">
   <div id="brand">
     <div class="logo">🪁</div>
@@ -778,6 +828,17 @@ body.streaming .msgActs [data-a="regen"], body.streaming .msgActs [data-a="edit"
         <div id="hint" data-i18n="composer.hint">Enter to send · Shift+Enter for a new line · ■ stops a running task · tool cards expand</div>
       </div>
     </div>
+    <aside id="artifactPanel" class="hidden" aria-label="Artifact" data-i18n-aria-label="art.panel">
+      <div id="artResize" role="separator" aria-orientation="vertical" title="Drag to resize" data-i18n-title="art.resize"></div>
+      <div id="artInner">
+        <div id="artBar" class="hidden">
+          <select id="artSel" title="Files from this chat" data-i18n-title="art.pick" aria-label="Files from this chat" data-i18n-aria-label="art.pick"></select>
+          <select id="artVer" class="hidden" title="Version" data-i18n-title="art.verPick" aria-label="Version" data-i18n-aria-label="art.verPick"></select>
+          <button class="btn sm" id="artCopy" title="Copy contents" data-i18n-title="art.copy">⧉</button>
+        </div>
+        <div id="artHost"></div>
+      </div>
+    </aside>
     <aside id="sidePanel" class="hidden">
       <div class="sideSec">
         <h4><span data-i18n="todo.title">📝 To-do list</span> <span class="sp" id="todoCount"></span></h4>
@@ -1481,6 +1542,37 @@ I18N["zh-Hant"] = {
   "tg.fetch": "擷取 {n} 個網頁",
   "tg.explore": "瀏覽檔案",
   "tool.exit_plan_mode": "提出計畫",
+  "art.created": "已建立",
+  "art.updated": "已更新",
+  "art.open": "在側邊面板開啟",
+  "art.panel": "成品",
+  "art.resize": "拖曳調整寬度",
+  "art.copy": "複製內容",
+  "art.pick": "本對話產生的檔案",
+  "art.verPick": "版本",
+  "art.version": "第 {n} 版",
+  "art.latest": "第 {n} 版（最新）",
+  "art.oldVer": "正在檢視第 {n} 版（共 {total} 版，唯讀）。",
+  "art.showLatest": "顯示最新版",
+  "art.verLabel": "v{n}",
+  "side.pinned": "已釘選",
+  "side.more": "更多動作",
+  "side.rename": "重新命名",
+  "side.pin": "釘選",
+  "side.unpin": "取消釘選",
+  "side.exportMd": "匯出為 Markdown",
+  "side.exportJson": "匯出為 JSON",
+  "side.renameFailed": "重新命名失敗：{msg}",
+  "side.pinFailed": "無法更新釘選：{msg}",
+  "side.exportFailed": "匯出失敗：{msg}",
+  "side.closeSidebar": "關閉側欄",
+  "side.titleLabel": "對話標題",
+  "exp.user": "使用者",
+  "exp.assistant": "助理",
+  "exp.tool": "工具",
+  "exp.result": "結果",
+  "exp.exported": "從 Kite 匯出",
+  "exp.thinking": "思考過程",
 };
 /* i18n:zh-Hant:end */
 I18N.en = {
@@ -1947,6 +2039,37 @@ I18N.en = {
   "tg.fetch": "Fetched {n} pages",
   "tg.explore": "Explored files",
   "tool.exit_plan_mode": "Propose plan",
+  "art.created": "Created",
+  "art.updated": "Updated",
+  "art.open": "Open in the side panel",
+  "art.panel": "Artifact",
+  "art.resize": "Drag to resize",
+  "art.copy": "Copy contents",
+  "art.pick": "Files from this chat",
+  "art.verPick": "Version",
+  "art.version": "Version {n}",
+  "art.latest": "Version {n} (latest)",
+  "art.oldVer": "Viewing version {n} of {total} (read-only).",
+  "art.showLatest": "Show latest",
+  "art.verLabel": "v{n}",
+  "side.pinned": "Pinned",
+  "side.more": "More actions",
+  "side.rename": "Rename",
+  "side.pin": "Pin",
+  "side.unpin": "Unpin",
+  "side.exportMd": "Export as Markdown",
+  "side.exportJson": "Export as JSON",
+  "side.renameFailed": "Rename failed: {msg}",
+  "side.pinFailed": "Could not update the pin: {msg}",
+  "side.exportFailed": "Export failed: {msg}",
+  "side.closeSidebar": "Close sidebar",
+  "side.titleLabel": "Chat title",
+  "exp.user": "User",
+  "exp.assistant": "Assistant",
+  "exp.tool": "Tool",
+  "exp.result": "Result",
+  "exp.exported": "Exported from Kite",
+  "exp.thinking": "Thinking",
 };
 const I18N_LANGS = ["zh-Hant", "en"];
 function detectLang() {
@@ -2259,6 +2382,14 @@ const ServerStore = {
   async deleteAgent(id) { await api(`/api/agents/${id}`, { method: "DELETE" }); },
   async listSessions(agentId) { return (await api(`/api/sessions?agent_id=${encodeURIComponent(agentId)}`)).sessions; },
   async deleteSession(id) { await api(`/api/sessions/${id}`, { method: "DELETE" }); },
+  async renameSession(id, title) { await api(`/api/sessions/${encodeURIComponent(id)}`, { method: "PATCH", body: J({ title }) }); },
+  async pinSession(id, pinned) { await api(`/api/sessions/${encodeURIComponent(id)}`, { method: "PATCH", body: J({ pinned: !!pinned }) }); },
+  async exportSession(id, fmt) {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/export?format=${encodeURIComponent(fmt)}&lang=${encodeURIComponent(LANG)}`);
+    if (r.status === 401) { location.href = "/login"; throw new Error(t("common.loginRequired")); }
+    if (!r.ok) throw new Error(r.statusText || String(r.status));
+    return r.blob ? r.blob() : new Blob([await r.text()]);
+  },
   async getHistory(sid) { return api(`/api/sessions/${sid}/history`); },
   async listProviders() {
     const d = await api("/api/providers");
@@ -2364,7 +2495,21 @@ const BrowserStore = {
   },
   async listSessions(agentId) {
     return (await KV.get("sessions", [])).filter((s) => s.agent_id === agentId)
-      .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updated_at || "").localeCompare(a.updated_at || ""));
+  },
+  async _patchSession(id, patch) {
+    const ss = await KV.get("sessions", []);
+    const x = ss.find((y) => y.id === id);
+    if (!x) throw new Error(t("msg.notFound"));
+    Object.assign(x, patch);
+    await KV.set("sessions", ss);
+    return x;
+  },
+  async renameSession(id, title) { await this._patchSession(id, { title }); },
+  async pinSession(id, pinned) { await this._patchSession(id, { pinned: pinned ? 1 : 0 }); },
+  async exportSession(id, fmt) {
+    const s = (await KV.get("sessions", [])).find((x) => x.id === id) || { id };
+    return chatExportBlob(s, await KV.get("msgs:" + id, []), fmt);
   },
   async deleteSession(id) {
     await KV.set("sessions", (await KV.get("sessions", [])).filter((s) => s.id !== id));
@@ -2739,6 +2884,25 @@ function sessGroupOf(iso) {
   if (d >= start - 29 * day) return "side.month";
   return "side.older";
 }
+function sessRow(s) {
+  const div = document.createElement("div");
+  div.className = "sess-item" + (s.id === state.currentSessionId ? " active" : "") + (s.pinned ? " pinned" : "");
+  div.dataset.sid = s.id;
+  div.innerHTML = `<span>${esc(curAgent()?.avatar || "💬")}</span><span class="t">${esc(s.title || t("chat.untitled"))}</span>`
+    + (s.pinned ? `<span class="pin" title="${esc(t("side.pinned"))}">📌</span>` : "")
+    + `<span class="more" role="button" tabindex="0" aria-haspopup="menu" title="${esc(t("side.more"))}" aria-label="${esc(t("side.more"))}">⋯</span>`;
+  div.onclick = (e) => {
+    if (div.querySelector("input.ren")) return;
+    const more = e.target.closest(".more");
+    if (more) { e.stopPropagation(); openSessMenu(s, more); return; }
+    if (!state.streaming) { openSession(s.id); closeDrawer(); }
+  };
+  div.querySelector(".t").ondblclick = (e) => { e.stopPropagation(); startRename(s, div); };
+  div.querySelector(".more").onkeydown = (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); openSessMenu(s, e.currentTarget); }
+  };
+  return div;
+}
 function renderSessionList() {
   const box = $("#sessionList");
   if (!box) return;
@@ -2753,34 +2917,166 @@ function renderSessionList() {
     box.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:12px;text-align:center">${esc(t("side.noMatch"))}</div>`;
     return;
   }
+  if (q) { for (const s of list) box.appendChild(sessRow(s)); return; }
+  const head = (key) => { const h = document.createElement("div"); h.className = "sessGroup"; h.textContent = t(key); box.appendChild(h); };
+  const pinned = list.filter((s) => s.pinned), rest = list.filter((s) => !s.pinned);
+  if (pinned.length) { head("side.pinned"); for (const s of pinned) box.appendChild(sessRow(s)); }
   let group = null;
-  for (const s of list) {
-    if (!q) {
-      const g = sessGroupOf(s.updated_at || s.created_at);
-      if (g !== group) {
-        group = g;
-        const h = document.createElement("div");
-        h.className = "sessGroup";
-        h.textContent = t(g);
-        box.appendChild(h);
-      }
-    }
-    const div = document.createElement("div");
-    div.className = "sess-item" + (s.id === state.currentSessionId ? " active" : "");
-    div.innerHTML = `<span>${esc(curAgent()?.avatar || "💬")}</span><span class="t">${esc(s.title || t("chat.untitled"))}</span><span class="del" title="${t("common.delete")}">×</span>`;
-    div.onclick = async (e) => {
-      if (e.target.classList.contains("del")) {
-        if (!confirm(t("chat.confirmDel", { title: s.title || t("chat.untitled") }))) return;
-        await S.deleteSession(s.id);
-        try { localStorage.removeItem(prePlanKey(s.id)); } catch { /* ignore */ }
-        if (state.currentSessionId === s.id) newSession();
-        loadSessions();
-        return;
-      }
-      if (!state.streaming) openSession(s.id);
-    };
-    box.appendChild(div);
+  for (const s of rest) {
+    const g = sessGroupOf(s.updated_at || s.created_at);
+    if (g !== group) { group = g; head(g); }
+    box.appendChild(sessRow(s));
   }
+}
+function closeSessMenu() {
+  $("#sessMenu")?.remove();
+  $$(".sess-item.menuOpen").forEach((x) => x.classList.remove("menuOpen"));
+}
+function openSessMenu(s, anchor) {
+  const had = $("#sessMenu")?.dataset.sid === s.id;
+  closeSessMenu();
+  if (had) return;
+  const m = document.createElement("div");
+  m.id = "sessMenu";
+  m.dataset.sid = s.id;
+  m.setAttribute("role", "menu");
+  const items = [["rename", "✏️ " + t("side.rename")], ["pin", s.pinned ? "📍 " + t("side.unpin") : "📌 " + t("side.pin")], "-",
+    ["md", "⬇ " + t("side.exportMd")], ["json", "⬇ " + t("side.exportJson")], "-", ["del", "🗑 " + t("common.delete"), "danger"]];
+  m.innerHTML = items.map((it) => (it === "-" ? "<hr>" : `<button role="menuitem" data-a="${it[0]}" class="${it[2] || ""}">${esc(it[1])}</button>`)).join("");
+  document.body.appendChild(m);
+  const row = anchor.closest(".sess-item");
+  row?.classList.add("menuOpen");
+  const r = anchor.getBoundingClientRect();
+  m.style.top = Math.max(8, Math.min(r.bottom + 4, window.innerHeight - (m.offsetHeight || 220) - 8)) + "px";
+  m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - (m.offsetWidth || 200) - 8)) + "px";
+  m.onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    e.stopPropagation();
+    closeSessMenu();
+    sessAction(b.dataset.a, s);
+  };
+  m.onkeydown = (e) => {
+    const bs = $$("button", m), i = bs.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); bs[(i + (e.key === "ArrowDown" ? 1 : bs.length - 1)) % bs.length].focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSessMenu(); anchor.focus?.(); }
+  };
+  m.querySelector("button")?.focus();
+}
+document.addEventListener("click", (e) => { if ($("#sessMenu") && !e.target.closest("#sessMenu")) closeSessMenu(); });
+$("#sessionList").addEventListener("scroll", closeSessMenu);
+async function sessAction(a, s) {
+  const row = $$("#sessionList .sess-item").find((x) => x.dataset.sid === s.id);
+  if (a === "rename") return startRename(s, row);
+  if (a === "pin") {
+    try { await S.pinSession(s.id, !s.pinned); s.pinned = s.pinned ? 0 : 1; }
+    catch (e) { alert(t("side.pinFailed", { msg: e.message })); return; }
+    renderSessionList();
+    return loadSessions();
+  }
+  if (a === "md" || a === "json") {
+    try { await exportChat(s, a); } catch (e) { alert(t("side.exportFailed", { msg: e.message })); }
+    return;
+  }
+  if (a === "del") {
+    if (!confirm(t("chat.confirmDel", { title: s.title || t("chat.untitled") }))) return;
+    await S.deleteSession(s.id);
+    try { localStorage.removeItem(prePlanKey(s.id)); } catch { /* ignore */ }
+    if (state.currentSessionId === s.id) newSession();
+    loadSessions();
+  }
+}
+function startRename(s, row) {
+  if (!row || row.querySelector("input.ren")) return;
+  const span = row.querySelector(".t");
+  const inp = document.createElement("input");
+  inp.className = "ren";
+  inp.value = s.title || "";
+  inp.maxLength = 200;
+  inp.setAttribute("aria-label", t("side.titleLabel"));
+  span.replaceWith(inp);
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const title = inp.value.replace(/\s+/g, " ").trim();
+    if (save && title && title !== (s.title || "")) {
+      try {
+        await S.renameSession(s.id, title);
+        s.title = title;
+        if (state.currentSessionId === s.id) $("#chatTitle").textContent = title;
+      } catch (e) { alert(t("side.renameFailed", { msg: e.message })); }
+    }
+    renderSessionList();
+  };
+  inp.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); finish(true); }
+    else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  };
+  inp.onblur = () => finish(true);
+  inp.onclick = (e) => e.stopPropagation();
+}
+function exportFileName(title, ext) {
+  const base = String(title || "").trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").slice(0, 80).replace(/^[\s._]+|[\s._]+$/g, "") || "kite-chat";
+  return base + "." + ext;
+}
+function downloadBlob(blob, name) {
+  let url;
+  try { url = URL.createObjectURL(blob); } catch { return false; }
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.style.display = "none";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 5000);
+  return true;
+}
+async function exportChat(s, fmt) {
+  const blob = await S.exportSession(s.id, fmt === "json" ? "json" : "md");
+  return downloadBlob(blob, exportFileName(s.title, fmt === "json" ? "json" : "md"));
+}
+function chatExportText(c) {
+  if (c == null) return "";
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" ? String(p.text ?? "") : String(p))).join("\n");
+  return JSON.stringify(c);
+}
+function chatMarkdown(s, msgs) {
+  const cut = (x) => (x.length > 2000 ? x.slice(0, 2000) + " …" : x);
+  const out = [`# ${(s.title || "").trim() || t("chat.untitled")}`, "", `_${t("exp.exported")} · ${s.id || ""} · ${s.updated_at || ""}_`, ""];
+  let last = null;
+  for (const m of msgs || []) {
+    if (m.role === "user") { out.push(`## ${t("exp.user")}`, "", chatExportText(m.content).trim(), ""); last = "user"; }
+    else if (m.role === "assistant") {
+      if (last !== "assistant") out.push(`## ${t("exp.assistant")}`, "");
+      const th = m.reasoning_content || m.thinking;
+      if (typeof th === "string" && th.trim()) out.push(`<details><summary>${t("exp.thinking")}</summary>`, "", th.trim(), "", "</details>", "");
+      const tx = chatExportText(m.content).trim();
+      if (tx) out.push(tx, "");
+      for (const tc of m.tool_calls || []) {
+        const fn = tc?.function || {};
+        let a = fn.arguments ?? "";
+        if (typeof a !== "string") a = JSON.stringify(a);
+        out.push(`> **${t("exp.tool")}:** \`${fn.name || "?"}\``, "", "```json", cut(a), "```", "");
+      }
+      last = "assistant";
+    } else if (m.role === "tool") {
+      out.push(`<details><summary>${t("exp.result")}</summary>`, "", "```", cut(chatExportText(m.content)), "```", "", "</details>", "");
+    }
+  }
+  return out.join("\n").replace(/\s+$/, "") + "\n";
+}
+function chatExportBlob(s, msgs, fmt) {
+  if (fmt === "json") {
+    const session = { id: s.id, agent_id: s.agent_id, title: s.title || "", created_at: s.created_at, updated_at: s.updated_at,
+      permission_mode: s.permission_mode, model: s.model || "", provider_id: s.provider_id || "", pinned: !!s.pinned };
+    return new Blob([JSON.stringify({ kite_export: 1, session, messages: msgs || [] }, null, 2)], { type: "application/json" });
+  }
+  return new Blob([chatMarkdown(s, msgs)], { type: "text/markdown" });
+}
+function closeDrawer() {
+  $("#sidebar").classList.remove("open");
+  document.body.classList.remove("sideOpen");
 }
 $("#sessSearch").addEventListener("input", renderSessionList);
 $("#sessSearch").addEventListener("keydown", (e) => {
@@ -2792,6 +3088,8 @@ function newSession() {
   state.currentSessionId = null;
   state.prePlanMode = null;
   hideSlash();
+  artReset();
+  closeDrawer();
   $("#input").placeholder = t("composer.ph");
   showPerm(agentDefaultPerm());
   showModel(null, null);
@@ -3055,7 +3353,9 @@ function tcResultView(name, output, ok) {
   return box;
 }
 function toolGroupFor(bubble) {
-  const last = bubble.lastElementChild;
+  let last = bubble.lastElementChild;
+  // artifact chips sit right after their tool group; later tool calls keep joining that group
+  if (last && last.classList.contains("artChips") && last.previousElementSibling?.classList.contains("tgroup")) last = last.previousElementSibling;
   if (last && last.classList.contains("tgroup")) return last;
   const g = document.createElement("div");
   g.className = "tgroup collapsed";
@@ -3150,6 +3450,7 @@ function setToolResult(card, output, ok, durationMs) {
   card.querySelector(".dur").textContent = ms != null ? fmtDur(ms) : "";
   card._output = output; card._ok = isOk; card._outBuilt = false;
   if (card.classList.contains("open")) buildOut(card);
+  artTrack(card, output, isOk);
   fileChipsFromResult(card, output, isOk);
 }
 function addSubEvent(card, ev) {
@@ -3217,6 +3518,7 @@ function setApprovalResult(card, ev) {
 function renderHistory(msgs) {
   const box = $("#messages");
   box.innerHTML = "";
+  artReset();
   let bubble = null, planArg = null;
   const cards = {}, plans = [];
   for (const m of msgs) {
@@ -3773,10 +4075,10 @@ function vHeader() {
   save.disabled = !V.dirty && !V.isNew;
   const dl = $("#vDownload");
   dl.classList.toggle("hidden", V.isNew);
-  dl.href = withCid(fileApiPath(i.path));
+  dl.href = V.oldVer != null && V.verUrl ? V.verUrl : withCid(fileApiPath(i.path));
   dl.setAttribute("download", i.name || "");
-  $("#vRename").classList.toggle("hidden", V.isNew);
-  $("#vDelete").classList.toggle("hidden", V.isNew);
+  $("#vRename").classList.toggle("hidden", V.isNew || V.oldVer != null);
+  $("#vDelete").classList.toggle("hidden", V.isNew || V.oldVer != null);
 }
 function vShow(tab) {
   const i = V.info, body = $("#vBody");
@@ -3864,8 +4166,8 @@ function confirmDiscard() {
 async function openViewer(path, opts = {}) {
   if (!state.modeInfo?.workspace) return false;
   if (V.open && !confirmDiscard()) return true;
-  V.dirty = false; V.isNew = false;
-  $("#viewerBg").classList.add("show");
+  V.dirty = false; V.isNew = false; V.oldVer = null;
+  viewerHost(opts.dock ?? (V.open && V.docked));
   V.open = true;
   $("#vName").textContent = path; $("#vMeta").textContent = t("common.loading"); $("#vTabs").innerHTML = "";
   $("#vBody").innerHTML = `<div class="vInfo">${t("common.loading")}</div>`;
@@ -3899,8 +4201,9 @@ function newFileInViewer() {
   const name = p.split("/").pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
   const kind = { md: "markdown", markdown: "markdown", html: "html", htm: "html", svg: "svg", csv: "csv", tsv: "tsv", json: "json" }[ext] || "text";
   V.info = { path: p, name, ext, kind, size: 0, mtime: 0, editable: true, etag: null, eol: "lf", bom: false, limits: state.modeInfo.limits || {} };
-  V.buf = ""; V.isNew = true; V.dirty = false; V.open = true;
-  $("#viewerBg").classList.add("show");
+  V.buf = ""; V.isNew = true; V.dirty = false; V.oldVer = null;
+  viewerHost(V.open && V.docked);
+  V.open = true;
   vNotice("");
   vShow("edit");
 }
@@ -3948,7 +4251,7 @@ function closeViewer() {
   if (!V.open) return;
   if (!confirmDiscard()) return;
   V.open = false; V.dirty = false; V.info = null; V.buf = "";
-  $("#viewerBg").classList.remove("show");
+  viewerHide();
   $("#vBody").innerHTML = "";    // 停止影音播放、卸載 iframe
 }
 async function renameViewer() {
@@ -4027,6 +4330,243 @@ function fileChipsFromResult(card, output, ok) {
   fileChip(card, p);
   if (!["read_file", "read_document", "file_info"].includes(name)) viewerFileChanged(p);
 }
+
+/* ================= v2.8: artifacts (claude.ai-style docked side panel) ================= */
+// Files the agent creates / edits in this chat (write_file, edit_file, multi_edit, insert_lines) become artifacts:
+// a chip in the assistant message plus a docked, resizable panel that reuses the file viewer (preview / source / edit).
+// Versions = successive write/edit calls; an older version is rebuilt from the tool arguments when possible.
+const ART_TOOLS = new Set(["write_file", "edit_file", "multi_edit", "insert_lines"]);
+const ART_EXT = /\.(html?|svg|md|markdown|csv|tsv|json|txt|py|js|mjs|cjs|ts|tsx|jsx|css|scss|less|java|go|rs|rb|php|c|h|cc|cpp|hpp|cs|swift|kt|sh|bash|zsh|ps1|sql|ya?ml|toml|xml|ini|lua|r|pl|vue|svelte|dart|scala|png|jpe?g|gif|webp|bmp|ico|avif)$/i;
+const ART = { list: [], map: {}, sid: null, userOpened: false };
+const ART_W_KEY = "kiteArtW";
+const MOBILE_W = 768;
+function isMobile() { return window.innerWidth <= MOBILE_W; }
+function artIcon(path) {
+  const e = (String(path).split(".").pop() || "").toLowerCase();
+  if (/^(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/.test(e)) return "🖼";
+  if (/^html?$/.test(e)) return "🌐";
+  if (/^(md|markdown|txt)$/.test(e)) return "📝";
+  if (/^(csv|tsv)$/.test(e)) return "📊";
+  if (e === "json") return "🧾";
+  return "&lt;/&gt;";
+}
+function artApplyEdit(text, o, n, all) {
+  if (text == null || !o) return null;
+  const i = text.indexOf(o);
+  if (i < 0) return null;
+  if (all) return text.split(o).join(n);
+  return text.slice(0, i) + n + text.slice(i + o.length);
+}
+function artInsertLines(cur, line, text) {
+  if (cur == null) return null;
+  text = String(text ?? "");
+  const lines = cur.match(/[^\n]*\n|[^\n]+$/g) || [];
+  const eol = cur.includes("\r\n") ? "\r\n" : "\n";
+  const ins = /[\n\r]$/.test(text) ? text : text + eol;
+  line = parseInt(line || 0, 10) || 0;
+  if (line <= 0 || line > lines.length) {
+    if (lines.length && !/[\n\r]$/.test(lines[lines.length - 1])) lines[lines.length - 1] += eol;
+    lines.push(ins);
+  } else lines.splice(line - 1, 0, ins);
+  return lines.join("");
+}
+function artNext(prev, name, a) {
+  try {
+    if (name === "write_file") {
+      if (typeof a.content !== "string") return null;
+      return a.append ? (prev == null ? null : prev + a.content) : a.content;
+    }
+    if (name === "edit_file") return artApplyEdit(prev, String(a.old_string ?? ""), String(a.new_string ?? ""), !!a.replace_all);
+    if (name === "multi_edit") {
+      let x = prev;
+      for (const e of Array.isArray(a.edits) ? a.edits : []) {
+        x = artApplyEdit(x, String(e?.old_string ?? ""), String(e?.new_string ?? ""), !!e?.replace_all);
+        if (x == null) return null;
+      }
+      return x;
+    }
+    if (name === "insert_lines") return artInsertLines(prev, a.line, a.text);
+  } catch { /* unknown shape: no content for this version */ }
+  return null;
+}
+function artTrack(card, output, ok) {
+  if (!card || ok === false || card._art || !ART_TOOLS.has(card.dataset.name || "")) return;
+  let j;
+  try { j = JSON.parse(output); } catch { return; }
+  if (!j || typeof j !== "object" || j.ok === false || typeof j.ws_path !== "string" || !ART_EXT.test(j.ws_path)) return;
+  card._art = true;
+  const path = j.ws_path, name = card.dataset.name, args = parseArgs(card._args) || {};
+  if (!ART.list.length) ART.sid = state.currentSessionId;
+  let a = ART.map[path];
+  const created = !a && name === "write_file" && !args.append;
+  if (!a) { a = ART.map[path] = { path, versions: [] }; ART.list.push(a); }
+  const prev = a.versions.length ? a.versions[a.versions.length - 1].content : null;
+  a.versions.push({ content: artNext(prev, name, args), tool: name });
+  artChip(card, a, created);
+  artSyncBar();
+  // auto-open the newest artifact of a live run, unless the user is looking at something they opened (or on a phone)
+  if (card.dataset.live && state.modeInfo?.workspace && !isMobile()) {
+    const busy = V.open && (!V.docked || ART.userOpened || V.dirty);
+    const showing = V.open && V.docked && V.info?.path === path && V.oldVer == null;   // viewerFileChanged reloads it
+    if (!busy && !showing) artOpen(path, null, false);
+  }
+}
+function artChip(card, a, created) {
+  const bubble = card.closest(".bubble");
+  if (!bubble) return;
+  let chip = $$(".artChip", bubble).find((c) => c.dataset.p === a.path);
+  if (!chip) {
+    const g = card.closest(".tgroup") || card;
+    let box = g.nextElementSibling;
+    if (!box || !box.classList.contains("artChips")) {
+      box = document.createElement("div");
+      box.className = "artChips";
+      g.after(box);
+    }
+    chip = document.createElement("div");
+    chip.className = "artChip";
+    chip.dataset.p = a.path;
+    chip.dataset.created = created ? "1" : "";
+    chip.setAttribute("role", "button");
+    chip.tabIndex = 0;
+    chip.title = t("art.open");
+    chip.innerHTML = `<span class="aic">${artIcon(a.path)}</span><span class="atx"><span class="anm"></span><span class="ast"></span></span>`;
+    chip.querySelector(".anm").textContent = a.path.split("/").pop();
+    const go = () => artOpen(a.path, null, true);
+    chip.onclick = go;
+    chip.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } };
+    box.appendChild(chip);
+  }
+  const n = a.versions.length;
+  chip.dataset.v = String(n);
+  chip.querySelector(".ast").textContent = (chip.dataset.created ? t("art.created") : t("art.updated"))
+    + (n > 1 ? " · " + t("art.verLabel", { n }) : "") + " · " + a.path;
+  chip.classList.toggle("on", !!(V.docked && V.info?.path === a.path));
+}
+function artMarkChips() {
+  const p = V.docked ? V.info?.path : null;
+  $$(".artChip").forEach((c) => c.classList.toggle("on", !!p && c.dataset.p === p));
+}
+function artSynthInfo(path) {
+  const name = String(path).split("/").pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  const kind = { md: "markdown", markdown: "markdown", html: "html", htm: "html", svg: "svg", csv: "csv", tsv: "tsv", json: "json" }[ext] || "text";
+  return { path, name, ext, kind, size: 0, mtime: Date.now() / 1000, editable: false, etag: null, eol: "lf", bom: false, limits: state.modeInfo?.limits || {} };
+}
+async function artOpen(path, ver, user) {
+  if (!state.modeInfo?.workspace || !path) return;
+  const a = ART.map[path];
+  const n = a ? a.versions.length : 0;
+  const old = !!a && ver != null && ver >= 0 && ver < n - 1 && a.versions[ver].content != null;
+  const here = V.open && V.docked && V.info?.path === path && !V.dirty;
+  if (!(old && here)) {
+    await openViewer(path, { dock: true });
+    if (V.dirty || !V.docked) return;       // the user kept unsaved edits elsewhere
+  }
+  ART.userOpened = !!user;
+  if (old) artShowOld(path, a, ver);
+  artSyncBar();
+  artMarkChips();
+}
+function artShowOld(path, a, ver) {
+  const base = V.info && V.info.path === path ? V.info : artSynthInfo(path);
+  V.info = { ...base, editable: false, truncated: false, size: a.versions[ver].content.length };
+  V.buf = a.versions[ver].content;
+  V.dirty = false; V.isNew = false; V.oldVer = ver;
+  try { if (V.verUrl) URL.revokeObjectURL(V.verUrl); V.verUrl = URL.createObjectURL(new Blob([V.buf], { type: "text/plain" })); } catch { V.verUrl = null; }
+  const box = vNotice(`${esc(t("art.oldVer", { n: ver + 1, total: a.versions.length }))} <button class="btn sm" data-a="latest">${esc(t("art.showLatest"))}</button>`);
+  $("button", box).onclick = () => artOpen(path, null, true);
+  const tabs = tabsFor(V.info).map((x) => x[0]);
+  vShow(tabs.includes(V.tab) ? V.tab : tabs[0]);
+}
+function artSyncBar() {
+  const bar = $("#artBar");
+  if (!bar) return;
+  const cur = V.docked && V.info ? V.info.path : null;
+  bar.classList.toggle("hidden", !V.docked);
+  const items = ART.list.map((a) => a.path);
+  if (cur && !items.includes(cur)) items.unshift(cur);
+  const label = (p) => { const k = p.lastIndexOf("/"); return k < 0 ? p : p.slice(k + 1) + " · " + p.slice(0, k); };
+  $("#artSel").innerHTML = items.map((p) => `<option value="${esc(p)}"${p === cur ? " selected" : ""}>${esc(label(p))}</option>`).join("");
+  const a = cur && ART.map[cur];
+  const n = a ? a.versions.length : 0;
+  const opts = [];
+  if (a) a.versions.forEach((v, i) => {
+    if (i === n - 1) opts.push([i, t("art.latest", { n: i + 1 })]);
+    else if (v.content != null) opts.push([i, t("art.version", { n: i + 1 })]);
+  });
+  const vs = $("#artVer");
+  vs.classList.toggle("hidden", opts.length < 2);
+  const curV = V.oldVer != null ? V.oldVer : n - 1;
+  vs.innerHTML = opts.reverse().map(([i, l]) => `<option value="${i}"${i === curV ? " selected" : ""}>${esc(l)}</option>`).join("");
+}
+function artReset() {
+  if (V.open && V.docked && ART.sid !== state.currentSessionId) closeViewer();
+  ART.list = []; ART.map = {}; ART.sid = state.currentSessionId;
+  if (!V.docked) ART.userOpened = false;
+  artSyncBar();
+}
+function viewerHost(dock) {
+  const v = $("#viewer");
+  if (dock) {
+    if (v.parentElement.id !== "artHost") $("#artHost").appendChild(v);
+    $("#viewerBg").classList.remove("show");
+    $("#artifactPanel").classList.remove("hidden");
+    artApplyWidth();
+  } else {
+    if (v.parentElement.id !== "viewerBg") $("#viewerBg").appendChild(v);
+    $("#artifactPanel").classList.add("hidden");
+    $("#viewerBg").classList.add("show");
+  }
+  v.setAttribute("aria-modal", dock ? "false" : "true");
+  V.docked = !!dock;
+  artSyncBar();
+  artMarkChips();
+}
+function viewerHide() {
+  $("#viewerBg").classList.remove("show");
+  $("#artifactPanel").classList.add("hidden");
+  V.docked = false; V.oldVer = null; ART.userOpened = false;
+  if (V.verUrl) { try { URL.revokeObjectURL(V.verUrl); } catch { /* ignore */ } V.verUrl = null; }
+  artMarkChips();
+}
+function artApplyWidth() {
+  let w = 0;
+  try { w = parseInt(localStorage.getItem(ART_W_KEY) || "0", 10) || 0; } catch { /* ignore */ }
+  $("#artifactPanel").style.width = w > 0 ? w + "px" : "";
+}
+function artSetWidth(w) {
+  const p = $("#artifactPanel");
+  const max = Math.max(360, ($("#bodyRow").getBoundingClientRect().width || window.innerWidth) - 360);
+  w = Math.round(Math.min(max, Math.max(320, w)));
+  p.style.width = w + "px";
+  try { localStorage.setItem(ART_W_KEY, String(w)); } catch { /* ignore */ }
+}
+(function artResizer() {
+  const h = $("#artResize"), p = $("#artifactPanel");
+  h.tabIndex = 0;
+  h.addEventListener("pointerdown", (e) => {
+    if (isMobile()) return;
+    e.preventDefault();
+    try { h.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    document.body.classList.add("artDrag");
+    const right = p.getBoundingClientRect().right;
+    const move = (ev) => artSetWidth(right - ev.clientX);
+    const up = () => {
+      h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.removeEventListener("pointercancel", up);
+      document.body.classList.remove("artDrag");
+    };
+    h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up);
+  });
+  h.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    artSetWidth((p.getBoundingClientRect().width || 560) + (e.key === "ArrowLeft" ? 32 : -32));
+  });
+  h.addEventListener("dblclick", () => { p.style.width = ""; try { localStorage.removeItem(ART_W_KEY); } catch { /* ignore */ } });
+})();
+$("#artSel").onchange = (e) => artOpen(e.target.value, null, true);
+$("#artVer").onchange = (e) => { const p = V.info?.path; if (p) artOpen(p, Number(e.target.value), true); };
+$("#artCopy").onclick = (e) => copyText(V.buf || V.info?.path || "", e.currentTarget);
 
 /* ================= SSE 解析器 ================= */
 // 逐塊餵入文字（可在任意位置被切斷：行中間、\r 與 \n 之間、多位元組字元由 TextDecoder{stream:true} 處理）。
@@ -5236,8 +5776,9 @@ document.addEventListener("drop", (e) => {
 });
 $("#sendBtn").onclick = send;
 $("#newChatBtn").onclick = newSession;
-$("#menuBtn").onclick = () => $("#sidebar").classList.toggle("open");
-if (window.innerWidth <= 760) $("#menuBtn").style.display = "";
+$("#menuBtn").onclick = () => { const o = $("#sidebar").classList.toggle("open"); document.body.classList.toggle("sideOpen", o); };
+$("#sideScrim").onclick = closeDrawer;
+if (isMobile()) $("#menuBtn").style.display = "";
 $$(".chip").forEach((c) => c.onclick = () => { input.value = c.dataset.q; send(); });
 // Keyboard shortcuts (claude.ai): Ctrl/Cmd+K search chats, Ctrl/Cmd+Shift+O new chat, Esc stops generation
 document.addEventListener("keydown", (e) => {
@@ -5245,7 +5786,7 @@ document.addEventListener("keydown", (e) => {
   const k = (e.key || "").toLowerCase();
   if (mod && !e.shiftKey && !e.altKey && k === "k") {
     e.preventDefault();
-    if (window.innerWidth <= 760) $("#sidebar").classList.add("open");
+    if (isMobile()) { $("#sidebar").classList.add("open"); document.body.classList.add("sideOpen"); }
     const ss = $("#sessSearch"); ss.focus(); ss.select();
   } else if (mod && e.shiftKey && !e.altKey && k === "o") {
     e.preventDefault();
@@ -5255,7 +5796,9 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (slashOpen()) { e.preventDefault(); return hideSlash(); }
+  if ($("#sessMenu")) { e.preventDefault(); return closeSessMenu(); }
   if (V.open) { e.preventDefault(); return closeViewer(); }
+  if (document.body.classList.contains("sideOpen")) { e.preventDefault(); return closeDrawer(); }
   if ($("#settingsBg").classList.contains("show")) return closeSettings();
   if ($("#modalBg").classList.contains("show")) return $("#modalBg").classList.remove("show");
   if (state.streaming) stopRun();

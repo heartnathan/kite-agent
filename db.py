@@ -414,7 +414,9 @@ class DB:
                      "ALTER TABLE sessions ADD COLUMN model TEXT",
                      "ALTER TABLE sessions ADD COLUMN model_provider_id TEXT",
                      # MCP「信任唯讀標註」（v2.4.4）：預設不信任伺服器的 readOnlyHint
-                     "ALTER TABLE mcp_servers ADD COLUMN trust_readonly_hints INTEGER DEFAULT 0"):
+                     "ALTER TABLE mcp_servers ADD COLUMN trust_readonly_hints INTEGER DEFAULT 0",
+                     # 釘選對話（v2.8，側欄置頂）
+                     "ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0"):
             try:
                 cur.execute(stmt)
             except Exception:  # noqa: BLE001
@@ -560,13 +562,13 @@ class DB:
             return self.query(
                 "SELECT s.*, a.name AS agent_name, a.avatar AS agent_avatar "
                 "FROM sessions s JOIN agents a ON a.id = s.agent_id "
-                "WHERE s.agent_id = ? ORDER BY s.updated_at DESC LIMIT 200",
+                "WHERE s.agent_id = ? ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC LIMIT 200",
                 (agent_id,),
             )
         return self.query(
             "SELECT s.*, a.name AS agent_name, a.avatar AS agent_avatar "
             "FROM sessions s JOIN agents a ON a.id = s.agent_id "
-            "ORDER BY s.updated_at DESC LIMIT 200"
+            "ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC LIMIT 200"
         )
 
     def update_session_title(self, session_id: str, title: str):
@@ -904,3 +906,11 @@ class DB:
         n = self.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND seq >= ?", (session_id, seq))
         self.execute("DELETE FROM messages WHERE session_id = ? AND seq >= ?", (session_id, seq))
         return int((n[0] or {}).get("n") or 0) if n else 0
+
+    # ---------- appended (v2.8): sidebar chat actions: rename / pin ----------
+    def rename_session(self, session_id: str, title: str):
+        """Rename a chat without bumping updated_at (it keeps its place in the sidebar)."""
+        self.execute("UPDATE sessions SET title = ? WHERE id = ?", ((title or "").strip()[:200], session_id))
+
+    def set_session_pinned(self, session_id: str, pinned: bool):
+        self.execute("UPDATE sessions SET pinned = ? WHERE id = ?", (1 if pinned else 0, session_id))

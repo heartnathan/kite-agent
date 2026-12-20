@@ -116,6 +116,8 @@ Kite now works much like Claude Code / claude.ai:
 - **`read_file`** returns `cat -n` style line numbers (the numbers are not part of the file).
 - **Thinking**: reasoning streamed by the model (`reasoning_content`, `reasoning`, thinking blocks) is shown in a collapsible "Thinking" block and never stored in history.
 - **Chat UI**: Copy on every message, Edit & resend your messages, Retry the last reply, collapsible tool-call groups, code blocks with language label, highlighting and Copy, light / dark / system theme, chat search and date groups in the sidebar.
+- **Artifacts panel** (v2.8): files the agent creates or edits (html, svg, md, csv, json, code, images) appear as chips in the reply and open in a resizable right-side panel (preview / source / edit, copy, download), with a list of this chat's artifacts and earlier versions. Auto-opens during a live run on wide screens.
+- **Chat menu** (v2.8): rename, pin / unpin (pinned chats at the top), export as Markdown or JSON (`GET /api/sessions/{id}/export?format=md|json`), delete. On phones the sidebar is a drawer and the artifact panel is full screen.
 - **Slash commands**: `/new`, `/clear`, `/compact [focus]`, `/plan`, `/model`, `/help`.
 - **Shortcuts**: Enter send, Shift+Enter newline, Esc stop, Ctrl/Cmd+K search chats, Ctrl/Cmd+Shift+O new chat.
 - New endpoints: `POST /api/sessions/{id}/truncate` (`{"user_index": n}`), `POST /api/sessions/{id}/compact` (`{"instructions": "..."}`).
