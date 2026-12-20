@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>登入 · Kite Agent</title>
+<title data-i18n="login.pageTitle">Sign in · Kite Agent</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -20,16 +20,83 @@ button { width: 100%; margin-top: 14px; padding: 12px; border: 0; border-radius:
   cursor: pointer; background: linear-gradient(135deg, #4f7cff, #7c5cff); }
 button:disabled { opacity: .5; cursor: default; }
 #err { color: #ff5d5d; font-size: 13px; min-height: 18px; margin-top: 10px; }
+#lang { margin-top: 14px; text-align: center; font-size: 12px; color: #8a93a8; }
+#lang a { color: #8a93a8; text-decoration: none; }
+#lang a.on, #lang a:hover { color: #e6e9f0; }
 </style>
 </head>
 <body>
 <form id="f">
   <h1><img src="/favicon.svg" alt="">Kite Agent</h1>
-  <input id="pw" type="password" placeholder="密碼" autocomplete="current-password" autofocus required>
-  <button id="go" type="submit">登入</button>
+  <input id="pw" type="password" placeholder="Password" data-i18n-placeholder="login.password" autocomplete="current-password" autofocus required>
+  <button id="go" type="submit" data-i18n="login.submit">Sign in</button>
   <div id="err"></div>
+  <div id="lang"><a href="#" data-lang="en">English</a> · <a href="#" data-lang="zh-Hant">正體中文</a></div>
 </form>
 <script>
+/* ================= i18n (zh-Hant / en): t(key, params), data-i18n* attributes ================= */
+const I18N = {};
+/* i18n:zh-Hant:start */
+I18N["zh-Hant"] = {
+  "login.pageTitle": "登入 · Kite Agent",
+  "login.password": "密碼",
+  "login.submit": "登入",
+  "login.wrongPassword": "密碼錯誤",
+  "login.failed": "登入失敗（{status}）",
+  "login.network": "連線失敗",
+};
+/* i18n:zh-Hant:end */
+I18N.en = {
+  "login.pageTitle": "Sign in · Kite Agent",
+  "login.password": "Password",
+  "login.submit": "Sign in",
+  "login.wrongPassword": "Wrong password",
+  "login.failed": "Sign-in failed ({status})",
+  "login.network": "Connection failed",
+};
+const I18N_LANGS = ["zh-Hant", "en"];
+function detectLang() {
+  try { const s = localStorage.getItem("kiteLang"); if (I18N_LANGS.includes(s)) return s; } catch { /* ignore */ }
+  const list = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ""];
+  for (const l of list) {
+    const x = String(l || "").toLowerCase();
+    if (x === "zh" || x.startsWith("zh-")) return "zh-Hant";
+    if (x === "en" || x.startsWith("en-")) return "en";
+  }
+  return "en";
+}
+let LANG = detectLang();
+function t(key, params) {
+  let s = I18N[LANG] && I18N[LANG][key];
+  if (s == null) s = I18N.en[key];
+  if (s == null) s = key;
+  if (params) s = s.replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
+  return s;
+}
+function applyI18n(root) {
+  root = root || document;
+  root.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  root.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = t(el.dataset.i18nHtml); });
+  for (const a of ["placeholder", "title", "aria-label"]) {
+    root.querySelectorAll(`[data-i18n-${a}]`).forEach((el) => el.setAttribute(a, t(el.getAttribute(`data-i18n-${a}`))));
+  }
+  root.querySelectorAll("[data-i18n-attrs]").forEach((el) => el.dataset.i18nAttrs.split(";").forEach((p) => {
+    const i = p.indexOf(":"); if (i > 0) el.setAttribute(p.slice(0, i).trim(), t(p.slice(i + 1).trim()));
+  }));
+  document.documentElement.lang = LANG;
+}
+function setLang(l) {
+  if (!I18N_LANGS.includes(l)) return;
+  try { localStorage.setItem("kiteLang", l); } catch { /* ignore */ }
+  location.reload();
+}
+applyI18n();
+</script>
+<script>
+document.querySelectorAll("#lang a").forEach((a) => {
+  a.classList.toggle("on", a.dataset.lang === LANG);
+  a.onclick = (e) => { e.preventDefault(); setLang(a.dataset.lang); };
+});
 document.getElementById("f").addEventListener("submit", async (e) => {
   e.preventDefault();
   const go = document.getElementById("go"), err = document.getElementById("err");
@@ -38,8 +105,8 @@ document.getElementById("f").addEventListener("submit", async (e) => {
     const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password: document.getElementById("pw").value }) });
     if (r.ok) { location.href = "/"; return; }
-    err.textContent = r.status === 401 ? "密碼錯誤" : "登入失敗（" + r.status + "）";
-  } catch { err.textContent = "連線失敗"; }
+    err.textContent = r.status === 401 ? t("login.wrongPassword") : t("login.failed", { status: r.status });
+  } catch { err.textContent = t("login.network"); }
   go.disabled = false;
 });
 </script>

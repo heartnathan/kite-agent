@@ -46,7 +46,7 @@ import tools as tools_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定
@@ -69,7 +69,7 @@ MODE = "server" if (os.environ.get("DATABASE_URL", "").strip() or LOCAL_DB) else
 # 設定了資料庫（Turso）就一定要設密碼：資料庫裡有供應商 API 金鑰。
 # 密碼沒有長度 / 複雜度限制，任何非空字串都可以。
 if MODE == "server" and not HAS_PASSWORD:
-    raise RuntimeError("伺服器模式（DATABASE_URL 或 KITE_LOCAL_DB）必須一併設定 KITE_PASSWORD 才能啟動")
+    raise RuntimeError("Server mode (DATABASE_URL or KITE_LOCAL_DB) requires KITE_PASSWORD to be set as well")
 
 # ---------------------------------------------------------------- 初始化
 
@@ -126,7 +126,7 @@ class _PasswordAuth:
         if not path.startswith("/api/"):
             resp = RedirectResponse("/login", status_code=303)
         else:
-            resp = JSONResponse({"detail": "需要登入"}, status_code=401)
+            resp = JSONResponse({"detail": "Login required"}, status_code=401)
         await resp(scope, receive, send)
 
 
@@ -151,7 +151,7 @@ async def api_login(body: LoginIn, request: Request):
         return {"ok": True}
     if not secrets.compare_digest(body.password.encode(), KITE_PASSWORD.encode()):
         await asyncio.sleep(1)  # 減緩暴力嘗試
-        raise HTTPException(401, "密碼錯誤")
+        raise HTTPException(401, "Wrong password")
     resp = JSONResponse({"ok": True})
     https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https")
     resp.set_cookie(SESSION_COOKIE, _session_token(), max_age=SESSION_MAX_AGE,
@@ -238,7 +238,7 @@ if MODE == "browser" and HAS_PASSWORD:
 
 def need_db():
     if db is None:
-        raise HTTPException(409, "瀏覽器模式：資料儲存在瀏覽器，伺服器不保存。此 API 只在伺服器模式（設定 DATABASE_URL）可用")
+        raise HTTPException(409, "Browser mode: data is stored in the browser, not on the server. This API is only available in server mode (set DATABASE_URL)")
     return db
 
 
@@ -253,7 +253,7 @@ def outbound_check(url: str):
         netguard.check_url(url, allow_private=allow_private)
     except netguard.BlockedURL as exc:
         raise netguard.BlockedURL(
-            f"{exc}（瀏覽器模式未設密碼時不允許連線私有網段；可設定 KITE_ALLOW_PRIVATE_URLS=1）"
+            f"{exc} (private network addresses are not allowed in browser mode without a password; set KITE_ALLOW_PRIVATE_URLS=1 to allow)"
             if not allow_private else str(exc)) from None
 
 
@@ -264,7 +264,7 @@ def _outbound_ip_check(ip):
         netguard.check_ip(ip, allow_private=allow_private)
     except netguard.BlockedURL as exc:
         raise netguard.BlockedURL(
-            f"{exc}（瀏覽器模式未設密碼時不允許連線私有網段；可設定 KITE_ALLOW_PRIVATE_URLS=1）"
+            f"{exc} (private network addresses are not allowed in browser mode without a password; set KITE_ALLOW_PRIVATE_URLS=1 to allow)"
             if not allow_private else str(exc)) from None
 
 
@@ -281,11 +281,11 @@ def workspace_for(client_id: str | None, required: bool = True) -> str | None:
         return WORKSPACE
     if not HAS_PASSWORD:
         if required:
-            raise HTTPException(403, "瀏覽器模式未設定 KITE_PASSWORD：伺服器端檔案功能已停用")
+            raise HTTPException(403, "Browser mode without KITE_PASSWORD: server-side file features are disabled")
         return None
     if not client_id or not _CID_RE.match(client_id):
         if required:
-            raise HTTPException(400, "缺少或無效的 client_id")
+            raise HTTPException(400, "Missing or invalid client_id")
         return None
     p = os.path.join(BROWSER_WS_ROOT, client_id)
     os.makedirs(p, exist_ok=True)
@@ -313,7 +313,7 @@ if MODE == "server":
 else:
     @app.get("/api/hub/info")
     def hub_info_disabled():
-        return {"enabled": False, "reason": "協作主控臺需要伺服器模式：設定 DATABASE_URL（Turso）或 KITE_LOCAL_DB=1，並設定 KITE_PASSWORD"}
+        return {"enabled": False, "reason": "The collaboration hub requires server mode: set DATABASE_URL (Turso) or KITE_LOCAL_DB=1, and set KITE_PASSWORD"}
 
 
 @app.get("/console", include_in_schema=False)
@@ -358,7 +358,7 @@ def start_run(run_fn, run_id: str, cancel: CancelToken, start_event: dict,
         try:
             run_fn(log.append, gate) if gate_factory else run_fn(log.append)
         except Exception as exc:  # noqa: BLE001
-            log.append({"type": "error", "error": f"內部錯誤：{exc}"})
+            log.append({"type": "error", "error": f"Internal error: {exc}"})
         finally:
             RUNS.remove(run_id)
             log.append(end_event)
@@ -517,7 +517,7 @@ def create_agent(body: AgentIn):
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(400, f"建立失敗（名稱可能重複）：{exc}")
+        raise HTTPException(400, f"Create failed (the name may already exist): {exc}")
     return {"agent": a}
 
 
@@ -525,7 +525,7 @@ def create_agent(body: AgentIn):
 def get_agent(agent_id: str):
     a = need_db().get_agent(agent_id)
     if not a:
-        raise HTTPException(404, "agent 不存在")
+        raise HTTPException(404, "Agent not found")
     return {"agent": a}
 
 
@@ -536,18 +536,18 @@ def update_agent(agent_id: str, body: AgentPatch):
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(400, f"更新失敗：{exc}")
+        raise HTTPException(400, f"Update failed: {exc}")
     if not a:
-        raise HTTPException(404, "agent 不存在")
+        raise HTTPException(404, "Agent not found")
     return {"agent": a}
 
 
 @app.delete("/api/agents/{agent_id}")
 def delete_agent(agent_id: str):
     if agent_id == "builtin":
-        raise HTTPException(400, "內建 agent 不可刪除")
+        raise HTTPException(400, "The built-in agent cannot be deleted")
     if not need_db().delete_agent(agent_id):
-        raise HTTPException(404, "agent 不存在")
+        raise HTTPException(404, "Agent not found")
     return {"ok": True}
 
 
@@ -567,7 +567,7 @@ def list_sessions(agent_id: str | None = None):
 def create_session(body: SessionIn):
     d = need_db()
     if not d.get_agent(body.agent_id):
-        raise HTTPException(404, "agent 不存在")
+        raise HTTPException(404, "Agent not found")
     return {"session": d.create_session(f"se_{uuid.uuid4().hex[:12]}", body.agent_id, body.title)}
 
 
@@ -583,7 +583,7 @@ class SessionPatch(BaseModel):
 def update_session(session_id: str, body: SessionPatch):
     d = need_db()
     if not d.get_session(session_id):
-        raise HTTPException(404, "session 不存在")
+        raise HTTPException(404, "Session not found")
     if body.title is not None:
         d.update_session_title(session_id, body.title)
     if body.permission_mode is not None or body.clear_permission_allow:
@@ -592,7 +592,7 @@ def update_session(session_id: str, body: SessionPatch):
     if body.model is not None:
         pid = (body.provider_id or "").strip()
         if body.model.strip() and pid and not d.get_provider(pid):
-            raise HTTPException(404, "供應商不存在")
+            raise HTTPException(404, "Provider not found")
         if body.model.strip() and not pid:
             dp, _ = resolve_default(d)
             pid = dp["id"] if dp else ""
@@ -606,7 +606,7 @@ def session_history(session_id: str):
     """OpenAI 格式的完整訊息（前端用同一套渲染器顯示兩種模式）。"""
     d = need_db()
     if not d.get_session(session_id):
-        raise HTTPException(404, "session 不存在")
+        raise HTTPException(404, "Session not found")
     # 先取執行中任務的快照、再讀歷史：resume_after 之前的訊息一定已在歷史裡
     lg = RUNS.active_for_session(session_id)
     active = {"run_id": lg.run_id, "resume_after": lg.last_message_seq} if lg else None
@@ -618,7 +618,7 @@ def session_history(session_id: str):
 def session_state(session_id: str):
     d = need_db()
     if not d.get_session(session_id):
-        raise HTTPException(404, "session 不存在")
+        raise HTTPException(404, "Session not found")
     return d.get_session_state(session_id)
 
 
@@ -627,7 +627,7 @@ def list_messages(session_id: str):
     """舊版顯示格式（相容）：user / assistant，工具呼叫與結果合併成一筆。"""
     d = need_db()
     if not d.get_session(session_id):
-        raise HTTPException(404, "session 不存在")
+        raise HTTPException(404, "Session not found")
     out, by_call = [], {}
     for m in d.list_messages(session_id):
         if m["role"] == "tool":
@@ -726,9 +726,9 @@ def _new_run_id(requested: str | None) -> str:
     if requested:
         rid = str(requested).strip()
         if not _RUN_ID_RE.match(rid):
-            raise HTTPException(400, "run_id 格式錯誤（run_ 加 16–32 個小寫十六進位字元）")
+            raise HTTPException(400, "Invalid run_id format (run_ followed by 16–32 lowercase hex characters)")
         if RUNS.exists(rid):
-            raise HTTPException(409, "run_id 已存在")
+            raise HTTPException(409, "run_id already exists")
         return rid
     return f"run_{uuid.uuid4().hex[:16]}"
 
@@ -736,7 +736,7 @@ def _new_run_id(requested: str | None) -> str:
 def _busy_check(sid: str | None):
     if sid and RUNS.active_for_session(sid) is not None:
         lg = RUNS.active_for_session(sid)
-        raise HTTPException(409, f"這個對話還有執行中的任務（{lg.run_id if lg else ''}），請等它結束或先停止")
+        raise HTTPException(409, f"This conversation still has a running task ({lg.run_id if lg else ''}); wait for it to finish or stop it first")
 
 
 def _server_model(d, body: "ChatIn", sid: str) -> tuple[dict | None, str, dict]:
@@ -745,7 +745,7 @@ def _server_model(d, body: "ChatIn", sid: str) -> tuple[dict | None, str, dict]:
     if body.model is not None:
         want = {"provider_id": (body.provider_id or "").strip(), "model": body.model.strip()}
         if want["model"] and want["provider_id"] and not d.get_provider(want["provider_id"]):
-            raise HTTPException(404, "指定的供應商不存在")
+            raise HTTPException(404, "The specified provider does not exist")
         if want["model"] and not want["provider_id"]:
             dp, _ = resolve_default(d)
             want["provider_id"] = dp["id"] if dp else ""
@@ -770,11 +770,11 @@ def chat(body: ChatIn):
         d = need_db()
         agent = d.get_agent(body.agent_id or "builtin")
         if not agent:
-            raise HTTPException(404, "agent 不存在")
+            raise HTTPException(404, "Agent not found")
         if body.session_id:
             session = d.get_session(body.session_id)
             if not session or session["agent_id"] != agent["id"]:
-                raise HTTPException(404, "session 不存在或不屬於此 agent")
+                raise HTTPException(404, "Session not found or does not belong to this agent")
             _busy_check(session["id"])
         else:
             session = d.create_session(f"se_{uuid.uuid4().hex[:12]}", agent["id"])
@@ -789,7 +789,7 @@ def chat(body: ChatIn):
             try:
                 outbound_check(provider["base_url"])
             except netguard.BlockedURL as exc:
-                raise HTTPException(400, f"供應商網址被封鎖：{exc}")
+                raise HTTPException(400, f"Provider URL blocked: {exc}")
 
         def run_fn(emit, gate):
             kw = server_run_kwargs(d, agent, sid, emit=emit, cancel=cancel,
@@ -819,14 +819,14 @@ def chat(body: ChatIn):
     prov = body.provider or {}
     base_url = str(prov.get("base_url") or "").strip()
     if not base_url:
-        raise HTTPException(400, "尚未設定 LLM 供應商：請到左下角「🔌」新增供應商並設定預設模型")
+        raise HTTPException(400, "No LLM provider configured: open 🔌 (bottom left) to add a provider and set a default model")
     model = (body.model or "").strip()
     if not model:
-        raise HTTPException(400, "尚未選擇模型：請到左下角「🔌」拉取模型並設為預設")
+        raise HTTPException(400, "No model selected: open 🔌 (bottom left) to fetch models and set one as default")
     try:
         outbound_check(base_url)
     except netguard.BlockedURL as exc:
-        raise HTTPException(400, f"供應商網址被封鎖：{exc}")
+        raise HTTPException(400, f"Provider URL blocked: {exc}")
     provider = {"base_url": base_url, "api_key": str(prov.get("api_key") or "")}
     agent = _clean_agent(body.agent)
     sid = body.session_id or f"se_{uuid.uuid4().hex[:12]}"
@@ -880,7 +880,7 @@ def run_events(run_id: str, request: Request, after: int | None = None,
     """
     log = RUNS.log(run_id)
     if log is None:
-        raise HTTPException(404, "找不到這次執行的事件紀錄（可能已過期或伺服器重新啟動）")
+        raise HTTPException(404, "No event log found for this run (it may have expired or the server restarted)")
     if after is None:
         try:
             after = int(request.headers.get("last-event-id") or 0)
@@ -926,10 +926,10 @@ def approve_run(run_id: str, body: ApproveIn):
     """智能權限模式：回覆核准卡片（允許 / 拒絕 / 本對話都允許此類操作）。"""
     gate = RUNS.gate(run_id)
     if gate is None:
-        raise HTTPException(404, "找不到執行中的任務（可能已結束或已停止）")
+        raise HTTPException(404, "No running task found (it may have finished or been stopped)")
     ok = gate.resolve(body.call_id, body.allow, body.remember)
     if not ok:
-        raise HTTPException(409, "這個核准請求已處理過或不存在")
+        raise HTTPException(409, "This approval request was already handled or does not exist")
     return {"ok": True, "run_id": run_id, "call_id": body.call_id,
             "allow": body.allow, "remember": bool(body.remember and body.allow)}
 
@@ -969,7 +969,7 @@ def create_provider(body: ProviderIn):
 def update_provider(provider_id: str, body: ProviderPatch):
     d = need_db()
     if not d.get_provider(provider_id):
-        raise HTTPException(404, "供應商不存在")
+        raise HTTPException(404, "Provider not found")
     data = body.model_dump(exclude_unset=True)
     clear = data.pop("clear_api_key", False)
     if not (data.get("api_key") or "").strip():
@@ -982,7 +982,7 @@ def update_provider(provider_id: str, body: ProviderPatch):
 @app.delete("/api/providers/{provider_id}")
 def delete_provider(provider_id: str):
     if not need_db().delete_provider(provider_id):
-        raise HTTPException(404, "供應商不存在")
+        raise HTTPException(404, "Provider not found")
     return {"ok": True}
 
 
@@ -991,13 +991,13 @@ def _models_or_502(p: dict) -> dict:
         outbound_check(p["base_url"])
         models = llm_mod.list_models(p)
     except netguard.BlockedURL as exc:
-        raise HTTPException(400, f"網址被封鎖：{exc}")
+        raise HTTPException(400, f"URL blocked: {exc}")
     except llm_mod.LLMConfigError as exc:
         raise HTTPException(400, str(exc))
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(502, f"拉取模型失敗：{exc}")
+        raise HTTPException(502, f"Failed to fetch models: {exc}")
     if not models:
-        raise HTTPException(502, "供應商沒有回傳任何模型")
+        raise HTTPException(502, "The provider returned no models")
     return {"count": len(models), "models": models}
 
 
@@ -1005,18 +1005,18 @@ def _test_provider(p: dict, model: str, picked: str = "") -> dict:
     try:
         outbound_check(p["base_url"])
     except netguard.BlockedURL as exc:
-        return {"ok": False, "model": model, "detail": f"網址被封鎖：{exc}"}
+        return {"ok": False, "model": model, "detail": f"URL blocked: {exc}"}
     if not model:
         try:
             ms = llm_mod.list_models(p)
         except Exception:  # noqa: BLE001
             ms = []
         if ms:
-            model, picked = ms[0], "模型列表第一個"
+            model, picked = ms[0], "first model in the list"
     if not model:
         return {"ok": False, "model": "", "detail":
-                "此供應商沒有預設模型，也無法從 /models 取得模型列表。"
-                "請先「📥 拉取模型」，選一個模型「設為預設」，再測試連線。"}
+                "This provider has no default model, and no model list could be fetched from /models. "
+                "Use \"📥 Fetch models\" first, set a model as default, then test the connection again."}
     try:
         r = llm_mod.chat_once(p, model, [{"role": "user", "content": "hi"}],
                               max_tokens=1, timeout=llm_mod.PROBE_TIMEOUT)
@@ -1025,10 +1025,10 @@ def _test_provider(p: dict, model: str, picked: str = "") -> dict:
     except llm_mod.LLMError as exc:
         if exc.status_code == 404:
             return {"ok": False, "model": model, "detail":
-                    f"端點連線正常，但模型 {model} 不存在。請先用「拉取模型」選擇正確模型。"}
+                    f"The endpoint is reachable, but model {model} does not exist. Use \"Fetch models\" to pick a valid model."}
         if exc.status_code in (401, 403):
             return {"ok": False, "model": model, "detail":
-                    f"金鑰無效或無權限（HTTP {exc.status_code}），請檢查 API Key。"}
+                    f"Invalid key or insufficient permissions (HTTP {exc.status_code}); check the API key."}
         return {"ok": False, "model": model, "detail": str(exc)}
     return {"ok": True, "model": r.get("model") or model,
             "content": (r.get("content") or "")[:80], "picked": picked}
@@ -1038,7 +1038,7 @@ def _test_provider(p: dict, model: str, picked: str = "") -> dict:
 def fetch_models(provider_id: str):
     p = need_db().get_provider(provider_id)
     if not p:
-        raise HTTPException(404, "供應商不存在")
+        raise HTTPException(404, "Provider not found")
     return {"provider_id": provider_id, **_models_or_502(p)}
 
 
@@ -1047,10 +1047,10 @@ def test_provider(provider_id: str):
     d = need_db()
     p = d.get_provider(provider_id)
     if not p:
-        raise HTTPException(404, "供應商不存在")
+        raise HTTPException(404, "Provider not found")
     df = d.get_default()
     model = df["model"] if df["provider_id"] == provider_id else ""
-    return _test_provider(p, model, "預設模型" if model else "")
+    return _test_provider(p, model, "default model" if model else "")
 
 
 class LLMProbeIn(BaseModel):
@@ -1068,7 +1068,7 @@ def _probe_provider(body: LLMProbeIn) -> dict:
             p["base_url"] = p["base_url"] or stored["base_url"]
             p["api_key"] = p["api_key"] or stored.get("api_key", "")
     if not p["base_url"]:
-        raise HTTPException(400, "請填 API 位址（base URL）")
+        raise HTTPException(400, "Please enter the API address (base URL)")
     return p
 
 
@@ -1081,7 +1081,7 @@ def llm_models(body: LLMProbeIn):
 @app.post("/api/llm/test")
 def llm_test(body: LLMProbeIn):
     return _test_provider(_probe_provider(body), body.model.strip(),
-                          "指定模型" if body.model.strip() else "")
+                          "specified model" if body.model.strip() else "")
 
 
 class DefaultIn(BaseModel):
@@ -1098,7 +1098,7 @@ def get_default():
 def set_default(body: DefaultIn):
     d = need_db()
     if body.provider_id and not d.get_provider(body.provider_id):
-        raise HTTPException(404, "供應商不存在")
+        raise HTTPException(404, "Provider not found")
     d.set_default(body.provider_id, body.model)
     return d.get_default()
 
@@ -1151,14 +1151,14 @@ def get_builtin_skill(name: str):
     for s in FOLDER_SKILLS:
         if s["name"] == name:
             return {"skill": s}
-    raise HTTPException(404, "skill 不存在")
+    raise HTTPException(404, "Skill not found")
 
 
 @app.get("/api/skills/{name}")
 def get_skill(name: str):
     s = need_db().get_skill(name)
     if not s:
-        raise HTTPException(404, "skill 不存在")
+        raise HTTPException(404, "Skill not found")
     return {"skill": s}
 
 
@@ -1192,7 +1192,7 @@ def update_skill(name: str, body: SkillPatch):
     d = need_db()
     s = d.get_skill(name)
     if not s:
-        raise HTTPException(404, "skill 不存在")
+        raise HTTPException(404, "Skill not found")
     if body.content is not None:
         try:
             new = skills_mod.parse_skill_md(body.content, fallback_name=name)
@@ -1211,7 +1211,7 @@ def update_skill(name: str, body: SkillPatch):
 @app.delete("/api/skills/{name}")
 def delete_skill(name: str):
     if not need_db().delete_skill(name):
-        raise HTTPException(404, "skill 不存在")
+        raise HTTPException(404, "Skill not found")
     return {"ok": True}
 
 
@@ -1290,7 +1290,7 @@ def create_mcp(body: MCPIn):
     try:
         s = d.create_mcp(f"mcp_{uuid.uuid4().hex[:12]}", cfg)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(400, f"新增失敗（名稱可能重複）：{exc}")
+        raise HTTPException(400, f"Add failed (the name may already exist): {exc}")
     return {"server": _public_mcp(s)}
 
 
@@ -1299,7 +1299,7 @@ def update_mcp(sid: str, body: MCPPatch):
     d = need_db()
     cur = d.get_mcp(sid)
     if not cur:
-        raise HTTPException(404, "MCP 伺服器不存在")
+        raise HTTPException(404, "MCP server not found")
     data = body.model_dump(exclude_unset=True)
     touches_headers = any(data.get(k) not in (None, "", {}, False)
                           for k in ("headers", "auth_token", "clear_headers")) or data.get("auth") is False
@@ -1312,14 +1312,14 @@ def update_mcp(sid: str, body: MCPPatch):
                                                     "trust_readonly_hints")} |
                          ({"headers": cfg["headers"]} if hdrs is not None else {}))
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(400, f"更新失敗：{exc}")
+        raise HTTPException(400, f"Update failed: {exc}")
     return {"server": _public_mcp(s)}
 
 
 @app.delete("/api/mcp/{sid}")
 def delete_mcp(sid: str):
     if not need_db().delete_mcp(sid):
-        raise HTTPException(404, "MCP 伺服器不存在")
+        raise HTTPException(404, "MCP server not found")
     return {"ok": True}
 
 
@@ -1329,11 +1329,11 @@ def _run_mcp_test(cfg: dict) -> dict:
     try:
         return mcp_client.test_server(cfg, url_check=outbound_check, timeout=30.0)
     except netguard.BlockedURL as exc:
-        err, out = exc, {"ok": False, "error": f"網址被封鎖：{exc}"}
+        err, out = exc, {"ok": False, "error": f"URL blocked: {exc}"}
     except mcp_client.MCPError as exc:
         err, out = exc, {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001
-        err, out = exc, {"ok": False, "error": f"連線失敗：{exc}"}
+        err, out = exc, {"ok": False, "error": f"Connection failed: {exc}"}
     diag = getattr(err, "diagnostics", None)
     if diag:
         out["diagnostics"] = diag
@@ -1344,7 +1344,7 @@ def _run_mcp_test(cfg: dict) -> dict:
 def test_mcp_stored(sid: str):
     s = need_db().get_mcp(sid)
     if not s:
-        raise HTTPException(404, "MCP 伺服器不存在")
+        raise HTTPException(404, "MCP server not found")
     return _run_mcp_test(s)
 
 
@@ -1390,7 +1390,7 @@ def add_memory(body: MemoryIn):
 @app.delete("/api/memories/{mid}")
 def delete_memory(mid: str):
     if not need_db().delete_memory(mid):
-        raise HTTPException(404, "記憶不存在")
+        raise HTTPException(404, "Memory not found")
     return {"ok": True}
 
 
@@ -1398,8 +1398,8 @@ def delete_memory(mid: str):
 
 _LIST_SKIP = {".kite_tmp", ".git", "__pycache__", "node_modules"}
 _SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
-ROOT_FILE_MSG = ("工作區根目錄只能放資料夾，不能直接放檔案：請放到對話資料夾（對話/…）"
-                 "或專案資料夾（專案/<名稱>/）")
+ROOT_FILE_MSG = ("The workspace root may only contain folders, not files: put it in a conversation folder (對話/…) "
+                 "or a project folder (專案/<name>/)")
 
 
 def _hidden(name: str) -> bool:
@@ -1448,12 +1448,12 @@ def list_ws_files(client_id: str | None = None, dir: str | None = None):
         try:
             full = tools_mod.safe_path(ws, dir)
         except PermissionError:
-            raise HTTPException(403, "路徑超出工作區")
+            raise HTTPException(403, "Path is outside the workspace")
         if full == root:
             for n in tools_mod.ROOT_DIRS:
                 os.makedirs(os.path.join(root, n), exist_ok=True)
         if not os.path.isdir(full):
-            raise HTTPException(404, "資料夾不存在")
+            raise HTTPException(404, "Folder not found")
         dirs, files = _list_dir(root, full, client_id)
         rel = "" if full == root else os.path.relpath(full, root).replace(os.sep, "/")
         if full == root:
@@ -1511,7 +1511,7 @@ async def upload_files(files: list[UploadFile] = File(...), dir: str | None = Fo
     base = ""
     if session_id:
         if not _SID_RE.match(session_id):
-            raise HTTPException(400, "session_id 格式錯誤")
+            raise HTTPException(400, "Invalid session_id format")
         base = tools_mod.conversation_dir(ws, session_id, _session_title(session_id, session_title))
     sub = (dir if dir is not None else ("" if base else "uploads")).replace("\\", "/").strip("/")
     target_dir_rel = "/".join(x for x in (base, sub) if x)
@@ -1541,7 +1541,7 @@ async def upload_files(files: list[UploadFile] = File(...), dir: str | None = Fo
                 if total > UPLOAD_MAX_BYTES:
                     out.close()
                     os.remove(target)
-                    raise HTTPException(413, f"檔案過大（上限 {UPLOAD_MAX_BYTES // 1024 // 1024}MB）")
+                    raise HTTPException(413, f"File too large (limit {UPLOAD_MAX_BYTES // 1024 // 1024}MB)")
                 out.write(chunk)
         rel = os.path.relpath(target, root).replace(os.sep, "/")
         saved.append({"path": rel, "size": total, "url": file_url_for(client_id)(rel)})
@@ -1559,12 +1559,12 @@ def make_ws_dir(body: MkdirIn, client_id: str | None = None):
     try:
         full = tools_mod.safe_path(ws, body.path)
     except PermissionError:
-        raise HTTPException(403, "路徑超出工作區")
+        raise HTTPException(403, "Path is outside the workspace")
     root = os.path.realpath(ws)
     if full == root:
-        raise HTTPException(400, "請指定資料夾名稱")
+        raise HTTPException(400, "Please specify a folder name")
     if os.path.exists(full) and not os.path.isdir(full):
-        raise HTTPException(409, "同名檔案已存在")
+        raise HTTPException(409, "A file with that name already exists")
     existed = os.path.isdir(full)
     os.makedirs(full, exist_ok=True)
     return {"ok": True, "path": os.path.relpath(full, root).replace(os.sep, "/"), "created": not existed}
@@ -1581,7 +1581,7 @@ def ensure_conv_dir(body: ConvDirIn, client_id: str | None = None):
     """取得（必要時建立）對話的資料夾路徑。"""
     ws = workspace_for(body.client_id or client_id)
     if not _SID_RE.match(body.session_id):
-        raise HTTPException(400, "session_id 格式錯誤")
+        raise HTTPException(400, "Invalid session_id format")
     return {"path": tools_mod.conversation_dir(ws, body.session_id, _session_title(body.session_id, body.title))}
 
 
@@ -1649,16 +1649,16 @@ def _ws_file(path: str, client_id: str | None, must_exist: bool = True,
     try:
         full = tools_mod.safe_path(ws, path)
     except PermissionError:
-        raise HTTPException(403, "路徑超出工作區")
+        raise HTTPException(403, "Path is outside the workspace")
     root = os.path.realpath(ws)
     if full == root:
-        raise HTTPException(400, "請指定檔名")
+        raise HTTPException(400, "Please specify a file name")
     if allow_dir and os.path.isdir(full):
         return root, full
     if must_exist and not os.path.isfile(full):
-        raise HTTPException(404, "檔案不存在")
+        raise HTTPException(404, "File not found")
     if os.path.isdir(full):
-        raise HTTPException(400, "這是資料夾")
+        raise HTTPException(400, "This is a folder")
     return root, full
 
 
@@ -1748,7 +1748,7 @@ def download_file(path: str, client_id: str | None = None, inline: int = 0, view
     if zip:
         root, full = _ws_file(path, client_id, allow_dir=True)
         if not os.path.exists(full):
-            raise HTTPException(404, "資料夾不存在")
+            raise HTTPException(404, "Folder not found")
         return _zip_download(root, full)
     root, full = _ws_file(path, client_id)
     if view:
@@ -1797,7 +1797,7 @@ def save_ws_file(path: str, body: FileSaveIn, request: Request, client_id: str |
         text = text.replace("\r\n", "\n").replace("\n", "\r\n")
     data = (b"\xef\xbb\xbf" if body.bom else b"") + text.encode("utf-8")
     if len(data) > EDIT_MAX_BYTES:
-        raise HTTPException(413, f"內容過大（線上編輯上限 {EDIT_MAX_BYTES // 1024 // 1024}MB）")
+        raise HTTPException(413, f"Content too large (online editing limit {EDIT_MAX_BYTES // 1024 // 1024}MB)")
     want = body.etag or (request.headers.get("if-match") or "").strip('"') or None
     if not os.path.isfile(full) and tools_mod.is_root_file_target(root, full):
         raise HTTPException(400, ROOT_FILE_MSG)
@@ -1805,19 +1805,19 @@ def save_ws_file(path: str, body: FileSaveIn, request: Request, client_id: str |
         exists = os.path.isfile(full)
         if exists:
             if os.path.getsize(full) > EDIT_MAX_BYTES:
-                raise HTTPException(413, "原檔過大，無法線上編輯")
+                raise HTTPException(413, "The file is too large to edit online")
             with open(full, "rb") as f:
                 cur = f.read()
             if _decode_text(cur, True) is None:
-                raise HTTPException(415, "這不是 UTF-8 文字檔，無法線上編輯")
+                raise HTTPException(415, "This is not a UTF-8 text file and cannot be edited online")
             cur_etag = _etag_bytes(cur)
             if not body.overwrite and want != cur_etag:
                 st = os.stat(full)
                 raise HTTPException(409, {
-                    "message": "檔案已被其他人（agent 或其他分頁）修改" if want else "檔案已存在",
+                    "message": "The file was modified elsewhere (by an agent or another tab)" if want else "The file already exists",
                     "etag": cur_etag, "mtime": st.st_mtime, "size": st.st_size})
         elif want and not body.overwrite:
-            raise HTTPException(409, {"message": "檔案已被刪除或改名", "etag": None})
+            raise HTTPException(409, {"message": "The file was deleted or renamed", "etag": None})
         os.makedirs(os.path.dirname(full), exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".kite_save_", dir=os.path.dirname(full))
         try:
@@ -1848,10 +1848,10 @@ def rename_ws_file(path: str, body: FileRenameIn, client_id: str | None = None):
     if not is_dir and tools_mod.is_root_file_target(root, dest):
         raise HTTPException(400, ROOT_FILE_MSG)
     if is_dir and (dest == full or dest.startswith(full + os.sep)):
-        raise HTTPException(400, "不能把資料夾移到它自己裡面")
+        raise HTTPException(400, "Cannot move a folder into itself")
     with _SAVE_LOCK:
         if os.path.exists(dest):
-            raise HTTPException(409, "目標名稱已存在")
+            raise HTTPException(409, "The target name already exists")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         os.rename(full, dest)
     rel = os.path.relpath(dest, root).replace(os.sep, "/")
@@ -1864,9 +1864,9 @@ def delete_ws_file(path: str, client_id: str | None = None):
     try:
         full = tools_mod.safe_path(ws, path)
     except PermissionError:
-        raise HTTPException(403, "路徑超出工作區")
+        raise HTTPException(403, "Path is outside the workspace")
     if full == os.path.realpath(ws) or not os.path.exists(full):
-        raise HTTPException(404, "檔案不存在")
+        raise HTTPException(404, "File not found")
     if os.path.isdir(full):
         shutil.rmtree(full)
     else:
@@ -1881,9 +1881,9 @@ if __name__ == "__main__":
 
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
-    print(f"🚀 Kite Agent {VERSION} 啟動：http://{host}:{port}  "
-          f"(模式={('伺服器（本機 SQLite）' if db.mode == 'local' else '伺服器（Turso）') if MODE == 'server' else '瀏覽器儲存'}, "
-          f"密碼={'已啟用' if HAS_PASSWORD else '未啟用'})")
+    print(f"🚀 Kite Agent {VERSION} running at http://{host}:{port}  "
+          f"(mode={('server (local SQLite)' if db.mode == 'local' else 'server (Turso)') if MODE == 'server' else 'browser storage'}, "
+          f"password={'on' if HAS_PASSWORD else 'off'})")
     if DISABLED:
-        print("ℹ️ 停用的工具：" + ", ".join(sorted(DISABLED)))
+        print("ℹ️ Disabled tools: " + ", ".join(sorted(DISABLED)))
     uvicorn.run(app, host=host, port=port, log_level="info", timeout_keep_alive=75)

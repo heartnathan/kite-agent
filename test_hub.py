@@ -150,7 +150,7 @@ try:
     check("parallel both reply", bool(got))
     A.patch(f"/api/hub/rooms/{rid}", json={"mode": "mention", "max_turns": 3})
     A.post(f"/api/hub/rooms/{rid}/messages", json={"content": "@A 乒乓 [[as:A:＠B 乒]] [[as:B:＠A 乓]]"})
-    got = wait_for(lambda: any("發言上限" in m["content"] for m in msgs()), timeout=40)
+    got = wait_for(lambda: any("reached its limit" in m["content"] for m in msgs()), timeout=40)
     pp = [m for m in msgs() if m["content"] in ("@B 乒", "@A 乓")]
     check("ping-pong stopped by max_turns", bool(got) and len(pp) == 3, len(pp))
     A.patch(f"/api/hub/rooms/{rid}", json={"max_turns": 6})
@@ -203,7 +203,7 @@ try:
     pid = pl.get("parent", {}).get("id")
     fin = wait_for(lambda: next((x for x in task(rid) if x["id"] == pid and x["status"] == "done"), None), timeout=60)
     check("goal synthesized after subtasks", bool(fin), [(x["title"], x["status"]) for x in task(rid)][:6])
-    check("goal summary posted", any("彙整結果" in x["content"] for x in msgs()))
+    check("goal summary posted", any("Combined result" in x["content"] for x in msgs()))
 
     print("\n===== 外部 agent（REST + MCP）=====")
     ext = A.post(f"/api/hub/rooms/{rid}/members", json={"kind": "external", "name": "Claude"}).json()
@@ -241,6 +241,58 @@ try:
     check("mcp instance tools", {"hub_list_agents", "hub_ask_agent", "hub_list_rooms"} <= tn2, tn2)
     ans = rpc(I, "tools/call", {"name": "hub_ask_agent", "arguments": {"agent": "builtin", "message": "hi"}})
     check("mcp ask agent", "假模型" in ans["result"]["content"][0]["text"], ans)
+
+    print("\n===== MCP Skills 擴充（io.modelcontextprotocol/skills）=====")
+    import base64 as _b64, hashlib as _hl, io as _io, zipfile as _zf
+    zb = _io.BytesIO()
+    with _zf.ZipFile(zb, "w") as z:
+        z.writestr("pdf-tools/SKILL.md", "---\nname: pdf-tools\ndescription: Fill \"PDF\" forms: carefully\n---\n\n# PDF\nUse templates/.\n")
+        z.writestr("pdf-tools/templates/invoice.md", "# Invoice\n")
+        z.writestr("pdf-tools/templates/sub/po.md", "# PO\n")
+    up = A.post("/api/skills/upload", files={"file": ("s.zip", zb.getvalue(), "application/zip")})
+    check("upload skill zip", up.status_code == 201, up.text)
+    A.post("/api/skills", json={"content": "---\nname: 中文技能\ndescription: x\n---\nbody"})
+    A.post("/api/skills", json={"content": "---\nname: off-skill\ndescription: x\n---\nbody"})
+    A.patch("/api/skills/off-skill", json={"enabled": False})
+    caps = ini["result"]["capabilities"]
+    check("initialize declares skills ext + resources",
+          caps.get("extensions", {}).get("io.modelcontextprotocol/skills") == {"directoryRead": True} and "resources" in caps, caps)
+    disc = rpc(E, "server/discover")["result"]
+    check("server/discover declares skills ext", "io.modelcontextprotocol/skills" in disc["capabilities"].get("extensions", {}), disc)
+    sl = rpc(E, "skills/list")["result"]
+    names = {x["frontmatter"]["name"] for x in sl["skills"]}
+    check("skills/list result shape", sl.get("resultType") == "complete" and "ttlMs" in sl and "cacheScope" in sl, sl)
+    check("skills/list has uploaded + folder skill", {"pdf-tools", "research-report"} <= names, names)
+    check("skills/list hides disabled + non-spec names", not ({"off-skill", "中文技能"} & names), names)
+    ent = next(x for x in sl["skills"] if x["frontmatter"]["name"] == "pdf-tools")
+    uris = {r["uri"] for r in ent["resources"]}
+    check("entry lists every file incl SKILL.md", uris == {"skill://pdf-tools/SKILL.md", "skill://pdf-tools/templates/invoice.md",
+                                                       "skill://pdf-tools/templates/sub/po.md"}, uris)
+    ok_dig = True
+    for r in ent["resources"]:
+        txt = rpc(E, "resources/read", {"uri": r["uri"]})["result"]["contents"][0]["text"].encode()
+        ok_dig &= r["digest"] == "sha256:" + _hl.sha256(txt).hexdigest() and r["size"] == len(txt)
+    check("digests and sizes match resources/read", ok_dig)
+    md = rpc(E, "resources/read", {"uri": ent["uri"]})["result"]["contents"][0]["text"]
+    import skills as _skm
+    fm, _ = _skm.parse_front_matter(md)
+    check("SKILL.md frontmatter equals entry frontmatter", fm == ent["frontmatter"], (fm, ent["frontmatter"]))
+    g = rpc(E, "skills/get", {"uri": "skill://pdf-tools/SKILL.md"})["result"]
+    check("skills/get returns same entry", g["skill"] == ent and g["resultType"] == "complete", g)
+    e1 = rpc(E, "skills/get", {"uri": "skill://nope/SKILL.md"})
+    check("skills/get unknown -> -32602", e1.get("error", {}).get("code") == -32602, e1)
+    e2 = rpc(E, "skills/get", {"uri": "skill://off-skill/SKILL.md"})
+    check("skills/get disabled -> -32602", e2.get("error", {}).get("code") == -32602, e2)
+    d = rpc(E, "resources/directory/read", {"uri": "skill://pdf-tools/templates"})["result"]
+    check("directory read children", [(x["name"], x["mimeType"]) for x in d["resources"]] ==
+          [("invoice.md", "text/markdown"), ("sub", "inode/directory")], d)
+    e3 = rpc(E, "resources/directory/read", {"uri": "skill://pdf-tools/SKILL.md"})
+    check("directory read on file -> -32602", e3.get("error", {}).get("code") == -32602, e3)
+    e4 = rpc(E, "resources/read", {"uri": "skill://pdf-tools/../x"})
+    check("resources/read unknown -> -32602", e4.get("error", {}).get("code") == -32602, e4)
+    rl = {x["uri"] for x in rpc(E, "resources/list")["result"]["resources"]}
+    check("resources/list exposes skill files", "skill://pdf-tools/templates/invoice.md" in rl, rl)
+    check("instance token also gets skills", "pdf-tools" in {x["frontmatter"]["name"] for x in rpc(I, "skills/list")["result"]["skills"]})
 
     # 權限邊界：外部 agent / 實例 Token 只能把群組任務指派給群組成員，且任務以 KITE_HUB_INBOUND_MODE 為上限
     r = E.post("/api/hub/v1/room/tasks", json={"title": "越權", "assignee": "builtin"})

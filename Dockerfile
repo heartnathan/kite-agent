@@ -4,7 +4,7 @@ LABEL org.opencontainers.image.title="Kite Agent" \
       org.opencontainers.image.description="Single-port AI agent web app (web UI + REST API + health check)" \
       org.opencontainers.image.authors="heartnathan" \
       org.opencontainers.image.source="https://github.com/heartnathan/kite-agent" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1

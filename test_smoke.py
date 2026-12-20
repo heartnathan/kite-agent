@@ -998,7 +998,7 @@ def sub_flow(provider, model, messages, tools=None, **kw):
     sysmsg = messages[0]["content"]
     if last["role"] == "tool":
         yield {"type": "delta", "content": "主代理收到：" + last["content"][:200]}
-    elif "子代理" in sysmsg:
+    elif "You are a subagent" in sysmsg:
         yield {"type": "delta", "content": "子任務完成：42"}
     else:
         yield {"type": "tool_calls", "tool_calls": [{"id": "sp1", "name": "spawn_subagent", "arguments": {"task": "算答案"}}]}
@@ -1157,7 +1157,7 @@ res, evs = run_simple(perm_flow, workspace=tools.WORKSPACE, permission_mode="rea
 check("agent 只讀：不提供修改類工具", "run_shell" not in perm_flow.names and "write_file" not in perm_flow.names
       and "read_file" in perm_flow.names and "spawn_subagent" in perm_flow.names, perm_flow.names)
 out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
-check("agent 只讀：執行時也擋（即使模型硬叫）", "只讀" in out and "hidden_ran" not in out, out)
+check("agent 只讀：執行時也擋（即使模型硬叫）", "read-only" in out and "hidden_ran" not in out, out)
 perm_flow.call = {"id": "p2", "name": "run_shell", "arguments": {"command": "sudo -n true; echo nogate"}}
 res, evs = run_simple(perm_flow, workspace=tools.WORKSPACE)
 out = [e for e in evs if e["type"] == "tool_result"][0]["output"]
@@ -1170,7 +1170,7 @@ def sys_capture(provider, model, messages, tools=None, **kw):
 
 
 run_simple(sys_capture, permission_mode="readonly")
-check("agent 系統提示含權限模式說明（只讀）", "只讀" in sys_capture.sys, sys_capture.sys[-300:])
+check("agent 系統提示含權限模式說明（只讀）", "read-only" in sys_capture.sys, sys_capture.sys[-300:])
 run_simple(sys_capture, permission_mode="root")
 check("agent 系統提示含權限模式說明（root）", "⚡ root" in sys_capture.sys)
 perm_flow.call = {"id": "p3", "name": "run_shell", "arguments": {"command": "echo smart_ok"}}
@@ -1218,7 +1218,7 @@ check("預覽 / 編輯 API 一併停用（無密碼）",
       and c.patch("/api/files/a.txt", json={"to": "b.txt"}).status_code == 403
       and c.delete("/api/files/a.txt").status_code == 403)
 r, _ = chat(c, "hi")
-check("開放式瀏覽器模式擋私有網段的供應商網址", r.status_code == 400 and "封鎖" in r.json()["detail"], r.text[:200])
+check("開放式瀏覽器模式擋私有網段的供應商網址", r.status_code == 400 and "blocked" in r.json()["detail"], r.text[:200])
 r = c.post("/api/chat", json={"message": "hi", "provider": {"base_url": "http://169.254.169.254/v1"}, "model": "m"})
 check("一律擋雲端中繼資料位址", r.status_code == 400)
 os.environ["KITE_ALLOW_PRIVATE_URLS"] = "1"
@@ -1229,7 +1229,7 @@ check("無狀態測試連線", r.json()["ok"] is True, r.text)
 r = c.post("/api/llm/models", json={"base_url": LLM_BASE, "api_key": "bad"})
 check("拉取模型 401 → 502", r.status_code == 502)
 r = c.post("/api/chat", json={"message": "hi", "provider": {"base_url": ""}, "model": "m"})
-check("缺供應商 → 400", r.status_code == 400 and "供應商" in r.json()["detail"])
+check("缺供應商 → 400", r.status_code == 400 and "provider" in r.json()["detail"])
 
 r, evs = chat(c, "你好")
 tp = types_of(evs)
@@ -1266,7 +1266,7 @@ check("待辦注入系統提示", "既有待辦" in [e for e in evs if e["type"]
 myskill = {"name": "haiku", "description": "寫俳句時使用", "body": "五七五的規則……", "files": {"ex.md": "範例"}}
 r, evs = chat(c, "[[echo-system]]", skills=[myskill])
 sysp = [e for e in evs if e["type"] == "done"][0]["content"]
-check("skill 名稱與描述注入系統提示", "haiku：寫俳句時使用" in sysp and "五七五" not in sysp)
+check("skill 名稱與描述注入系統提示", "haiku: 寫俳句時使用" in sysp and "五七五" not in sysp)
 check("資料夾內建 skill 也在清單", "folder-skill" in sysp)
 r, evs = chat(c, "[[echo-system]]", builtin_skills_off=["folder-skill"])
 check("可關閉內建 skill", "folder-skill" not in [e for e in evs if e["type"] == "done"][0]["content"])
@@ -1543,7 +1543,7 @@ check("展開對話資料夾列出檔案", "out.txt" in [f["name"] for f in lv["
 check("列出不存在的資料夾 → 404", c.get(f"/api/files{Q}&dir=nope").status_code == 404)
 check("列出越界資料夾 → 403", c.get(f"/api/files{Q}&dir=../..").status_code == 403)
 r = c.post("/api/files/upload", files=[("files", ("r.txt", b"x", "text/plain"))], data={"client_id": CID_A, "dir": ""})
-check("上傳到根目錄 → 400", r.status_code == 400 and "根目錄" in r.text and not os.path.exists(os.path.join(wsA, "r.txt")), r.text)
+check("上傳到根目錄 → 400", r.status_code == 400 and "workspace root" in r.text and not os.path.exists(os.path.join(wsA, "r.txt")), r.text)
 r = c.post("/api/files/upload", files=[("files", ("r.txt", b"x", "text/plain"))], data={"client_id": CID_A, "dir": "a/../"})
 check("上傳到根目錄（.. 繞路）→ 400", r.status_code == 400 and not os.path.exists(os.path.join(wsA, "r.txt")), r.text)
 r = c.post("/api/files/upload", files=[("files", ("u.txt", b"u", "text/plain"))], data={"client_id": CID_A, "session_id": SID_T})
@@ -1643,10 +1643,10 @@ check("只讀：隱藏所有修改類工具", not offered & {"run_shell", "run_p
 check("只讀：保留讀取類工具", {"search_web", "web_fetch", "http_request", "calculator", "list_files", "read_file",
                            "glob_files", "grep_files", "memory_search", "todo_write", "spawn_subagent"} <= offered, offered)
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:write_file {"path": "ro.txt", "content": "x"}]]', permission_mode="readonly"), headers=PH)
-check("只讀：write_file 執行時被拒（清楚的錯誤）", "只讀" in tool_outs(evs)[0] and
+check("只讀：write_file 執行時被拒（清楚的錯誤）", "read-only" in tool_outs(evs)[0] and
       c.get(f"/api/files/ro.txt?client_id={CID_P}").status_code == 404, tool_outs(evs))
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:run_shell {"command": "echo ro_ran"}]]', permission_mode="readonly"), headers=PH)
-check("只讀：run_shell 被拒", "只讀" in tool_outs(evs)[0] and "ro_ran" not in tool_outs(evs)[0])
+check("只讀：run_shell 被拒", "read-only" in tool_outs(evs)[0] and "ro_ran" not in tool_outs(evs)[0])
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:http_request {"url": "https://example.com/api", "method": "POST", "body": "x"}]]',
                                     permission_mode="readonly"), headers=PH)
 check("只讀：http_request POST 被拒", "GET / HEAD" in tool_outs(evs)[0], tool_outs(evs))
@@ -1662,16 +1662,16 @@ offered = set(done_text(evs).replace("TOOLS:", "").split(","))
 check("只讀：MCP 只提供 readOnlyHint=true 的工具", {"mcp__mock__echo", "mcp__mock__add"} <= offered and not offered & {
     "mcp__mock__sleep", "mcp__mock__delete_item", "mcp__mock__remove_thing", "mcp__mock__update_note"}, offered)
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__delete_item {"id": "1"}]]', permission_mode="readonly", mcp_servers=[mcp_p]), headers=PH)
-check("只讀：呼叫非唯讀 MCP 工具被拒", "只讀" in tool_outs(evs)[0] and "delete_item:" not in tool_outs(evs)[0], tool_outs(evs))
+check("只讀：呼叫非唯讀 MCP 工具被拒", "read-only" in tool_outs(evs)[0] and "delete_item:" not in tool_outs(evs)[0], tool_outs(evs))
 ro_seen = []
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__echo {"text": "ro"}]]', permission_mode="readonly", mcp_servers=[mcp_p]),
                      lambda ev, hc, rid: (ro_seen.append(ev), (True, False))[1], headers=PH)
 check("只讀：唯讀 MCP 工具（未信任標註）先詢問、核准後執行",
-      ro_seen and ro_seen[0]["category"] == "mcp-ro:mcp__mock__echo" and "信任唯讀標註" in ro_seen[0]["reason"]
+      ro_seen and ro_seen[0]["category"] == "mcp-ro:mcp__mock__echo" and "Trust read-only hints" in ro_seen[0]["reason"]
       and "echo:ro" in tool_outs(evs)[0], (ro_seen, tool_outs(evs)))
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__echo {"text": "ro"}]]', permission_mode="readonly", mcp_servers=[mcp_p]),
                      lambda ev, hc, rid: (False, False), headers=PH)
-check("只讀：未信任標註、拒絕核准就不執行", "echo:ro" not in tool_outs(evs)[0] and "拒絕" in tool_outs(evs)[0], tool_outs(evs))
+check("只讀：未信任標註、拒絕核准就不執行", "echo:ro" not in tool_outs(evs)[0] and "denied" in tool_outs(evs)[0], tool_outs(evs))
 ro_seen.clear()
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__echo {"text": "ro"}]]', permission_mode="readonly",
                                     mcp_servers=[{**mcp_p, "trust_readonly_hints": True}]),
@@ -1682,7 +1682,7 @@ check("子代理繼承只讀（不提供修改類工具）", "TOOLS:" in tool_ou
       and "read_file" in tool_outs(evs)[0], tool_outs(evs))
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:spawn_subagent {"task": "((tool:write_file {\\"path\\": \\"sub.txt\\", \\"content\\": \\"x\\"}))"}]]',
                                     permission_mode="readonly"), headers=PH)
-check("子代理繼承只讀（執行時也擋）", "只讀" in tool_outs(evs)[0] and
+check("子代理繼承只讀（執行時也擋）", "read-only" in tool_outs(evs)[0] and
       c.get(f"/api/files/sub.txt?client_id={CID_P}").status_code == 404, tool_outs(evs))
 
 # 智能
@@ -1714,8 +1714,8 @@ victim = mk_victim()
 evs, _ = stream_chat(PW_PORT, pbody(f'[[tool:run_shell {{"command": "sudo -n true; echo sudo_ran; rm -rf {victim}/*"}}]]'),
                      lambda ev, hc, rid: (False, False), headers=PH)
 out = tool_outs(evs)[0]
-check("智能：sudo 暫停，拒絕後不執行", "使用者拒絕" in out and "sudo_ran" not in out and len(os.listdir(victim)) == 2, out)
-check("智能：拒絕後 LLM 收到結果、回合正常結束", "使用者拒絕" in done_text(evs) and any(e["type"] == "approval_result" and not e["allow"] for e in evs))
+check("智能：sudo 暫停，拒絕後不執行", "The user denied" in out and "sudo_ran" not in out and len(os.listdir(victim)) == 2, out)
+check("智能：拒絕後 LLM 收到結果、回合正常結束", "The user denied" in done_text(evs) and any(e["type"] == "approval_result" and not e["allow"] for e in evs))
 # 記住（本對話都允許此類操作）：同一回合的平行呼叫 + 下一次對話
 victim, victim2 = mk_victim(), mk_victim()
 seen = []
@@ -1808,7 +1808,7 @@ for label, msg in [
     ("MCP 無 annotations 但名稱像刪除", '[[tool:mcp__mock__remove_thing {"id": "9"}]]'),
 ]:
     evs, _ = stream_chat(PW_PORT, pbody(msg, mcp_servers=[mcp_p]), headers=PH)
-    check(f"智能：{label} 需要核准（拒絕後不執行）", "approval_request" in types_of(evs) and "使用者拒絕" in tool_outs(evs)[0], tool_outs(evs))
+    check(f"智能：{label} 需要核准（拒絕後不執行）", "approval_request" in types_of(evs) and "The user denied" in tool_outs(evs)[0], tool_outs(evs))
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:mcp__mock__update_note {"text": "n"}]] [[tool:mcp__mock__echo {"text": "e"}]]', mcp_servers=[mcp_p]), headers=PH)
 check("智能：destructiveHint=false / 唯讀 MCP 工具自動執行", "approval_request" not in types_of(evs)
       and any("noted:n" in o for o in tool_outs(evs)) and any("echo:e" in o for o in tool_outs(evs)))
@@ -2025,6 +2025,7 @@ check("前端有串流 / 續傳程式碼", _seg is not None)
 if node and _seg:
     harness = r"""
 const [BASE, AUTH, BODY] = process.argv.slice(-3);
+function t(key) { return key; }          // i18n stub (index.html's t() lives in another <script>)
 const state = { mode: "browser", abort: new AbortController() };
 const KV = { set: async () => {}, del: async () => {} };
 const location = { href: "" };
@@ -2444,7 +2445,7 @@ check("agent 預設權限模式驗證", c.post("/api/agents", json={"name": "壞
 check("預設代理都預設智能", all(a.get("default_permission_mode") == "smart" for a in web.db.list_agents() if a["id"].startswith("preset-")))
 evs, _ = stream_chat(SRV_PORT, {"agent_id": ro_ag["id"], "message": '[[tool:write_file {"path": "ro_srv.txt", "content": "x"}]]'}, headers=SH)
 ro_sid = evs[0]["session_id"]
-check("伺服器：未指定時使用 agent 預設（只讀）並擋下寫檔", evs[0]["permission_mode"] == "readonly" and "只讀" in tool_outs(evs)[0]
+check("伺服器：未指定時使用 agent 預設（只讀）並擋下寫檔", evs[0]["permission_mode"] == "readonly" and "read-only" in tool_outs(evs)[0]
       and c.get("/api/files/ro_srv.txt").status_code == 404, tool_outs(evs))
 check("伺服器：權限模式記在 session 列", web.db.get_session_permission(ro_sid)["mode"] == "readonly"
       and any(s["id"] == ro_sid and s["permission_mode"] == "readonly" for s in c.get("/api/sessions").json()["sessions"]))
@@ -2629,7 +2630,7 @@ _py = R("run_python", {"code": "open('沒有.txt')"}, _ZC)
 check("run_python：找不到檔案時說明工作目錄", not _py["ok"] and f"/{_zc}" in _py["error"], _py)
 check("run_shell：成功時不加 error", "error" not in R("run_shell", {"command": "true"}, _ZC))
 check("工具卡片有 zip 標籤", all(x in open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
-                                for x in ('zip_files: ["file", "打包成 ZIP"', 'unzip_file: ["file", "解壓縮"', 'data-a="zip"', "zip=1")))
+                                for x in ('zip_files: ["file", t("tool.zip_files")', 'unzip_file: ["file", t("tool.unzip_file")', 'data-a="zip"', "zip=1")))
 
 # 伺服器模式：資料夾下載為 ZIP
 _sws = web.workspace_for(None)

@@ -1,17 +1,17 @@
 ---
 name: research-report
-description: 需要上網查資料並整理成有來源的研究報告（Markdown 檔）時使用
+description: Use when you need to research a topic online and turn it into a sourced research report (a Markdown file)
 ---
 
-# 研究報告流程
+# Research report workflow
 
-1. 先用 `todo_write` 列出計畫：釐清問題 → 搜尋 → 閱讀來源 → 撰寫 → 檢查。
-2. 用 `search_web` 找 3～6 個可信來源（官方網站、主要媒體、論文），避免只看單一來源。
-3. 用 `web_fetch` 讀取每個來源的內容，記下關鍵事實、數據與日期。
-4. 撰寫報告（正體中文，Markdown）：
-   - `# 標題`
-   - `## 摘要`：三到五點重點
-   - `## 詳細內容`：依主題分段，每個事實後面標註來源編號，如 [1]
-   - `## 來源`：編號、標題、網址
-5. 有工作區時用 `write_file` 存成 `reports/<主題>.md`，回覆中附上下載連結。
-6. 來源之間互相矛盾時，明確寫出差異，不要自行挑一個當結論。
+1. Start with `todo_write` to lay out the plan: clarify the question → search → read sources → write → review.
+2. Use `search_web` to find 3–6 credible sources (official sites, major media, papers); don't rely on a single source.
+3. Read each source with `web_fetch` and note the key facts, figures and dates.
+4. Write the report in Markdown, in the user's language:
+   - `# Title`
+   - `## Summary`: three to five key points
+   - `## Details`: organized by topic, with the source number after each fact, e.g. [1]
+   - `## Sources`: number, title, URL
+5. If a workspace is available, save it with `write_file` as `reports/<topic>.md` and include the download link in your reply.
+6. When sources contradict each other, state the differences explicitly instead of picking one as the conclusion yourself.

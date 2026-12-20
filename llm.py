@@ -43,7 +43,7 @@ def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
     base_url = (provider.get("base_url") or "").strip().rstrip("/")
     api_key = (provider.get("api_key") or "").strip()
     if not base_url:
-        raise LLMConfigError("供應商未設定 API 位址（base_url）")
+        raise LLMConfigError("The provider has no API address (base_url)")
     return {
         "base_url": base_url,
         "api_key": api_key,
@@ -60,9 +60,9 @@ def list_models(provider: dict,
         resp = httpx.get(url, headers=_headers(cfg["api_key"]),
                          timeout=cfg["timeout"])
     except httpx.HTTPError as exc:
-        raise LLMError(f"連線供應商失敗：{exc}") from exc
+        raise LLMError(f"Failed to connect to the provider: {exc}") from exc
     if resp.status_code >= 400:
-        raise LLMError(f"拉取模型失敗（HTTP {resp.status_code}）："
+        raise LLMError(f"Failed to fetch models (HTTP {resp.status_code}): "
                        f"{resp.text[:300]}",
                        resp.status_code, resp.text[:1000])
     data = resp.json()
@@ -91,7 +91,7 @@ def chat_stream(
     """
     cfg = _cfg_from_provider(provider, timeout)
     if not model:
-        raise LLMConfigError("尚未選擇模型：請在設定面板拉取模型並設為預設")
+        raise LLMConfigError("No model selected: fetch models in the settings panel and set one as default")
     url = f"{cfg['base_url']}/chat/completions"
     payload: dict = {
         "model": model,
@@ -114,7 +114,7 @@ def chat_stream(
         if cancel is not None and cancel.is_set():
             from runctl import Cancelled
             raise Cancelled() from exc
-        raise LLMError(f"LLM 連線失敗：{exc}") from exc
+        raise LLMError(f"LLM connection failed: {exc}") from exc
     finally:
         if hid is not None:
             cancel.unregister(hid)
@@ -125,7 +125,7 @@ def _stream_body(client, url, payload, cancel):
     with client.stream("POST", url, json=payload) as resp:
         if resp.status_code >= 400:
             body = resp.read().decode("utf-8", "replace")
-            raise LLMError(f"LLM API 錯誤（{resp.status_code}）："
+            raise LLMError(f"LLM API error ({resp.status_code}): "
                            f"{body[:300]}", resp.status_code, body[:1000])
         content_parts: list[str] = []
         # tool call 需要跨 chunk 累積：index -> {id, name, args_parts}
@@ -151,7 +151,7 @@ def _stream_body(client, url, payload, cancel):
             if isinstance(chunk, dict) and chunk.get("error"):
                 err = chunk["error"]
                 msg = err.get("message") if isinstance(err, dict) else str(err)
-                raise LLMError(f"LLM 串流錯誤：{msg}"[:400], None, str(err)[:1000])
+                raise LLMError(f"LLM stream error: {msg}"[:400], None, str(err)[:1000])
             if chunk.get("usage"):
                 usage = chunk["usage"]
             choices = chunk.get("choices") or []
@@ -210,7 +210,7 @@ def chat_once(
     """非流式一問一答。回傳 {"content", "tool_calls", "usage", "finish_reason"}"""
     cfg = _cfg_from_provider(provider, timeout)
     if not model:
-        raise LLMConfigError("尚未選擇模型：請在設定面板拉取模型並設為預設")
+        raise LLMConfigError("No model selected: fetch models in the settings panel and set one as default")
     url = f"{cfg['base_url']}/chat/completions"
     payload: dict = {
         "model": model,
@@ -232,7 +232,7 @@ def chat_once(
         if cancel is not None and cancel.is_set():
             from runctl import Cancelled
             raise Cancelled() from exc
-        raise LLMError(f"LLM 連線失敗：{exc}") from exc
+        raise LLMError(f"LLM connection failed: {exc}") from exc
     finally:
         if hid is not None:
             cancel.unregister(hid)
@@ -245,7 +245,7 @@ def chat_once(
                 body = msg
         except Exception:
             pass
-        raise LLMError(f"LLM API 錯誤（{resp.status_code}）：{body[:300]}",
+        raise LLMError(f"LLM API error ({resp.status_code}): {body[:300]}",
                        resp.status_code, body[:1000])
     data = resp.json()
     choice = (data.get("choices") or [{}])[0]

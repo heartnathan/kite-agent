@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -534,36 +534,37 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
     <div class="logo">🪁</div>
     <div>
       <h1>Kite Agent</h1>
-      <div class="sub">單埠 · 工具鏈 · Skills · MCP</div>
+      <div class="sub" data-i18n="brand.sub">Single port · Tools · Skills · MCP</div>
     </div>
-    <span id="modeBadge" title="儲存模式">…</span>
+    <span id="modeBadge" title="Storage mode" data-i18n-title="brand.modeTitle">…</span>
   </div>
   <div id="agentPicker">
     <label>AGENT</label>
     <div id="agentRow">
       <select id="agentSelect"></select>
-      <button class="btn sm" id="agentEditBtn" title="編輯目前的 Agent">✏️</button>
-      <button class="btn sm" id="agentNewBtn" title="新增 Agent">＋</button>
+      <button class="btn sm" id="agentEditBtn" title="Edit the current agent" data-i18n-title="agent.editTitle">✏️</button>
+      <button class="btn sm" id="agentNewBtn" title="New agent" data-i18n-title="agent.newTitle">＋</button>
     </div>
     <div id="agentInfo"></div>
   </div>
   <div id="sessionList"></div>
   <div id="sidebarFoot">
-    <button class="btn primary" id="newChatBtn" style="flex:1">＋ 新對話</button>
-    <button class="btn" id="settingsBtn" title="設定：模型 / Skills / MCP / 記憶 / 資料">⚙️</button>
-    <a class="btn" id="consoleBtn" href="/console" title="協作主控臺：多 agent 群組聊天、任務分派、跨實例協作" style="text-decoration:none">🤝</a>
-    <button class="btn" id="logoutBtn" title="登出" style="display:none">⎋</button>
-    <div id="statusDot" title="連線狀態"></div>
+    <button class="btn primary" id="newChatBtn" style="flex:1" data-i18n="side.newChat">＋ New chat</button>
+    <button class="btn" id="settingsBtn" title="Settings: models / skills / MCP / memory / data" data-i18n-title="side.settingsTitle">⚙️</button>
+    <a class="btn" id="consoleBtn" href="/console" title="Collaboration hub: multi-agent group chat, task assignment, cross-instance collaboration" data-i18n-title="side.consoleTitle" style="text-decoration:none">🤝</a>
+    <button class="btn" id="langBtn" title="Language / 語言">🌐</button>
+    <button class="btn" id="logoutBtn" title="Sign out" data-i18n-title="side.logout" style="display:none">⎋</button>
+    <div id="statusDot" title="Connection status" data-i18n-title="side.status"></div>
   </div>
 </aside>
 
 <main id="main">
   <div id="chatHead">
-    <button class="btn hbtn" id="menuBtn" title="側欄" style="display:none">☰</button>
-    <div class="title" id="chatTitle">新對話</div>
-    <span id="permBadge" class="smart" title="這個對話的權限模式">🧠 智能</span>
+    <button class="btn hbtn" id="menuBtn" title="Sidebar" data-i18n-title="head.menu" style="display:none">☰</button>
+    <div class="title" id="chatTitle" data-i18n="chat.newTitle">New chat</div>
+    <span id="permBadge" class="smart" title="This conversation's permission mode" data-i18n-title="perm.badgeTitle" data-i18n="perm.smart">🧠 Smart</span>
     <div class="meta" id="chatMeta"></div>
-    <button class="btn hbtn" id="sideBtn" title="待辦清單與工作區檔案">📋 待辦 / 檔案</button>
+    <button class="btn hbtn" id="sideBtn" title="To-do list and workspace files" data-i18n-title="head.sideTitle" data-i18n="head.side">📋 To-dos / files</button>
   </div>
   <div id="bodyRow">
     <div id="centerCol">
@@ -572,44 +573,44 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
         <div class="card">
           <div class="big">🪁</div>
           <h2>Kite Agent</h2>
-          <p id="welcomeText">搜尋網路、讀寫檔案、執行程式、規劃待辦、長期記憶、Skills 與遠端 MCP —— 全部在一個埠口完成。</p>
+          <p id="welcomeText" data-i18n="welcome.text">Web search, file reading and writing, code execution, to-do planning, long-term memory, skills and remote MCP, all on a single port.</p>
           <div class="tips">
-            <div class="chip" data-q="搜尋一下今天台北的天氣，整理成三點">🌤 搜尋今天台北天氣</div>
-            <div class="chip" data-q="用 Python 算出 1 到 100 的質數，存成 primes.txt">🐍 執行程式並存檔</div>
-            <div class="chip" data-q="先列待辦計畫，再寫一份「AI 時代的個人生產力」簡報大綱存成檔案">📝 規劃並產出檔案</div>
+            <div class="chip" data-q="Look up today's weather in Taipei and summarize it in three points" data-i18n-attrs="data-q:welcome.q1" data-i18n="welcome.q1.label">🌤 Today's weather in Taipei</div>
+            <div class="chip" data-q="Use Python to find the primes from 1 to 100 and save them as primes.txt" data-i18n-attrs="data-q:welcome.q2" data-i18n="welcome.q2.label">🐍 Run code and save a file</div>
+            <div class="chip" data-q="Make a to-do plan first, then write a slide outline on &quot;Personal productivity in the AI era&quot; and save it to a file" data-i18n-attrs="data-q:welcome.q3" data-i18n="welcome.q3.label">📝 Plan and produce a file</div>
           </div>
         </div>
       </div>
       <div id="composer">
         <div id="composerBox">
-          <button id="attachBtn" title="上傳檔案到工作區">📎</button>
+          <button id="attachBtn" title="Upload files to the workspace" data-i18n-title="composer.attach">📎</button>
           <input type="file" id="fileInput" multiple style="display:none">
-          <textarea id="input" rows="1" placeholder="輸入訊息…（Enter 送出，Shift+Enter 換行）"></textarea>
-          <select id="modelSelect" title="模型（每個對話各自記住；預設＝跟隨設定裡的預設模型）"><option value="">預設模型</option></select>
-          <select id="permSelect" title="權限模式（每個對話各自記住）">
-            <option value="readonly" title="只讀：只能搜尋、讀取與查詢，不能寫檔、刪除或執行程式">👁 只讀</option>
-            <option value="smart" title="智能：一般操作自動執行，高風險操作（刪除工作區外檔案、sudo、強制推送…）先問你" selected>🧠 智能</option>
-            <option value="root" title="root：所有工具直接執行、不詢問（伺服器停用的工具仍停用）">⚡ root</option>
+          <textarea id="input" rows="1" placeholder="Type a message… (Enter to send, Shift+Enter for a new line)" data-i18n-placeholder="composer.ph"></textarea>
+          <select id="modelSelect" title="Model (remembered per conversation; default = the default model in settings)" data-i18n-title="model.selTitle"><option value="" data-i18n="model.default">Default model</option></select>
+          <select id="permSelect" title="Permission mode (remembered per conversation)" data-i18n-title="perm.selTitle">
+            <option value="readonly" title="Read-only: can only search, read and query; cannot write or delete files or run code" data-i18n-title="perm.tip.readonly" data-i18n="perm.readonly">👁 Read-only</option>
+            <option value="smart" title="Smart: normal operations run automatically; high-risk ones (deleting files outside the workspace, sudo, force-push…) ask you first" data-i18n-title="perm.tipSel.smart" selected data-i18n="perm.smart">🧠 Smart</option>
+            <option value="root" title="root: every tool runs immediately without asking (tools disabled by the server stay disabled)" data-i18n-title="perm.tip.root">⚡ root</option>
           </select>
-          <button id="sendBtn" title="送出">➤</button>
+          <button id="sendBtn" title="Send" data-i18n-title="composer.send">➤</button>
         </div>
-        <div id="hint">Enter 送出 · Shift+Enter 換行 · 執行中可按 ■ 停止 · 工具卡片可展開</div>
+        <div id="hint" data-i18n="composer.hint">Enter to send · Shift+Enter for a new line · ■ stops a running task · tool cards expand</div>
       </div>
     </div>
     <aside id="sidePanel" class="hidden">
       <div class="sideSec">
-        <h4>📝 待辦清單 <span class="sp" id="todoCount"></span></h4>
-        <div id="todoList"><div class="spEmpty">（尚無待辦：agent 處理多步驟任務時會自動建立）</div></div>
+        <h4><span data-i18n="todo.title">📝 To-do list</span> <span class="sp" id="todoCount"></span></h4>
+        <div id="todoList"><div class="spEmpty" data-i18n="todo.empty">(No to-dos yet: the agent creates them automatically for multi-step tasks)</div></div>
       </div>
       <div class="sideSec" id="filesSec">
-        <h4>📁 工作區檔案
+        <h4><span data-i18n="files.title">📁 Workspace files</span>
           <span class="sp">
-            <button class="btn sm" id="filesNewBtn" title="新增文字檔">＋</button>
-            <button class="btn sm" id="filesUploadBtn" title="上傳">⬆</button>
-            <button class="btn sm" id="filesRefreshBtn" title="重新整理">🔄</button>
+            <button class="btn sm" id="filesNewBtn" title="New text file" data-i18n-title="files.newTitle">＋</button>
+            <button class="btn sm" id="filesUploadBtn" title="Upload" data-i18n-title="files.upload">⬆</button>
+            <button class="btn sm" id="filesRefreshBtn" title="Refresh" data-i18n-title="files.refresh">🔄</button>
           </span>
         </h4>
-        <div id="fileList"><div class="spEmpty">載入中…</div></div>
+        <div id="fileList"><div class="spEmpty" data-i18n="common.loading">Loading…</div></div>
       </div>
     </aside>
   </div>
@@ -618,37 +619,37 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 <!-- Agent 編輯 -->
 <div id="modalBg">
   <div id="modal">
-    <h3 id="modalTitle">新增 Agent</h3>
+    <h3 id="modalTitle" data-i18n="agent.newTitle">New agent</h3>
     <div class="row2" style="grid-template-columns:2fr 1fr">
-      <div class="field"><label>名稱 *</label><input id="fName" maxlength="64"></div>
-      <div class="field"><label>頭像</label><input id="fAvatar" value="🤖" maxlength="8"></div>
+      <div class="field"><label data-i18n="form.nameReq">Name *</label><input id="fName" maxlength="64"></div>
+      <div class="field"><label data-i18n="form.avatar">Avatar</label><input id="fAvatar" value="🤖" maxlength="8"></div>
     </div>
-    <div class="field"><label>描述</label><input id="fDesc"></div>
+    <div class="field"><label data-i18n="form.desc">Description</label><input id="fDesc"></div>
     <div class="field"><label>System Prompt</label><textarea id="fSys" style="min-height:130px"></textarea></div>
-    <div class="field"><label>預設權限模式（新對話開始時使用，對話中可隨時切換）</label>
+    <div class="field"><label data-i18n="agent.defPerm">Default permission mode (used when a new chat starts; can be changed anytime)</label>
       <select id="fDefPerm">
-        <option value="readonly">👁 只讀：只能搜尋、讀取與查詢</option>
-        <option value="smart" selected>🧠 智能：一般操作自動執行，高風險操作先問我</option>
-        <option value="root">⚡ root：全部直接執行、不詢問</option>
+        <option value="readonly" data-i18n="agent.perm.readonly">👁 Read-only: can only search, read and query</option>
+        <option value="smart" selected data-i18n="agent.perm.smart">🧠 Smart: run normal operations automatically, ask me before high-risk ones</option>
+        <option value="root" data-i18n="agent.perm.root">⚡ root: run everything immediately without asking</option>
       </select></div>
     <div class="row2">
       <div class="field"><label>Temperature</label><input id="fTemp" type="number" step="0.1" min="0" max="2" value="0.7"></div>
       <div class="field"><label>Max Tokens</label><input id="fTokens" type="number" min="1" value="4096"></div>
-      <div class="field"><label>最大工具輪數</label><input id="fIter" type="number" min="1" max="500" value="30"></div>
+      <div class="field"><label data-i18n="agent.maxIter">Max tool rounds</label><input id="fIter" type="number" min="1" max="500" value="30"></div>
     </div>
     <div class="field">
-      <label style="display:flex;align-items:center;gap:8px">可用工具
+      <label style="display:flex;align-items:center;gap:8px"><span data-i18n="agent.tools">Available tools</span>
         <span style="margin-left:auto;display:flex;gap:6px">
-          <label class="switch" style="margin:0"><input type="checkbox" id="fAllTools"> 全部工具（含日後新增）</label>
+          <label class="switch" style="margin:0"><input type="checkbox" id="fAllTools"> <span data-i18n="agent.allTools">All tools (including ones added later)</span></label>
         </span>
       </label>
       <div class="toolGrid" id="toolGrid"></div>
-      <div class="spHint" style="margin-top:4px">是否詢問由對話的權限模式決定：只讀＝只提供讀取類工具；智能＝高風險操作才跳出核准卡片；root＝全部直接執行。劃線的工具已被伺服器停用（滑鼠移上去看原因），任何權限模式都無法使用。</div>
+      <div class="spHint" style="margin-top:4px" data-i18n="agent.toolsHint">Whether you are asked is decided by the conversation's permission mode: read-only = only read tools are offered; smart = an approval card appears only for high-risk operations; root = everything runs immediately. Struck-through tools are disabled by the server (hover to see why) and cannot be used in any mode.</div>
     </div>
     <div class="actions">
-      <button class="btn danger" id="modalDelete" style="margin-right:auto">🗑 刪除</button>
-      <button class="btn" id="modalCancel">取消</button>
-      <button class="btn primary" id="modalSave">儲存</button>
+      <button class="btn danger" id="modalDelete" style="margin-right:auto" data-i18n="common.deleteBtn">🗑 Delete</button>
+      <button class="btn" id="modalCancel" data-i18n="common.cancel">Cancel</button>
+      <button class="btn primary" id="modalSave" data-i18n="common.save">Save</button>
     </div>
   </div>
 </div>
@@ -657,52 +658,52 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 <div id="settingsBg">
   <div id="settingsPanel">
     <div class="spHead">
-      <h3>⚙️ 設定</h3>
+      <h3 data-i18n="set.title">⚙️ Settings</h3>
       <button class="btn" id="settingsClose">✕</button>
     </div>
     <p class="spSub" id="modeDesc"></p>
     <div class="tabs">
-      <div class="tab active" data-tab="tabModel">🔌 模型供應商</div>
+      <div class="tab active" data-tab="tabModel" data-i18n="set.tab.model">🔌 Model providers</div>
       <div class="tab" data-tab="tabSkills">🧩 Skills</div>
       <div class="tab" data-tab="tabMcp">🔗 MCP</div>
-      <div class="tab" data-tab="tabMemory">🧠 長期記憶</div>
-      <div class="tab" data-tab="tabData">💾 資料</div>
+      <div class="tab" data-tab="tabMemory" data-i18n="set.tab.memory">🧠 Long-term memory</div>
+      <div class="tab" data-tab="tabData" data-i18n="set.tab.data">💾 Data</div>
     </div>
 
     <!-- 模型 -->
     <div class="tabPane active" id="tabModel">
       <section class="spSec">
-        <div class="spSecHead"><b>預設模型</b><span id="defaultBadge" class="spBadge">未設定</span></div>
-        <div id="defaultBox" class="spEmpty">尚未設定。</div>
+        <div class="spSecHead"><b data-i18n="model.default">Default model</b><span id="defaultBadge" class="spBadge" data-i18n="common.notSet">Not set</span></div>
+        <div id="defaultBox" class="spEmpty" data-i18n="prov.notSetYet">Not set yet.</div>
       </section>
       <section class="spSec">
         <div class="spSecHead">
-          <b>供應商（<span id="provCount">0</span>）</b>
-          <button class="btn sm" id="addProvBtn">＋ 新增供應商</button>
+          <b><span data-i18n="prov.list">Providers</span> (<span id="provCount">0</span>)</b>
+          <button class="btn sm" id="addProvBtn" data-i18n="prov.addBtn">＋ Add provider</button>
         </div>
         <div id="provList"></div>
       </section>
       <section class="spSec hidden" id="provEditSec">
         <div class="spSecHead">
-          <b id="provEditTitle">新增供應商</b>
-          <span class="spHint">任何 OpenAI 相容端點（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…）</span>
+          <b id="provEditTitle" data-i18n="prov.addTitle">Add provider</b>
+          <span class="spHint" data-i18n="prov.hint">Any OpenAI-compatible endpoint (OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…)</span>
         </div>
-        <div class="field"><label>名稱 *</label><input id="pName" placeholder="例如：OpenAI 官方" maxlength="64"></div>
-        <div class="field"><label>API 位址（base URL）*</label><input id="pBase" placeholder="https://api.openai.com/v1"></div>
-        <div class="field"><label>API Key</label><input id="pKey" type="password" autocomplete="new-password" placeholder="sk-…（本地 Ollama 可留空）"></div>
-        <div class="field inline hidden" id="pClearRow"><input type="checkbox" id="pClear"><label for="pClear">清除已儲存的金鑰</label></div>
+        <div class="field"><label data-i18n="form.nameReq">Name *</label><input id="pName" placeholder="e.g. OpenAI official" data-i18n-placeholder="prov.namePh" maxlength="64"></div>
+        <div class="field"><label data-i18n="prov.base">API address (base URL) *</label><input id="pBase" placeholder="https://api.openai.com/v1"></div>
+        <div class="field"><label>API Key</label><input id="pKey" type="password" autocomplete="new-password" placeholder="sk-… (can be empty for local Ollama)" data-i18n-placeholder="prov.keyPh"></div>
+        <div class="field inline hidden" id="pClearRow"><input type="checkbox" id="pClear"><label for="pClear" data-i18n="prov.clearKey">Clear the saved key</label></div>
         <div class="actions">
-          <button class="btn" id="pCancel">取消</button>
-          <button class="btn" id="pTestBtn">🧪 測試連線</button>
-          <button class="btn primary" id="pSave">儲存供應商</button>
+          <button class="btn" id="pCancel" data-i18n="common.cancel">Cancel</button>
+          <button class="btn" id="pTestBtn" data-i18n="common.testBtn">🧪 Test connection</button>
+          <button class="btn primary" id="pSave" data-i18n="prov.save">Save provider</button>
         </div>
         <div id="pMsg" class="spMsg"></div>
         <div id="modelBox" class="hidden">
           <div class="spSecHead" style="margin-top:6px">
-            <b id="modelBoxTitle">模型列表</b>
-            <button class="btn sm" id="modelRefresh">🔄 重新拉取</button>
+            <b id="modelBoxTitle" data-i18n="model.list">Models</b>
+            <button class="btn sm" id="modelRefresh" data-i18n="model.refetch">🔄 Fetch again</button>
           </div>
-          <div class="field"><input id="modelFilter" placeholder="🔍 輸入關鍵字篩選模型（例如 gpt、deepseek、7b…）"></div>
+          <div class="field"><input id="modelFilter" placeholder="🔍 Filter models by keyword (e.g. gpt, deepseek, 7b…)" data-i18n-placeholder="model.filterPh"></div>
           <div id="modelStatus" class="spMsg"></div>
           <div id="modelList" class="modelList"></div>
         </div>
@@ -711,13 +712,12 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 
     <!-- Skills -->
     <div class="tabPane" id="tabSkills">
-      <p class="spSub">Skill = 一份 <code>SKILL.md</code>（front matter 寫 <code>name</code> 與 <code>description</code>，下方是完整說明）。
-        系統提示只放名稱與描述，agent 需要時呼叫 <code>load_skill</code> 取得全文。可上傳 .md 或含 SKILL.md 資料夾的 .zip。</p>
+      <p class="spSub" data-i18n-html="skills.intro">A skill is a <code>SKILL.md</code> file (<code>name</code> and <code>description</code> in the front matter, full instructions below). Only the name and description go into the system prompt; the agent calls <code>load_skill</code> to get the full text when needed. Upload a .md file, or a .zip containing folders with SKILL.md.</p>
       <section class="spSec">
-        <div class="spSecHead"><b>我的 Skills</b>
+        <div class="spSecHead"><b data-i18n="skills.mine">My skills</b>
           <span style="display:flex;gap:6px">
-            <button class="btn sm" id="skillUploadBtn">⬆ 上傳 .md / .zip</button>
-            <button class="btn sm" id="skillNewBtn">＋ 新增</button>
+            <button class="btn sm" id="skillUploadBtn" data-i18n="skills.upload">⬆ Upload .md / .zip</button>
+            <button class="btn sm" id="skillNewBtn" data-i18n="common.addBtn">＋ Add</button>
           </span>
           <input type="file" id="skillFile" accept=".md,.zip,.markdown,.txt" multiple style="display:none">
         </div>
@@ -725,56 +725,55 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
         <div id="skillMsg" class="spMsg"></div>
       </section>
       <section class="spSec hidden" id="skillEditSec">
-        <div class="spSecHead"><b id="skillEditTitle">新增 Skill</b></div>
-        <div class="field"><textarea id="skillContent" class="code" placeholder="---&#10;name: my-skill&#10;description: 什麼時候該用這個 skill&#10;---&#10;&#10;# 步驟&#10;1. …"></textarea></div>
+        <div class="spSecHead"><b id="skillEditTitle" data-i18n="skills.newTitle">New skill</b></div>
+        <div class="field"><textarea id="skillContent" class="code" placeholder="---&#10;name: my-skill&#10;description: When to use this skill&#10;---&#10;&#10;# Steps&#10;1. …" data-i18n-placeholder="skills.ph"></textarea></div>
         <div class="actions">
-          <button class="btn" id="skillCancel">取消</button>
-          <button class="btn primary" id="skillSave">儲存</button>
+          <button class="btn" id="skillCancel" data-i18n="common.cancel">Cancel</button>
+          <button class="btn primary" id="skillSave" data-i18n="common.save">Save</button>
         </div>
       </section>
       <section class="spSec">
-        <div class="spSecHead"><b>伺服器內建 Skills</b><span class="spHint">來自 data/skills/ 與 skills/ 資料夾</span></div>
+        <div class="spSecHead"><b data-i18n="skills.builtin">Built-in server skills</b><span class="spHint" data-i18n="skills.builtinHint">From the data/skills/ and skills/ folders</span></div>
         <div id="builtinSkillList"></div>
       </section>
     </div>
 
     <!-- MCP -->
     <div class="tabPane" id="tabMcp">
-      <p class="spSub">只支援<b>遠端</b> MCP 伺服器（Streamable HTTP 或 SSE），不支援 stdio。工具會以 <code>mcp__伺服器__工具</code> 名稱提供給 agent。</p>
+      <p class="spSub" data-i18n-html="mcp.intro">Only <b>remote</b> MCP servers (Streamable HTTP or SSE) are supported; stdio is not. Tools are offered to the agent as <code>mcp__server__tool</code>.</p>
       <section class="spSec">
-        <div class="spSecHead"><b>MCP 伺服器</b><button class="btn sm" id="mcpNewBtn">＋ 新增</button></div>
+        <div class="spSecHead"><b data-i18n="mcp.servers">MCP servers</b><button class="btn sm" id="mcpNewBtn" data-i18n="common.addBtn">＋ Add</button></div>
         <div id="mcpList"></div>
       </section>
       <section class="spSec hidden" id="mcpEditSec">
-        <div class="spSecHead"><b id="mcpEditTitle">新增 MCP 伺服器</b></div>
+        <div class="spSecHead"><b id="mcpEditTitle" data-i18n="mcp.newTitle">New MCP server</b></div>
         <div class="row2" style="grid-template-columns:1fr 1fr">
-          <div class="field"><label>名稱 *</label><input id="mName" maxlength="64" placeholder="例如 github"></div>
-          <div class="field"><label>類型</label>
+          <div class="field"><label data-i18n="form.nameReq">Name *</label><input id="mName" maxlength="64" placeholder="e.g. github" data-i18n-placeholder="mcp.namePh"></div>
+          <div class="field"><label data-i18n="form.type">Type</label>
             <select id="mTransport">
-              <option value="auto">自動（先 Streamable HTTP，再 SSE）</option>
+              <option value="auto" data-i18n="mcp.auto">Auto (Streamable HTTP first, then SSE)</option>
               <option value="streamable_http">Streamable HTTP</option>
-              <option value="sse">SSE（舊版）</option>
+              <option value="sse" data-i18n="mcp.sse">SSE (legacy)</option>
             </select></div>
         </div>
         <div class="field"><label>URL *</label><input id="mUrl" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false"></div>
-        <div class="field inline"><input type="checkbox" id="mAuth"><label for="mAuth">需要認證</label></div>
+        <div class="field inline"><input type="checkbox" id="mAuth"><label for="mAuth" data-i18n="mcp.auth">Requires authentication</label></div>
         <div class="field hidden" id="mTokenField"><label>Token</label>
-          <input id="mToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="貼上 token（Kite 會自動加上 Authorization: Bearer）">
-          <div class="spHint">直接貼 token 即可；已含「Bearer 」也不會重複。</div></div>
+          <input id="mToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste the token (Kite adds Authorization: Bearer automatically)" data-i18n-placeholder="mcp.tokenPh">
+          <div class="spHint" data-i18n="mcp.tokenHint">Just paste the token; a leading "Bearer " is not duplicated.</div></div>
         <details id="mAdv" class="field">
-          <summary class="spHint" style="cursor:pointer">自訂標頭（選填）</summary>
-          <textarea id="mHeaders" class="code" style="min-height:70px;margin-top:6px" placeholder="X-Api-Key: xxx（每行一個 Key: Value，或 JSON）"></textarea>
-          <div class="spHint" id="mHeadersHint">一般不需要填。認證請用上面的「需要認證」。</div>
-          <div class="field inline hidden" id="mClearHdrRow" style="margin-top:4px"><input type="checkbox" id="mClearHeaders"><label for="mClearHeaders">清除已存的自訂標頭</label></div>
+          <summary class="spHint" style="cursor:pointer" data-i18n="mcp.customHeaders">Custom headers (optional)</summary>
+          <textarea id="mHeaders" class="code" style="min-height:70px;margin-top:6px" placeholder="X-Api-Key: xxx (one Key: Value per line, or JSON)" data-i18n-placeholder="mcp.headersPh"></textarea>
+          <div class="spHint" id="mHeadersHint" data-i18n="mcp.headersHint">Usually not needed. For authentication, use "Requires authentication" above.</div>
+          <div class="field inline hidden" id="mClearHdrRow" style="margin-top:4px"><input type="checkbox" id="mClearHeaders"><label for="mClearHeaders" data-i18n="mcp.clearHeaders">Clear saved custom headers</label></div>
         </details>
-        <div class="field inline"><input type="checkbox" id="mEnabled" checked><label for="mEnabled">啟用</label></div>
-        <div class="field inline"><input type="checkbox" id="mTrustRo"><label for="mTrustRo">信任唯讀標註</label></div>
-        <div class="spHint" style="margin:-4px 0 8px">預設關閉：「👁 只讀」模式下，這個伺服器標示 <code>readOnlyHint</code> 的工具每次都要你核准。
-          MCP 規格明定 annotations 只是伺服器提供的提示、不是安全保證；只有在你信任這個伺服器時才開啟（開啟後只讀模式直接執行這些工具）。</div>
+        <div class="field inline"><input type="checkbox" id="mEnabled" checked><label for="mEnabled" data-i18n="common.enabled">Enabled</label></div>
+        <div class="field inline"><input type="checkbox" id="mTrustRo"><label for="mTrustRo" data-i18n="mcp.trustRo">Trust read-only hints</label></div>
+        <div class="spHint" style="margin:-4px 0 8px" data-i18n-html="mcp.trustHint">Off by default: in "👁 Read-only" mode, tools this server marks with <code>readOnlyHint</code> need your approval every time. The MCP spec says annotations are only hints from the server, not a security guarantee; turn this on only if you trust this server (read-only mode then runs these tools directly).</div>
         <div class="actions">
-          <button class="btn" id="mCancel">取消</button>
-          <button class="btn" id="mTest">🧪 測試連線</button>
-          <button class="btn primary" id="mSave">儲存</button>
+          <button class="btn" id="mCancel" data-i18n="common.cancel">Cancel</button>
+          <button class="btn" id="mTest" data-i18n="common.testBtn">🧪 Test connection</button>
+          <button class="btn primary" id="mSave" data-i18n="common.save">Save</button>
         </div>
         <div id="mMsg" class="spMsg"></div>
       </section>
@@ -782,13 +781,13 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 
     <!-- 記憶 -->
     <div class="tabPane" id="tabMemory">
-      <p class="spSub">agent 會用 <code>memory_save</code> 記住跨對話的事實與偏好，並自動把相關記憶放進系統提示。你也可以手動新增或刪除。</p>
+      <p class="spSub" data-i18n-html="mem.intro">The agent uses <code>memory_save</code> to remember facts and preferences across conversations, and relevant memories are added to the system prompt automatically. You can also add or delete them here.</p>
       <section class="spSec">
         <div class="field" style="display:flex;gap:6px">
-          <input id="memInput" placeholder="新增一筆記憶，例如：我偏好用正體中文回答">
-          <button class="btn sm" id="memAdd">＋ 新增</button>
+          <input id="memInput" placeholder="Add a memory, e.g. I prefer answers in English" data-i18n-placeholder="mem.addPh">
+          <button class="btn sm" id="memAdd" data-i18n="common.addBtn">＋ Add</button>
         </div>
-        <div class="field"><input id="memSearch" placeholder="🔍 搜尋記憶"></div>
+        <div class="field"><input id="memSearch" placeholder="🔍 Search memories" data-i18n-placeholder="mem.searchPh"></div>
         <div id="memList"></div>
       </section>
     </div>
@@ -796,19 +795,18 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
     <!-- 資料 -->
     <div class="tabPane" id="tabData">
       <section class="spSec" id="dataBrowser">
-        <div class="spSecHead"><b>瀏覽器資料匯出 / 匯入</b></div>
-        <p class="spSub">瀏覽器模式下，所有資料（供應商與金鑰、Agents、對話、Skills、MCP、記憶）只存在這個瀏覽器的 IndexedDB。
-          換電腦或清除瀏覽器資料前請先匯出。<b>匯出檔包含 API 金鑰，請妥善保管。</b></p>
+        <div class="spSecHead"><b data-i18n="data.title">Export / import browser data</b></div>
+        <p class="spSub" data-i18n-html="data.intro">In browser mode, all data (providers and keys, agents, chats, skills, MCP, memories) lives only in this browser's IndexedDB. Export it before switching computers or clearing browser data. <b>The export file contains API keys; keep it safe.</b></p>
         <div class="actions" style="justify-content:flex-start">
-          <button class="btn" id="exportBtn">⬇ 匯出 JSON</button>
-          <button class="btn" id="importBtn">⬆ 匯入 JSON</button>
-          <button class="btn danger" id="wipeBtn">🗑 清除全部瀏覽器資料</button>
+          <button class="btn" id="exportBtn" data-i18n="data.export">⬇ Export JSON</button>
+          <button class="btn" id="importBtn" data-i18n="data.import">⬆ Import JSON</button>
+          <button class="btn danger" id="wipeBtn" data-i18n="data.wipe">🗑 Clear all browser data</button>
           <input type="file" id="importFile" accept=".json" style="display:none">
         </div>
         <div id="dataMsg" class="spMsg"></div>
       </section>
       <section class="spSec">
-        <div class="spSecHead"><b>伺服器狀態</b></div>
+        <div class="spSecHead"><b data-i18n="data.server">Server status</b></div>
         <div id="serverInfo" class="spEmpty"></div>
       </section>
     </div>
@@ -822,11 +820,11 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
       <div class="vTitle"><b id="vName"></b><span id="vMeta"></span></div>
       <div class="vTabs" id="vTabs"></div>
       <div class="vActs">
-        <button class="btn sm primary hidden" id="vSave" title="儲存（Ctrl/⌘+S）">💾 儲存</button>
-        <a class="btn sm" id="vDownload" title="下載">⬇ 下載</a>
-        <button class="btn sm" id="vRename" title="重新命名 / 移動">✏️</button>
-        <button class="btn sm danger" id="vDelete" title="刪除">🗑</button>
-        <button class="btn sm" id="vClose" title="關閉（Esc）">✕</button>
+        <button class="btn sm primary hidden" id="vSave" title="Save (Ctrl/⌘+S)" data-i18n-title="v.saveTitle" data-i18n="v.save">💾 Save</button>
+        <a class="btn sm" id="vDownload" title="Download" data-i18n-title="common.download" data-i18n="common.downloadBtn">⬇ Download</a>
+        <button class="btn sm" id="vRename" title="Rename / move" data-i18n-title="files.renameMove">✏️</button>
+        <button class="btn sm danger" id="vDelete" title="Delete" data-i18n-title="common.delete">🗑</button>
+        <button class="btn sm" id="vClose" title="Close (Esc)" data-i18n-title="v.close">✕</button>
       </div>
     </div>
     <div id="vNotice" class="vNotice hidden"></div>
@@ -834,6 +832,849 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
   </div>
 </div>
 
+<script>
+/* ================= i18n (zh-Hant / en): t(key, params), data-i18n* attributes ================= */
+const I18N = {};
+/* i18n:zh-Hant:start */
+I18N["zh-Hant"] = {
+  "common.loginRequired": "需要登入",
+  "composer.stop": "停止",
+  "perm.tip.smart": "智能：一般操作自動執行，高風險操作會在對話中跳出核准卡片",
+  "model.provMissing": "（找不到供應商）",
+  "model.defaultIs": "預設：{model}",
+  "model.defaultUnset": "預設模型（未設定）",
+  "model.fetchFailedTag": "（拉取失敗）",
+  "model.refetchList": "⟳ 重新拉取模型列表",
+  "model.selCur": "本對話使用：{model}（每個對話各自記住）",
+  "model.selFollowIs": "跟隨預設模型：{model}（每個對話各自記住）",
+  "model.selFollow": "跟隨預設模型（每個對話各自記住）",
+  "common.dupName": "名稱重複",
+  "model.provGone": "這個對話選的模型「{model}」所屬的供應商已不存在：請在聊天框的模型選單改選其他模型",
+  "model.notConfigured": "尚未設定 LLM 供應商或預設模型：請按左下角 ⚙️ →「模型供應商」設定",
+  "status.ready": "LLM 已設定",
+  "status.notReady": "尚未設定供應商 / 模型 — 按左下角 ⚙️ 設定",
+  "status.setupHint": "⚠️ <b style=\"color:var(--warn)\">尚未設定 LLM 供應商／模型</b> — 按左下角 <b>⚙️</b> →「模型供應商」：新增 → 拉取模型 → 設為預設",
+  "status.noApi": "無法連線 API",
+  "mode.server": "☁ 伺服器",
+  "mode.browser": "💻 瀏覽器",
+  "mode.serverTitle": "伺服器模式：資料存在資料庫（Turso）",
+  "mode.browserTitle": "瀏覽器模式：所有資料只存在這個瀏覽器，伺服器不保存",
+  "mode.serverDesc": "☁ <b>伺服器模式</b>：設定、對話、Skills、MCP、記憶都存在資料庫（Turso）。API 金鑰只會以遮罩顯示；編輯時金鑰欄留空＝保留原金鑰。",
+  "mode.browserDesc": "💻 <b>瀏覽器模式</b>：伺服器不保存任何資料，全部存在這個瀏覽器（IndexedDB），每次對話時才把需要的設定送到伺服器使用。記得到「資料」分頁匯出備份。",
+  "files.disabled": "瀏覽器模式未設定 KITE_PASSWORD：伺服器端檔案與程式執行工具已停用。",
+  "agent.editTitleName": "編輯 Agent：{name}",
+  "agent.mcpAll": "遠端 MCP 伺服器「{name}」的所有工具",
+  "agent.noTools": "（無法取得工具清單）",
+  "agent.nameEmpty": "名稱不能為空",
+  "common.saveFailed": "儲存失敗：{msg}",
+  "agent.confirmDel": "刪除這個 Agent 與它的所有對話？",
+  "side.noChats": "尚無對話",
+  "chat.untitled": "未命名",
+  "chat.confirmDel": "刪除對話「{title}」？",
+  "chat.defaultTitle": "對話",
+  "tool.search_web": "搜尋網路",
+  "tool.web_fetch": "讀取網頁",
+  "tool.http_request": "HTTP 請求",
+  "tool.download_file": "下載檔案",
+  "tool.calculator": "計算",
+  "tool.list_files": "列出檔案",
+  "tool.read_file": "讀取檔案",
+  "tool.write_file": "寫入檔案",
+  "tool.edit_file": "編輯檔案",
+  "tool.multi_edit": "批次編輯",
+  "tool.insert_lines": "插入內容",
+  "tool.delete_file": "刪除",
+  "tool.move_file": "移動 / 改名",
+  "tool.copy_file": "複製",
+  "tool.make_dir": "建立資料夾",
+  "tool.file_info": "檔案資訊",
+  "tool.read_document": "讀取文件",
+  "tool.glob_files": "尋找檔案",
+  "tool.grep_files": "搜尋內容",
+  "tool.zip_files": "打包成 ZIP",
+  "tool.unzip_file": "解壓縮",
+  "tool.run_shell": "執行指令",
+  "tool.run_python": "執行 Python",
+  "tool.todo_write": "更新待辦",
+  "tool.memory_save": "存入記憶",
+  "tool.memory_search": "搜尋記憶",
+  "tool.memory_delete": "刪除記憶",
+  "tool.load_skill": "載入 Skill",
+  "tool.spawn_subagent": "子代理",
+  "tool.hub_agents": "協作對象",
+  "tool.hub_ask": "詢問 agent",
+  "tool.hub_post": "群組發言",
+  "tool.hub_create_task": "指派任務",
+  "tool.hub_tasks": "查看任務",
+  "tc.edits": "（{n} 處）",
+  "tc.items": "{n} 項",
+  "tc.recent": "（最近）",
+  "dur.ms": "{n} 毫秒",
+  "dur.s": "{n} 秒",
+  "dur.ms2": "{m} 分 {s} 秒",
+  "common.copied": "已複製",
+  "common.copyFailed": "複製失敗",
+  "common.copy": "複製",
+  "tc.showAll": "顯示全部（{lines} 行、{chars} 字）",
+  "tc.argsRaw": "參數（原始）",
+  "tc.command": "指令",
+  "tc.timeout": "逾時：{n} 秒",
+  "tc.code": "程式碼",
+  "tc.args": "參數",
+  "tc.content": "內容",
+  "tc.result": "結果",
+  "tc.noOutput": "（沒有輸出）",
+  "tc.output": "輸出",
+  "tc.exitCode": "結束代碼 {code}",
+  "tc.searchResults": "搜尋結果（{n}）",
+  "tc.truncated": "已截斷（下一段從第 {n} 字開始）",
+  "tc.contentLines": "內容（第 {n} 行，共 {total} 行）",
+  "tc.response": "回應 HTTP {status}",
+  "tc.calls": "{n} 個工具呼叫",
+  "tc.nRunning": "{n} 執行中",
+  "tc.nFailed": "{n} 失敗",
+  "tc.allDone": "全部完成",
+  "st.running": "執行中",
+  "st.done": "完成",
+  "st.failed": "失敗",
+  "st.denied": "已拒絕",
+  "st.stopped": "已停止",
+  "ap.subagent": "（子代理）",
+  "ap.subagentNamed": "（子代理「{name}」）",
+  "ap.needs": "需要你的核准：{tool}",
+  "ap.waiting": "等待中…",
+  "ap.highRisk": "高風險操作",
+  "ap.remember": "本對話都允許此類操作",
+  "ap.deny": "拒絕",
+  "ap.allow": "允許",
+  "ap.sendFailed": "送出失敗：{msg}",
+  "ap.allowedAlways": "已允許（本對話都允許）",
+  "ap.allowed": "已允許",
+  "ap.stoppedDenied": "已停止（視為拒絕）",
+  "files.previewEdit": "預覽 / 編輯：{path}",
+  "files.moveToFolder": "移到資料夾",
+  "files.dir.projects": "專案",
+  "files.dir.chats": "對話",
+  "files.curChat": "目前對話",
+  "files.emptyShort": "空",
+  "files.zipTitle": "下載為 ZIP（整個資料夾打包下載）",
+  "files.newProject": "新增專案資料夾",
+  "files.newSub": "新增子資料夾",
+  "files.rename": "重新命名",
+  "files.delDir": "刪除資料夾",
+  "files.emptyDir": "（空資料夾）",
+  "files.tooMany": "…（檔案太多，只列出前 2000 個）",
+  "files.legacyTitle": "2.4.0 之前直接放在工作區根目錄的檔案；根目錄已不允許新增檔案",
+  "files.legacy": "根目錄舊檔",
+  "files.mvAllTitle": "全部移到一個資料夾",
+  "files.mvAll": "📦 全部移走",
+  "files.wsEmpty": "（工作區是空的）",
+  "files.moveWhere": "把「{name}」移到哪個資料夾？（相對於工作區根目錄）",
+  "files.legacyDir": "專案/舊檔",
+  "files.enterDir": "請輸入資料夾，例如 {dir}",
+  "files.zipFailed": "下載為 ZIP 失敗：{msg}",
+  "files.confirmDelDir": "刪除資料夾「{path}」以及裡面所有檔案？",
+  "files.confirmDel": "刪除 {path}？",
+  "files.newPathRoot": "新的路徑（相對於工作區根目錄，可移到其他資料夾）",
+  "files.newProjectName": "新專案資料夾名稱",
+  "files.newDirIn": "在「{path}」裡新增資料夾",
+  "files.moveAllWhere": "把 {n} 個根目錄舊檔全部移到哪個資料夾？",
+  "files.someNotMoved": "部分檔案沒有移動：",
+  "common.listSep": "、",
+  "files.uploaded": "（已上傳到工作區：{names}）",
+  "files.uploadFailed": "上傳失敗：{msg}",
+  "v.emptyTable": "（空白表格）",
+  "v.tableBig": "表格過大：只顯示前 {rows} 列、{cols} 欄",
+  "v.edit": "✏️ 編輯",
+  "v.preview": "預覽",
+  "v.source": "原始碼",
+  "v.table": "表格",
+  "v.formatted": "格式化",
+  "v.view": "檢視",
+  "v.newUnsaved": "新檔案（尚未儲存）",
+  "v.unsaved": "● 未儲存",
+  "v.wrap": "自動換行",
+  "v.editHint": "Ctrl/⌘+S 儲存 · Tab 縮排",
+  "v.crlf": "存檔時保留 CRLF 換行",
+  "v.noHl": "檔案較大：不上色",
+  "v.sandbox": "🛡 沙箱預覽：獨立來源，無法讀取本站 Cookie / 資料；相對路徑的圖片與樣式不會載入",
+  "v.allowScripts": "允許執行腳本",
+  "v.htmlPreview": "HTML 預覽",
+  "v.jsonErr": "JSON 解析失敗：{msg}",
+  "v.pdfPreview": "PDF 預覽",
+  "v.extFile": ".{ext} 檔",
+  "v.unknownType": "未知類型",
+  "v.noPreview": "這個檔案無法在瀏覽器中預覽，請下載後以對應的程式開啟。",
+  "v.confirmDiscard": "「{path}」有尚未儲存的修改，確定要放棄嗎？",
+  "v.truncated": "⚠ 檔案較大（{size}）：只顯示前 {max}，無法線上編輯。完整內容請下載。",
+  "v.tooBigEdit": "檔案超過線上編輯上限（{max}），只能預覽。",
+  "v.newPath": "新檔案路徑（相對於工作區根目錄；根目錄不能直接放檔案）",
+  "v.notesDir": "專案/筆記",
+  "v.badPath": "路徑不正確",
+  "v.rootNoFiles": "工作區根目錄不能直接放檔案，請放到資料夾內，例如 {example}",
+  "v.saved": "✓ 已儲存",
+  "v.modified": "檔案已被修改",
+  "v.conflict": "{msg}。要怎麼處理？",
+  "v.reloadDiscard": "重新載入（放棄我的修改）",
+  "v.overwrite": "用我的版本覆寫",
+  "v.notNow": "先不要",
+  "common.connFailed": "連線失敗",
+  "v.saveFirst": "請先儲存或放棄修改，再重新命名。",
+  "v.newPathShort": "新的路徑（可移到其他資料夾）",
+  "v.renameFailed": "重新命名失敗：{msg}",
+  "v.confirmDel": "刪除 {path}？此動作無法復原。",
+  "common.deleteFailed": "刪除失敗：{msg}",
+  "v.agentChanged": "⚠ agent 剛修改了這個檔案。你有尚未儲存的修改：",
+  "v.previewHere": "在頁面內預覽",
+  "v.previewBtn": "👁 預覽",
+  "run.reconnecting": "⟳ 連線中斷，正在接回執行中的任務…（任務在伺服器上繼續執行）",
+  "run.lostNoLog": "⚠️ 與伺服器的連線中斷，且伺服器已沒有這次執行的紀錄（可能已重新啟動）。",
+  "run.reloaded": "已重新載入對話內容。",
+  "run.noServer": "⚠️ 無法連線伺服器，訊息可能沒有送出。",
+  "run.model": "模型：{model}",
+  "run.retry": "⟳ 模型請求失敗，{delay} 秒後重試（第 {attempt}/{max} 次）：{error}",
+  "st.awaitingApproval": "等待核准",
+  "run.remembered": "✅ 本對話之後都允許此類操作（{category}）",
+  "run.memSaved": "🧠 已存入長期記憶：{text}",
+  "run.summarized": "🗜 對話過長，較早的內容已濃縮為摘要",
+  "run.stopped": "■ 已停止",
+  "common.loadFailed": "載入失敗：{msg}",
+  "prov.noModel": "還<b>沒有選模型</b>。按供應商的「📥 拉取模型」，點一個模型設為預設。",
+  "prov.noProvider": "尚未設定。請先在下方<b>新增供應商</b>，再拉取模型並設為預設。",
+  "prov.provider": "供應商",
+  "prov.model": "模型",
+  "prov.saveDefault": "✓ 儲存預設",
+  "prov.needModel": "請填模型名稱",
+  "prov.none": "尚無供應商。按右上「＋ 新增供應商」。",
+  "prov.keyMasked": "金鑰（已遮罩）",
+  "prov.noKey": "無金鑰",
+  "prov.defaultStar": "★ 預設",
+  "prov.fetchModels": "📥 拉取模型",
+  "prov.confirmDel": "刪除此供應商？",
+  "prov.editTitle": "編輯供應商：{name}",
+  "prov.curKey": "目前金鑰：{key}（留空＝保留原金鑰）",
+  "prov.noKeyNow": "（目前沒有金鑰）",
+  "prov.required": "名稱與 API 位址必填",
+  "common.savedOk": "已儲存 ✓",
+  "common.testing": "⏳ 測試中…",
+  "prov.testOk": "✓ 連線成功（{picked}：{model}）",
+  "model.fetching": "拉取中…",
+  "model.fetchingModels": "⏳ 拉取模型中…",
+  "model.got": "✓ 取得 {n} 個模型",
+  "model.noMatch": "沒有符合的模型",
+  "model.isDefault": "目前預設",
+  "model.setDefault": "設為預設",
+  "skills.files": "{n} 個附檔",
+  "skills.noBuiltin": "（沒有內建 skill）",
+  "skills.none": "（尚無 skill，可上傳或新增）",
+  "skills.serverBuiltin": "伺服器模式下內建 skill 已匯入「我的 Skills」，請在上方切換",
+  "skills.confirmDel": "刪除 skill「{name}」？",
+  "skills.viewBuiltin": "檢視內建 skill：{name}（唯讀）",
+  "skills.edit": "編輯 skill：{name}",
+  "skills.template": "---\nname: my-skill\ndescription: 說明什麼情況該使用這個 skill\n---\n\n# 步驟\n1. \n",
+  "skills.imported": "✓ 已匯入：{names}",
+  "mcp.headersJsonErr": "自訂標頭 JSON 格式錯誤：{msg}",
+  "common.disabled": "停用",
+  "mcp.authTag": "🔒 認證",
+  "mcp.trustTagTitle": "只讀模式下 readOnlyHint 工具免核准",
+  "mcp.customLabel": "自訂標頭",
+  "mcp.none": "（尚無 MCP 伺服器）",
+  "mcp.confirmDel": "刪除這個 MCP 伺服器？",
+  "mcp.editTitle": "編輯 MCP：{name}",
+  "mcp.tokenSaved": "已儲存：{token}（留空＝保留原 token）",
+  "mcp.curHeaders": "目前自訂標頭：{names}（留空＝保留原標頭）",
+  "common.yes": "是",
+  "common.no": "否",
+  "diag.transport": "傳輸",
+  "diag.finalUrl": "最終網址",
+  "diag.protocol": "協定版本",
+  "diag.offered": "提出",
+  "diag.negotiated": "協商",
+  "diag.proxyVars": "環境 proxy 變數",
+  "diag.none": "（無）",
+  "diag.useEnvProxy": "使用環境 proxy（KITE_MCP_USE_ENV_PROXY）",
+  "diag.proxyUsed": "這次實際經過 proxy",
+  "diag.ipPinned": "固定 IP 直連",
+  "diag.addr": "連線位址",
+  "diag.viaProxy": "經過 proxy",
+  "diag.respHeaders": "回應標頭",
+  "diag.reqHeaders": "送出標頭",
+  "diag.title": "診斷",
+  "mcp.toolsFound": "{n} 個工具（{names}）",
+  "mcp.required": "名稱與 URL 必填",
+  "mcp.needToken": "已勾選「需要認證」，請填 Token",
+  "mem.none": "（沒有記憶）",
+  "srv.version": "版本",
+  "srv.mode": "模式",
+  "srv.modeServer": "伺服器（Turso）",
+  "srv.modeBrowser": "瀏覽器儲存",
+  "srv.password": "密碼",
+  "srv.on": "已啟用",
+  "srv.off": "未啟用",
+  "srv.workspace": "工作區",
+  "srv.available": "可用",
+  "srv.disabledTools": "停用的工具",
+  "data.exported": "✓ 已匯出（含 API 金鑰，請妥善保管）",
+  "data.notExport": "不是 Kite Agent 的匯出檔",
+  "data.confirmImport": "匯入會取代目前瀏覽器中的所有資料，確定？",
+  "data.imported": "✓ 匯入完成",
+  "data.confirmWipe": "清除這個瀏覽器中的所有 Kite Agent 資料（供應商、對話、Skills、MCP、記憶）？此動作無法復原。",
+  "data.wiped": "已清除",
+  "init.failed": "初始化失敗：{msg}",
+  "brand.sub": "單埠 · 工具鏈 · Skills · MCP",
+  "brand.modeTitle": "儲存模式",
+  "agent.editTitle": "編輯目前的 Agent",
+  "agent.newTitle": "新增 Agent",
+  "side.newChat": "＋ 新對話",
+  "side.settingsTitle": "設定：模型 / Skills / MCP / 記憶 / 資料",
+  "side.consoleTitle": "協作主控臺：多 agent 群組聊天、任務分派、跨實例協作",
+  "side.logout": "登出",
+  "side.status": "連線狀態",
+  "head.menu": "側欄",
+  "chat.newTitle": "新對話",
+  "perm.badgeTitle": "這個對話的權限模式",
+  "perm.smart": "🧠 智能",
+  "head.sideTitle": "待辦清單與工作區檔案",
+  "head.side": "📋 待辦 / 檔案",
+  "welcome.text": "搜尋網路、讀寫檔案、執行程式、規劃待辦、長期記憶、Skills 與遠端 MCP —— 全部在一個埠口完成。",
+  "welcome.q1": "搜尋一下今天台北的天氣，整理成三點",
+  "welcome.q1.label": "🌤 搜尋今天台北天氣",
+  "welcome.q2": "用 Python 算出 1 到 100 的質數，存成 primes.txt",
+  "welcome.q2.label": "🐍 執行程式並存檔",
+  "welcome.q3": "先列待辦計畫，再寫一份「AI 時代的個人生產力」簡報大綱存成檔案",
+  "welcome.q3.label": "📝 規劃並產出檔案",
+  "composer.attach": "上傳檔案到工作區",
+  "composer.ph": "輸入訊息…（Enter 送出，Shift+Enter 換行）",
+  "model.selTitle": "模型（每個對話各自記住；預設＝跟隨設定裡的預設模型）",
+  "model.default": "預設模型",
+  "perm.selTitle": "權限模式（每個對話各自記住）",
+  "perm.tip.readonly": "只讀：只能搜尋、讀取與查詢，不能寫檔、刪除或執行程式",
+  "perm.readonly": "👁 只讀",
+  "perm.tipSel.smart": "智能：一般操作自動執行，高風險操作（刪除工作區外檔案、sudo、強制推送…）先問你",
+  "perm.tip.root": "root：所有工具直接執行、不詢問（伺服器停用的工具仍停用）",
+  "composer.send": "送出",
+  "composer.hint": "Enter 送出 · Shift+Enter 換行 · 執行中可按 ■ 停止 · 工具卡片可展開",
+  "todo.title": "📝 待辦清單",
+  "todo.empty": "（尚無待辦：agent 處理多步驟任務時會自動建立）",
+  "files.title": "📁 工作區檔案",
+  "files.newTitle": "新增文字檔",
+  "files.upload": "上傳",
+  "files.refresh": "重新整理",
+  "common.loading": "載入中…",
+  "form.nameReq": "名稱 *",
+  "form.avatar": "頭像",
+  "form.desc": "描述",
+  "agent.defPerm": "預設權限模式（新對話開始時使用，對話中可隨時切換）",
+  "agent.perm.readonly": "👁 只讀：只能搜尋、讀取與查詢",
+  "agent.perm.smart": "🧠 智能：一般操作自動執行，高風險操作先問我",
+  "agent.perm.root": "⚡ root：全部直接執行、不詢問",
+  "agent.maxIter": "最大工具輪數",
+  "agent.tools": "可用工具",
+  "agent.allTools": "全部工具（含日後新增）",
+  "agent.toolsHint": "是否詢問由對話的權限模式決定：只讀＝只提供讀取類工具；智能＝高風險操作才跳出核准卡片；root＝全部直接執行。劃線的工具已被伺服器停用（滑鼠移上去看原因），任何權限模式都無法使用。",
+  "common.deleteBtn": "🗑 刪除",
+  "common.cancel": "取消",
+  "common.save": "儲存",
+  "set.title": "⚙️ 設定",
+  "set.tab.model": "🔌 模型供應商",
+  "set.tab.memory": "🧠 長期記憶",
+  "set.tab.data": "💾 資料",
+  "common.notSet": "未設定",
+  "prov.notSetYet": "尚未設定。",
+  "prov.list": "供應商",
+  "prov.addBtn": "＋ 新增供應商",
+  "prov.addTitle": "新增供應商",
+  "prov.hint": "任何 OpenAI 相容端點（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…）",
+  "prov.namePh": "例如：OpenAI 官方",
+  "prov.base": "API 位址（base URL）*",
+  "prov.keyPh": "sk-…（本地 Ollama 可留空）",
+  "prov.clearKey": "清除已儲存的金鑰",
+  "common.testBtn": "🧪 測試連線",
+  "prov.save": "儲存供應商",
+  "model.list": "模型列表",
+  "model.refetch": "🔄 重新拉取",
+  "model.filterPh": "🔍 輸入關鍵字篩選模型（例如 gpt、deepseek、7b…）",
+  "skills.intro": "Skill = 一份 <code>SKILL.md</code>（front matter 寫 <code>name</code> 與 <code>description</code>，下方是完整說明）。系統提示只放名稱與描述，agent 需要時呼叫 <code>load_skill</code> 取得全文。可上傳 .md 或含 SKILL.md 資料夾的 .zip。",
+  "skills.mine": "我的 Skills",
+  "skills.upload": "⬆ 上傳 .md / .zip",
+  "common.addBtn": "＋ 新增",
+  "skills.newTitle": "新增 Skill",
+  "skills.ph": "---\nname: my-skill\ndescription: 什麼時候該用這個 skill\n---\n\n# 步驟\n1. …",
+  "skills.builtin": "伺服器內建 Skills",
+  "skills.builtinHint": "來自 data/skills/ 與 skills/ 資料夾",
+  "mcp.intro": "只支援<b>遠端</b> MCP 伺服器（Streamable HTTP 或 SSE），不支援 stdio。工具會以 <code>mcp__伺服器__工具</code> 名稱提供給 agent。",
+  "mcp.servers": "MCP 伺服器",
+  "mcp.newTitle": "新增 MCP 伺服器",
+  "mcp.namePh": "例如 github",
+  "form.type": "類型",
+  "mcp.auto": "自動（先 Streamable HTTP，再 SSE）",
+  "mcp.sse": "SSE（舊版）",
+  "mcp.auth": "需要認證",
+  "mcp.tokenPh": "貼上 token（Kite 會自動加上 Authorization: Bearer）",
+  "mcp.tokenHint": "直接貼 token 即可；已含「Bearer 」也不會重複。",
+  "mcp.customHeaders": "自訂標頭（選填）",
+  "mcp.headersPh": "X-Api-Key: xxx（每行一個 Key: Value，或 JSON）",
+  "mcp.headersHint": "一般不需要填。認證請用上面的「需要認證」。",
+  "mcp.clearHeaders": "清除已存的自訂標頭",
+  "common.enabled": "啟用",
+  "mcp.trustRo": "信任唯讀標註",
+  "mcp.trustHint": "預設關閉：「👁 只讀」模式下，這個伺服器標示 <code>readOnlyHint</code> 的工具每次都要你核准。MCP 規格明定 annotations 只是伺服器提供的提示、不是安全保證；只有在你信任這個伺服器時才開啟（開啟後只讀模式直接執行這些工具）。",
+  "mem.intro": "agent 會用 <code>memory_save</code> 記住跨對話的事實與偏好，並自動把相關記憶放進系統提示。你也可以手動新增或刪除。",
+  "mem.addPh": "新增一筆記憶，例如：我偏好用正體中文回答",
+  "mem.searchPh": "🔍 搜尋記憶",
+  "data.title": "瀏覽器資料匯出 / 匯入",
+  "data.intro": "瀏覽器模式下，所有資料（供應商與金鑰、Agents、對話、Skills、MCP、記憶）只存在這個瀏覽器的 IndexedDB。換電腦或清除瀏覽器資料前請先匯出。<b>匯出檔包含 API 金鑰，請妥善保管。</b>",
+  "data.export": "⬇ 匯出 JSON",
+  "data.import": "⬆ 匯入 JSON",
+  "data.wipe": "🗑 清除全部瀏覽器資料",
+  "data.server": "伺服器狀態",
+  "v.saveTitle": "儲存（Ctrl/⌘+S）",
+  "v.save": "💾 儲存",
+  "common.download": "下載",
+  "common.downloadBtn": "⬇ 下載",
+  "files.renameMove": "重新命名 / 移動",
+  "common.delete": "刪除",
+  "v.close": "關閉（Esc）",
+};
+/* i18n:zh-Hant:end */
+I18N.en = {
+  "common.loginRequired": "Login required",
+  "composer.stop": "Stop",
+  "perm.tip.smart": "Smart: normal operations run automatically; high-risk operations show an approval card in the chat",
+  "model.provMissing": "(provider not found)",
+  "model.defaultIs": "Default: {model}",
+  "model.defaultUnset": "Default model (not set)",
+  "model.fetchFailedTag": "(fetch failed)",
+  "model.refetchList": "⟳ Fetch the model list again",
+  "model.selCur": "This chat uses: {model} (remembered per conversation)",
+  "model.selFollowIs": "Following the default model: {model} (remembered per conversation)",
+  "model.selFollow": "Following the default model (remembered per conversation)",
+  "common.dupName": "Duplicate name",
+  "model.provGone": "The provider of this chat's model \"{model}\" no longer exists: pick another model from the model menu in the chat box",
+  "model.notConfigured": "No LLM provider or default model configured: open ⚙️ (bottom left) → \"Model providers\"",
+  "status.ready": "LLM configured",
+  "status.notReady": "No provider / model yet — open ⚙️ (bottom left)",
+  "status.setupHint": "⚠️ <b style=\"color:var(--warn)\">No LLM provider / model yet</b> — open <b>⚙️</b> (bottom left) → \"Model providers\": add → fetch models → set as default",
+  "status.noApi": "Cannot reach the API",
+  "mode.server": "☁ Server",
+  "mode.browser": "💻 Browser",
+  "mode.serverTitle": "Server mode: data is stored in the database (Turso)",
+  "mode.browserTitle": "Browser mode: all data stays in this browser; the server keeps nothing",
+  "mode.serverDesc": "☁ <b>Server mode</b>: settings, chats, skills, MCP and memories are stored in the database (Turso). API keys are only shown masked; leaving the key field empty when editing keeps the existing key.",
+  "mode.browserDesc": "💻 <b>Browser mode</b>: the server keeps no data; everything lives in this browser (IndexedDB), and the settings a chat needs are sent to the server only for that chat. Remember to export a backup from the \"Data\" tab.",
+  "files.disabled": "Browser mode without KITE_PASSWORD: server-side file and code execution tools are disabled.",
+  "agent.editTitleName": "Edit agent: {name}",
+  "agent.mcpAll": "All tools of remote MCP server \"{name}\"",
+  "agent.noTools": "(could not load the tool list)",
+  "agent.nameEmpty": "Name cannot be empty",
+  "common.saveFailed": "Save failed: {msg}",
+  "agent.confirmDel": "Delete this agent and all of its chats?",
+  "side.noChats": "No chats yet",
+  "chat.untitled": "Untitled",
+  "chat.confirmDel": "Delete chat \"{title}\"?",
+  "chat.defaultTitle": "Chat",
+  "tool.search_web": "Web search",
+  "tool.web_fetch": "Fetch page",
+  "tool.http_request": "HTTP request",
+  "tool.download_file": "Download file",
+  "tool.calculator": "Calculate",
+  "tool.list_files": "List files",
+  "tool.read_file": "Read file",
+  "tool.write_file": "Write file",
+  "tool.edit_file": "Edit file",
+  "tool.multi_edit": "Multi-edit",
+  "tool.insert_lines": "Insert lines",
+  "tool.delete_file": "Delete",
+  "tool.move_file": "Move / rename",
+  "tool.copy_file": "Copy",
+  "tool.make_dir": "Create folder",
+  "tool.file_info": "File info",
+  "tool.read_document": "Read document",
+  "tool.glob_files": "Find files",
+  "tool.grep_files": "Search contents",
+  "tool.zip_files": "Zip",
+  "tool.unzip_file": "Unzip",
+  "tool.run_shell": "Run command",
+  "tool.run_python": "Run Python",
+  "tool.todo_write": "Update to-dos",
+  "tool.memory_save": "Save memory",
+  "tool.memory_search": "Search memory",
+  "tool.memory_delete": "Delete memory",
+  "tool.load_skill": "Load skill",
+  "tool.spawn_subagent": "Subagent",
+  "tool.hub_agents": "Collaborators",
+  "tool.hub_ask": "Ask agent",
+  "tool.hub_post": "Post to room",
+  "tool.hub_create_task": "Assign task",
+  "tool.hub_tasks": "View tasks",
+  "tc.edits": "({n} edits)",
+  "tc.items": "{n} items",
+  "tc.recent": "(recent)",
+  "dur.ms": "{n} ms",
+  "dur.s": "{n}s",
+  "dur.ms2": "{m}m {s}s",
+  "common.copied": "Copied",
+  "common.copyFailed": "Copy failed",
+  "common.copy": "Copy",
+  "tc.showAll": "Show all ({lines} lines, {chars} chars)",
+  "tc.argsRaw": "Arguments (raw)",
+  "tc.command": "Command",
+  "tc.timeout": "Timeout: {n}s",
+  "tc.code": "Code",
+  "tc.args": "Arguments",
+  "tc.content": "Content",
+  "tc.result": "Result",
+  "tc.noOutput": "(no output)",
+  "tc.output": "Output",
+  "tc.exitCode": "Exit code {code}",
+  "tc.searchResults": "Search results ({n})",
+  "tc.truncated": "Truncated (next part starts at char {n})",
+  "tc.contentLines": "Content ({n} of {total} lines)",
+  "tc.response": "Response HTTP {status}",
+  "tc.calls": "{n} tool call(s)",
+  "tc.nRunning": "{n} running",
+  "tc.nFailed": "{n} failed",
+  "tc.allDone": "all done",
+  "st.running": "Running",
+  "st.done": "Done",
+  "st.failed": "Failed",
+  "st.denied": "Denied",
+  "st.stopped": "Stopped",
+  "ap.subagent": "(subagent)",
+  "ap.subagentNamed": "(subagent \"{name}\")",
+  "ap.needs": "Needs your approval: {tool}",
+  "ap.waiting": "Waiting…",
+  "ap.highRisk": "High-risk operation",
+  "ap.remember": "Always allow this kind of operation in this chat",
+  "ap.deny": "Deny",
+  "ap.allow": "Allow",
+  "ap.sendFailed": "Failed to send: {msg}",
+  "ap.allowedAlways": "Allowed (always in this chat)",
+  "ap.allowed": "Allowed",
+  "ap.stoppedDenied": "Stopped (treated as denied)",
+  "files.previewEdit": "Preview / edit: {path}",
+  "files.moveToFolder": "Move to folder",
+  "files.dir.projects": "Projects",
+  "files.dir.chats": "Chats",
+  "files.curChat": "current chat",
+  "files.emptyShort": "empty",
+  "files.zipTitle": "Download as ZIP (the whole folder)",
+  "files.newProject": "New project folder",
+  "files.newSub": "New subfolder",
+  "files.rename": "Rename",
+  "files.delDir": "Delete folder",
+  "files.emptyDir": "(empty folder)",
+  "files.tooMany": "… (too many files; only the first 2000 are listed)",
+  "files.legacyTitle": "Files placed directly in the workspace root before 2.4.0; new files are no longer allowed in the root",
+  "files.legacy": "Legacy root files",
+  "files.mvAllTitle": "Move all into one folder",
+  "files.mvAll": "📦 Move all",
+  "files.wsEmpty": "(the workspace is empty)",
+  "files.moveWhere": "Move \"{name}\" to which folder? (relative to the workspace root)",
+  "files.legacyDir": "專案/old-files",
+  "files.enterDir": "Please enter a folder, e.g. {dir}",
+  "files.zipFailed": "Download as ZIP failed: {msg}",
+  "files.confirmDelDir": "Delete folder \"{path}\" and all files in it?",
+  "files.confirmDel": "Delete {path}?",
+  "files.newPathRoot": "New path (relative to the workspace root; can move to another folder)",
+  "files.newProjectName": "New project folder name",
+  "files.newDirIn": "New folder inside \"{path}\"",
+  "files.moveAllWhere": "Move all {n} legacy root files to which folder?",
+  "files.someNotMoved": "Some files were not moved:",
+  "common.listSep": ", ",
+  "files.uploaded": "(uploaded to the workspace: {names})",
+  "files.uploadFailed": "Upload failed: {msg}",
+  "v.emptyTable": "(empty table)",
+  "v.tableBig": "Table too large: showing only the first {rows} rows and {cols} columns",
+  "v.edit": "✏️ Edit",
+  "v.preview": "Preview",
+  "v.source": "Source",
+  "v.table": "Table",
+  "v.formatted": "Formatted",
+  "v.view": "View",
+  "v.newUnsaved": "New file (not saved yet)",
+  "v.unsaved": "● Unsaved",
+  "v.wrap": "Wrap lines",
+  "v.editHint": "Ctrl/⌘+S to save · Tab to indent",
+  "v.crlf": "CRLF line endings are kept on save",
+  "v.noHl": "Large file: no syntax highlighting",
+  "v.sandbox": "🛡 Sandboxed preview: separate origin, cannot read this site's cookies / data; images and styles with relative paths are not loaded",
+  "v.allowScripts": "Allow scripts",
+  "v.htmlPreview": "HTML preview",
+  "v.jsonErr": "JSON parse error: {msg}",
+  "v.pdfPreview": "PDF preview",
+  "v.extFile": ".{ext} file",
+  "v.unknownType": "Unknown type",
+  "v.noPreview": "This file cannot be previewed in the browser; download it and open it with a suitable app.",
+  "v.confirmDiscard": "\"{path}\" has unsaved changes. Discard them?",
+  "v.truncated": "⚠ Large file ({size}): showing only the first {max}; online editing is not available. Download it for the full content.",
+  "v.tooBigEdit": "The file exceeds the online editing limit ({max}); preview only.",
+  "v.newPath": "New file path (relative to the workspace root; files cannot go directly in the root)",
+  "v.notesDir": "專案/notes",
+  "v.badPath": "Invalid path",
+  "v.rootNoFiles": "Files cannot go directly in the workspace root; put it in a folder, e.g. {example}",
+  "v.saved": "✓ Saved",
+  "v.modified": "The file was modified",
+  "v.conflict": "{msg}. What do you want to do?",
+  "v.reloadDiscard": "Reload (discard my changes)",
+  "v.overwrite": "Overwrite with my version",
+  "v.notNow": "Not now",
+  "common.connFailed": "Connection failed",
+  "v.saveFirst": "Save or discard your changes before renaming.",
+  "v.newPathShort": "New path (can move to another folder)",
+  "v.renameFailed": "Rename failed: {msg}",
+  "v.confirmDel": "Delete {path}? This cannot be undone.",
+  "common.deleteFailed": "Delete failed: {msg}",
+  "v.agentChanged": "⚠ The agent just changed this file, and you have unsaved changes: ",
+  "v.previewHere": "Preview in page",
+  "v.previewBtn": "👁 Preview",
+  "run.reconnecting": "⟳ Connection lost; reattaching to the running task… (it keeps running on the server)",
+  "run.lostNoLog": "⚠️ The connection to the server was lost, and the server no longer has a record of this run (it may have restarted).",
+  "run.reloaded": "The chat has been reloaded.",
+  "run.noServer": "⚠️ Cannot reach the server; the message may not have been sent.",
+  "run.model": "Model: {model}",
+  "run.retry": "⟳ Model request failed; retrying in {delay}s (attempt {attempt}/{max}): {error}",
+  "st.awaitingApproval": "Awaiting approval",
+  "run.remembered": "✅ This kind of operation is now always allowed in this chat ({category})",
+  "run.memSaved": "🧠 Saved to long-term memory: {text}",
+  "run.summarized": "🗜 The conversation got long; earlier messages were condensed into a summary",
+  "run.stopped": "■ Stopped",
+  "common.loadFailed": "Failed to load: {msg}",
+  "prov.noModel": "<b>No model selected yet</b>. Click \"📥 Fetch models\" on a provider and pick a model as the default.",
+  "prov.noProvider": "Not set yet. <b>Add a provider</b> below first, then fetch models and set one as default.",
+  "prov.provider": "Provider",
+  "prov.model": "Model",
+  "prov.saveDefault": "✓ Save default",
+  "prov.needModel": "Please enter a model name",
+  "prov.none": "No providers yet. Click \"＋ Add provider\" at the top right.",
+  "prov.keyMasked": "Key (masked)",
+  "prov.noKey": "No key",
+  "prov.defaultStar": "★ Default",
+  "prov.fetchModels": "📥 Fetch models",
+  "prov.confirmDel": "Delete this provider?",
+  "prov.editTitle": "Edit provider: {name}",
+  "prov.curKey": "Current key: {key} (leave empty to keep it)",
+  "prov.noKeyNow": "(no key set)",
+  "prov.required": "Name and API address are required",
+  "common.savedOk": "Saved ✓",
+  "common.testing": "⏳ Testing…",
+  "prov.testOk": "✓ Connected ({picked}: {model})",
+  "model.fetching": "Fetching…",
+  "model.fetchingModels": "⏳ Fetching models…",
+  "model.got": "✓ Got {n} model(s)",
+  "model.noMatch": "No matching models",
+  "model.isDefault": "Current default",
+  "model.setDefault": "Set as default",
+  "skills.files": "{n} file(s)",
+  "skills.noBuiltin": "(no built-in skills)",
+  "skills.none": "(no skills yet; upload or add one)",
+  "skills.serverBuiltin": "In server mode, built-in skills are imported into \"My skills\"; toggle them there",
+  "skills.confirmDel": "Delete skill \"{name}\"?",
+  "skills.viewBuiltin": "Built-in skill: {name} (read-only)",
+  "skills.edit": "Edit skill: {name}",
+  "skills.template": "---\nname: my-skill\ndescription: Describe when this skill should be used\n---\n\n# Steps\n1. \n",
+  "skills.imported": "✓ Imported: {names}",
+  "mcp.headersJsonErr": "Invalid JSON in custom headers: {msg}",
+  "common.disabled": "Disabled",
+  "mcp.authTag": "🔒 Auth",
+  "mcp.trustTagTitle": "readOnlyHint tools need no approval in read-only mode",
+  "mcp.customLabel": "Custom headers",
+  "mcp.none": "(no MCP servers yet)",
+  "mcp.confirmDel": "Delete this MCP server?",
+  "mcp.editTitle": "Edit MCP: {name}",
+  "mcp.tokenSaved": "Saved: {token} (leave empty to keep it)",
+  "mcp.curHeaders": "Current custom headers: {names} (leave empty to keep them)",
+  "common.yes": "yes",
+  "common.no": "no",
+  "diag.transport": "Transport",
+  "diag.finalUrl": "Final URL",
+  "diag.protocol": "Protocol version",
+  "diag.offered": "offered",
+  "diag.negotiated": "negotiated",
+  "diag.proxyVars": "Proxy env vars",
+  "diag.none": "(none)",
+  "diag.useEnvProxy": "Use env proxy (KITE_MCP_USE_ENV_PROXY)",
+  "diag.proxyUsed": "Went through a proxy this time",
+  "diag.ipPinned": "Pinned-IP direct connection",
+  "diag.addr": "address",
+  "diag.viaProxy": "via proxy",
+  "diag.respHeaders": "Response headers",
+  "diag.reqHeaders": "Request headers",
+  "diag.title": "Diagnostics",
+  "mcp.toolsFound": "{n} tool(s) ({names})",
+  "mcp.required": "Name and URL are required",
+  "mcp.needToken": "\"Requires authentication\" is checked; please enter a token",
+  "mem.none": "(no memories)",
+  "srv.version": "Version",
+  "srv.mode": "Mode",
+  "srv.modeServer": "Server (Turso)",
+  "srv.modeBrowser": "Browser storage",
+  "srv.password": "Password",
+  "srv.on": "on",
+  "srv.off": "off",
+  "srv.workspace": "Workspace",
+  "srv.available": "available",
+  "srv.disabledTools": "Disabled tools",
+  "data.exported": "✓ Exported (contains API keys; keep it safe)",
+  "data.notExport": "Not a Kite Agent export file",
+  "data.confirmImport": "Importing replaces all data in this browser. Continue?",
+  "data.imported": "✓ Import complete",
+  "data.confirmWipe": "Clear all Kite Agent data in this browser (providers, chats, skills, MCP, memories)? This cannot be undone.",
+  "data.wiped": "Cleared",
+  "init.failed": "Initialization failed: {msg}",
+  "brand.sub": "Single port · Tools · Skills · MCP",
+  "brand.modeTitle": "Storage mode",
+  "agent.editTitle": "Edit the current agent",
+  "agent.newTitle": "New agent",
+  "side.newChat": "＋ New chat",
+  "side.settingsTitle": "Settings: models / skills / MCP / memory / data",
+  "side.consoleTitle": "Collaboration hub: multi-agent group chat, task assignment, cross-instance collaboration",
+  "side.logout": "Sign out",
+  "side.status": "Connection status",
+  "head.menu": "Sidebar",
+  "chat.newTitle": "New chat",
+  "perm.badgeTitle": "This conversation's permission mode",
+  "perm.smart": "🧠 Smart",
+  "head.sideTitle": "To-do list and workspace files",
+  "head.side": "📋 To-dos / files",
+  "welcome.text": "Web search, file reading and writing, code execution, to-do planning, long-term memory, skills and remote MCP, all on a single port.",
+  "welcome.q1": "Look up today's weather in Taipei and summarize it in three points",
+  "welcome.q1.label": "🌤 Today's weather in Taipei",
+  "welcome.q2": "Use Python to find the primes from 1 to 100 and save them as primes.txt",
+  "welcome.q2.label": "🐍 Run code and save a file",
+  "welcome.q3": "Make a to-do plan first, then write a slide outline on \"Personal productivity in the AI era\" and save it to a file",
+  "welcome.q3.label": "📝 Plan and produce a file",
+  "composer.attach": "Upload files to the workspace",
+  "composer.ph": "Type a message… (Enter to send, Shift+Enter for a new line)",
+  "model.selTitle": "Model (remembered per conversation; default = the default model in settings)",
+  "model.default": "Default model",
+  "perm.selTitle": "Permission mode (remembered per conversation)",
+  "perm.tip.readonly": "Read-only: can only search, read and query; cannot write or delete files or run code",
+  "perm.readonly": "👁 Read-only",
+  "perm.tipSel.smart": "Smart: normal operations run automatically; high-risk ones (deleting files outside the workspace, sudo, force-push…) ask you first",
+  "perm.tip.root": "root: every tool runs immediately without asking (tools disabled by the server stay disabled)",
+  "composer.send": "Send",
+  "composer.hint": "Enter to send · Shift+Enter for a new line · ■ stops a running task · tool cards expand",
+  "todo.title": "📝 To-do list",
+  "todo.empty": "(No to-dos yet: the agent creates them automatically for multi-step tasks)",
+  "files.title": "📁 Workspace files",
+  "files.newTitle": "New text file",
+  "files.upload": "Upload",
+  "files.refresh": "Refresh",
+  "common.loading": "Loading…",
+  "form.nameReq": "Name *",
+  "form.avatar": "Avatar",
+  "form.desc": "Description",
+  "agent.defPerm": "Default permission mode (used when a new chat starts; can be changed anytime)",
+  "agent.perm.readonly": "👁 Read-only: can only search, read and query",
+  "agent.perm.smart": "🧠 Smart: run normal operations automatically, ask me before high-risk ones",
+  "agent.perm.root": "⚡ root: run everything immediately without asking",
+  "agent.maxIter": "Max tool rounds",
+  "agent.tools": "Available tools",
+  "agent.allTools": "All tools (including ones added later)",
+  "agent.toolsHint": "Whether you are asked is decided by the conversation's permission mode: read-only = only read tools are offered; smart = an approval card appears only for high-risk operations; root = everything runs immediately. Struck-through tools are disabled by the server (hover to see why) and cannot be used in any mode.",
+  "common.deleteBtn": "🗑 Delete",
+  "common.cancel": "Cancel",
+  "common.save": "Save",
+  "set.title": "⚙️ Settings",
+  "set.tab.model": "🔌 Model providers",
+  "set.tab.memory": "🧠 Long-term memory",
+  "set.tab.data": "💾 Data",
+  "common.notSet": "Not set",
+  "prov.notSetYet": "Not set yet.",
+  "prov.list": "Providers",
+  "prov.addBtn": "＋ Add provider",
+  "prov.addTitle": "Add provider",
+  "prov.hint": "Any OpenAI-compatible endpoint (OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…)",
+  "prov.namePh": "e.g. OpenAI official",
+  "prov.base": "API address (base URL) *",
+  "prov.keyPh": "sk-… (can be empty for local Ollama)",
+  "prov.clearKey": "Clear the saved key",
+  "common.testBtn": "🧪 Test connection",
+  "prov.save": "Save provider",
+  "model.list": "Models",
+  "model.refetch": "🔄 Fetch again",
+  "model.filterPh": "🔍 Filter models by keyword (e.g. gpt, deepseek, 7b…)",
+  "skills.intro": "A skill is a <code>SKILL.md</code> file (<code>name</code> and <code>description</code> in the front matter, full instructions below). Only the name and description go into the system prompt; the agent calls <code>load_skill</code> to get the full text when needed. Upload a .md file, or a .zip containing folders with SKILL.md.",
+  "skills.mine": "My skills",
+  "skills.upload": "⬆ Upload .md / .zip",
+  "common.addBtn": "＋ Add",
+  "skills.newTitle": "New skill",
+  "skills.ph": "---\nname: my-skill\ndescription: When to use this skill\n---\n\n# Steps\n1. …",
+  "skills.builtin": "Built-in server skills",
+  "skills.builtinHint": "From the data/skills/ and skills/ folders",
+  "mcp.intro": "Only <b>remote</b> MCP servers (Streamable HTTP or SSE) are supported; stdio is not. Tools are offered to the agent as <code>mcp__server__tool</code>.",
+  "mcp.servers": "MCP servers",
+  "mcp.newTitle": "New MCP server",
+  "mcp.namePh": "e.g. github",
+  "form.type": "Type",
+  "mcp.auto": "Auto (Streamable HTTP first, then SSE)",
+  "mcp.sse": "SSE (legacy)",
+  "mcp.auth": "Requires authentication",
+  "mcp.tokenPh": "Paste the token (Kite adds Authorization: Bearer automatically)",
+  "mcp.tokenHint": "Just paste the token; a leading \"Bearer \" is not duplicated.",
+  "mcp.customHeaders": "Custom headers (optional)",
+  "mcp.headersPh": "X-Api-Key: xxx (one Key: Value per line, or JSON)",
+  "mcp.headersHint": "Usually not needed. For authentication, use \"Requires authentication\" above.",
+  "mcp.clearHeaders": "Clear saved custom headers",
+  "common.enabled": "Enabled",
+  "mcp.trustRo": "Trust read-only hints",
+  "mcp.trustHint": "Off by default: in \"👁 Read-only\" mode, tools this server marks with <code>readOnlyHint</code> need your approval every time. The MCP spec says annotations are only hints from the server, not a security guarantee; turn this on only if you trust this server (read-only mode then runs these tools directly).",
+  "mem.intro": "The agent uses <code>memory_save</code> to remember facts and preferences across conversations, and relevant memories are added to the system prompt automatically. You can also add or delete them here.",
+  "mem.addPh": "Add a memory, e.g. I prefer answers in English",
+  "mem.searchPh": "🔍 Search memories",
+  "data.title": "Export / import browser data",
+  "data.intro": "In browser mode, all data (providers and keys, agents, chats, skills, MCP, memories) lives only in this browser's IndexedDB. Export it before switching computers or clearing browser data. <b>The export file contains API keys; keep it safe.</b>",
+  "data.export": "⬇ Export JSON",
+  "data.import": "⬆ Import JSON",
+  "data.wipe": "🗑 Clear all browser data",
+  "data.server": "Server status",
+  "v.saveTitle": "Save (Ctrl/⌘+S)",
+  "v.save": "💾 Save",
+  "common.download": "Download",
+  "common.downloadBtn": "⬇ Download",
+  "files.renameMove": "Rename / move",
+  "common.delete": "Delete",
+  "v.close": "Close (Esc)",
+};
+const I18N_LANGS = ["zh-Hant", "en"];
+function detectLang() {
+  try { const s = localStorage.getItem("kiteLang"); if (I18N_LANGS.includes(s)) return s; } catch { /* ignore */ }
+  const list = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ""];
+  for (const l of list) {
+    const x = String(l || "").toLowerCase();
+    if (x === "zh" || x.startsWith("zh-")) return "zh-Hant";
+    if (x === "en" || x.startsWith("en-")) return "en";
+  }
+  return "en";
+}
+let LANG = detectLang();
+function t(key, params) {
+  let s = I18N[LANG] && I18N[LANG][key];
+  if (s == null) s = I18N.en[key];
+  if (s == null) s = key;
+  if (params) s = s.replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
+  return s;
+}
+function applyI18n(root) {
+  root = root || document;
+  root.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  root.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = t(el.dataset.i18nHtml); });
+  for (const a of ["placeholder", "title", "aria-label"]) {
+    root.querySelectorAll(`[data-i18n-${a}]`).forEach((el) => el.setAttribute(a, t(el.getAttribute(`data-i18n-${a}`))));
+  }
+  root.querySelectorAll("[data-i18n-attrs]").forEach((el) => el.dataset.i18nAttrs.split(";").forEach((p) => {
+    const i = p.indexOf(":"); if (i > 0) el.setAttribute(p.slice(0, i).trim(), t(p.slice(i + 1).trim()));
+  }));
+  document.documentElement.lang = LANG;
+}
+function setLang(l) {
+  if (!I18N_LANGS.includes(l)) return;
+  try { localStorage.setItem("kiteLang", l); } catch { /* ignore */ }
+  location.reload();
+}
+applyI18n();
+</script>
 <script>
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
@@ -859,11 +1700,11 @@ async function api(path, opts = {}) {
     ...opts,
     headers: isForm ? (opts.headers || {}) : { "Content-Type": "application/json", ...(opts.headers || {}) },
   });
-  if (r.status === 401 && path !== "/api/login") { location.href = "/login"; throw new Error("需要登入"); }
+  if (r.status === 401 && path !== "/api/login") { location.href = "/login"; throw new Error(t("common.loginRequired")); }
   if (!r.ok) {
     let msg;
     try { const j = await r.json(); msg = j.detail || r.statusText; } catch { msg = r.statusText; }
-    if (Array.isArray(msg)) msg = msg.map((x) => x.msg || JSON.stringify(x)).join("；");
+    if (Array.isArray(msg)) msg = msg.map((x) => x.msg || JSON.stringify(x)).join("; ");
     throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
   }
   return r.json();
@@ -914,7 +1755,7 @@ function setBusy(b) {
   state.streaming = b;
   const btn = $("#sendBtn");
   btn.textContent = b ? "■" : "➤";
-  btn.title = b ? "停止" : "送出";
+  btn.title = b ? t("composer.stop") : t("composer.send");
   btn.classList.toggle("stop", b);
   $("#permSelect").disabled = b;
   $("#modelSelect").disabled = b;
@@ -922,11 +1763,11 @@ function setBusy(b) {
 
 /* ================= 權限模式 ================= */
 const PERM_MODES = ["readonly", "smart", "root"];
-const PERM_LABEL = { readonly: "👁 只讀", smart: "🧠 智能", root: "⚡ root" };
+const PERM_LABEL = { readonly: t("perm.readonly"), smart: t("perm.smart"), root: "⚡ root" };
 const PERM_TIP = {
-  readonly: "只讀：只能搜尋、讀取與查詢，不能寫檔、刪除或執行程式",
-  smart: "智能：一般操作自動執行，高風險操作會在對話中跳出核准卡片",
-  root: "root：所有工具直接執行、不詢問（伺服器停用的工具仍停用）",
+  readonly: t("perm.tip.readonly"),
+  smart: t("perm.tip.smart"),
+  root: t("perm.tip.root"),
 };
 function normPerm(m) { return PERM_MODES.includes(m) ? m : "smart"; }
 function agentDefaultPerm() { return normPerm(curAgent()?.default_permission_mode); }
@@ -935,11 +1776,11 @@ function showPerm(m) {
   const sel = $("#permSelect");
   sel.value = state.permMode;
   sel.className = state.permMode;
-  sel.title = "權限模式（每個對話各自記住）— " + PERM_TIP[state.permMode];
+  sel.title = t("perm.selTitle") + " — " + PERM_TIP[state.permMode];
   const b = $("#permBadge");
   b.className = state.permMode;
   b.textContent = PERM_LABEL[state.permMode];
-  b.title = "這個對話的權限模式 — " + PERM_TIP[state.permMode];
+  b.title = t("perm.badgeTitle") + " — " + PERM_TIP[state.permMode];
 }
 async function persistPerm() {
   const sid = state.currentSessionId;
@@ -954,7 +1795,7 @@ async function persistPerm() {
     }
     const s = state.sessions.find((x) => x.id === sid);
     if (s) s.permission_mode = state.permMode;
-  } catch (e) { console.warn("儲存權限模式失敗", e); }
+  } catch (e) { console.warn("Failed to save permission mode", e); }
 }
 $("#permSelect").onchange = (e) => { showPerm(e.target.value); persistPerm(); };
 
@@ -989,12 +1830,12 @@ function renderModelSelect() {
   }
   // 選的模型屬於已刪除的供應商：仍列出，讓使用者看得到目前的選擇
   if (cur && !state.providers.some((p) => p.id === cur.provider_id)) {
-    groups.push({ p: { id: cur.provider_id, name: "（找不到供應商）" }, models: [cur.model] });
+    groups.push({ p: { id: cur.provider_id, name: t("model.provMissing") }, models: [cur.model] });
   }
-  let html = `<option value="">${esc(def.model ? "預設：" + def.model : "預設模型（未設定）")}</option>`;
+  let html = `<option value="">${esc(def.model ? t("model.defaultIs", { model: def.model }) : t("model.defaultUnset"))}</option>`;
   let selIdx = "";
   for (const g of groups) {
-    html += `<optgroup label="${esc(g.p.name + (g.error ? "（拉取失敗）" : ""))}">`;
+    html += `<optgroup label="${esc(g.p.name + (g.error ? " " + t("model.fetchFailedTag") : ""))}">`;
     for (const m of g.models) {
       const i = opts.length;
       opts.push({ provider_id: g.p.id, model: m });
@@ -1003,14 +1844,14 @@ function renderModelSelect() {
     }
     html += "</optgroup>";
   }
-  html += `<option value="__refresh">⟳ 重新拉取模型列表</option>`;
+  html += `<option value="__refresh">${t("model.refetchList")}</option>`;
   state.modelOpts = opts;
   sel.innerHTML = html;
   sel.value = selIdx;
   sel.classList.toggle("custom", !!cur);
   sel.title = cur
-    ? `本對話使用：${modelLabel(cur)}（每個對話各自記住）`
-    : `跟隨預設模型${defProv ? "：" + defProv.name + " / " + def.model : ""}（每個對話各自記住）`;
+    ? t("model.selCur", { model: modelLabel(cur) })
+    : (defProv ? t("model.selFollowIs", { model: defProv.name + " / " + def.model }) : t("model.selFollow"));
 }
 let _modelLoad = null;
 async function loadModelChoices(force) {
@@ -1056,7 +1897,7 @@ async function persistModel() {
     }
     const s = state.sessions.find((x) => x.id === sid);
     if (s) { s.model = m ? m.model : ""; s.model_provider_id = s.provider_id = m ? m.provider_id : ""; }
-  } catch (e) { console.warn("儲存模型選擇失敗", e); }
+  } catch (e) { console.warn("Failed to save model choice", e); }
 }
 $("#modelSelect").addEventListener("focus", () => { loadModelChoices(false); });
 $("#modelSelect").addEventListener("mousedown", () => { loadModelChoices(false); });
@@ -1193,7 +2034,7 @@ const BrowserStore = {
   async listAgents() { return KV.get("agents", []); },
   async saveAgent(a, id) {
     const list = await KV.get("agents", []);
-    if (list.some((x) => x.name === a.name && x.id !== id)) throw new Error("名稱重複");
+    if (list.some((x) => x.name === a.name && x.id !== id)) throw new Error(t("common.dupName"));
     let out;
     if (id) {
       const i = list.findIndex((x) => x.id === id);
@@ -1312,7 +2153,7 @@ const BrowserStore = {
   },
   async saveMcp(cfg, id) {
     const list = await KV.get("mcp", []);
-    if (list.some((x) => x.name === cfg.name && x.id !== id)) throw new Error("名稱重複");
+    if (list.some((x) => x.name === cfg.name && x.id !== id)) throw new Error(t("common.dupName"));
     const { auth, auth_token, clear_headers, ...rest } = cfg;
     let out;
     if (id) {
@@ -1355,8 +2196,8 @@ const BrowserStore = {
     const selProv = ms ? providers.find((p) => p.id === ms.provider_id) : null;
     const prov = selProv || providers.find((p) => p.id === d.provider_id);
     const model = selProv ? ms.model : d.model;
-    if (ms && !selProv) throw new Error(`這個對話選的模型「${ms.model}」所屬的供應商已不存在：請在聊天框的模型選單改選其他模型`);
-    if (!prov || !model) throw new Error("尚未設定 LLM 供應商或預設模型：請按左下角 ⚙️ →「模型供應商」設定");
+    if (ms && !selProv) throw new Error(t("model.provGone", { model: ms.model }));
+    if (!prov || !model) throw new Error(t("model.notConfigured"));
     let sid = state.currentSessionId;
     if (!sid) {
       sid = uid("se");
@@ -1420,13 +2261,13 @@ async function loadHealth() {
     state.info = await api("/api/health");
     const ready = await S.llmReady();
     $("#statusDot").className = ready ? "ok" : "bad";
-    $("#statusDot").title = ready ? "LLM 已設定" : "尚未設定供應商 / 模型 — 按左下角 ⚙️ 設定";
+    $("#statusDot").title = ready ? t("status.ready") : t("status.notReady");
     $("#hint").innerHTML = ready
-      ? "Enter 送出 · Shift+Enter 換行 · 執行中可按 ■ 停止 · 工具卡片可展開"
-      : '⚠️ <b style="color:var(--warn)">尚未設定 LLM 供應商／模型</b> — 按左下角 <b>⚙️</b> →「模型供應商」：新增 → 拉取模型 → 設為預設';
+      ? esc(t("composer.hint"))
+      : t("status.setupHint");
   } catch {
     $("#statusDot").className = "bad";
-    $("#statusDot").title = "無法連線 API";
+    $("#statusDot").title = t("status.noApi");
   }
 }
 
@@ -1440,18 +2281,18 @@ async function initMode() {
   S = state.mode === "server" ? ServerStore : BrowserStore;
   const badge = $("#modeBadge");
   badge.className = state.mode;
-  badge.textContent = state.mode === "server" ? "☁ 伺服器" : "💻 瀏覽器";
+  badge.textContent = state.mode === "server" ? t("mode.server") : t("mode.browser");
   badge.title = state.mode === "server"
-    ? "伺服器模式：資料存在資料庫（Turso）"
-    : "瀏覽器模式：所有資料只存在這個瀏覽器，伺服器不保存";
+    ? t("mode.serverTitle")
+    : t("mode.browserTitle");
   $("#modeDesc").innerHTML = state.mode === "server"
-    ? "☁ <b>伺服器模式</b>：設定、對話、Skills、MCP、記憶都存在資料庫（Turso）。API 金鑰只會以遮罩顯示；編輯時金鑰欄留空＝保留原金鑰。"
-    : "💻 <b>瀏覽器模式</b>：伺服器不保存任何資料，全部存在這個瀏覽器（IndexedDB），每次對話時才把需要的設定送到伺服器使用。記得到「資料」分頁匯出備份。";
+    ? t("mode.serverDesc")
+    : t("mode.browserDesc");
   if (state.mode === "browser") await BrowserStore.ensureDefaults();
   else $("#dataBrowser").classList.add("hidden");
   if (!state.modeInfo.workspace) {
     $("#attachBtn").classList.add("hidden");
-    $("#filesSec").innerHTML = '<h4>📁 工作區檔案</h4><div class="spEmpty">瀏覽器模式未設定 KITE_PASSWORD：伺服器端檔案與程式執行工具已停用。</div>';
+    $("#filesSec").innerHTML = `<h4>${t("files.title")}</h4><div class="spEmpty">${t("files.disabled")}</div>`;
   }
   try { state.toolsCatalog = (await api("/api/tools")).tools; } catch { state.toolsCatalog = []; }
 }
@@ -1478,7 +2319,7 @@ async function openAgentModal(id) {
   editingAgentId = id || null;
   const a = id ? state.agents.find((x) => x.id === id) : null;
   const d = state.modeInfo.default_agent;
-  $("#modalTitle").textContent = a ? `編輯 Agent：${a.name}` : "新增 Agent";
+  $("#modalTitle").textContent = a ? t("agent.editTitleName", { name: a.name }) : t("agent.newTitle");
   $("#fName").value = a?.name || "";
   $("#fName").disabled = !!a?.is_builtin && state.mode === "server";
   $("#fAvatar").value = a?.avatar || "🤖";
@@ -1496,11 +2337,11 @@ async function openAgentModal(id) {
   $("#fAllTools").checked = all;
   const slug = (s) => s.replace(/[^A-Za-z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || "x";
   const items = state.toolsCatalog.map((t) => ({ key: t.name, label: t.name, title: t.reason || t.description, off: !t.available }))
-    .concat(mcpNames.map((n) => ({ key: `mcp__${slug(n)}__*`, label: `MCP：${n}`, title: `遠端 MCP 伺服器「${n}」的所有工具`, off: false })));
+    .concat(mcpNames.map((n) => ({ key: `mcp__${slug(n)}__*`, label: `MCP: ${n}`, title: t("agent.mcpAll", { name: n }), off: false })));
   $("#toolGrid").innerHTML = items.map((it) => {
     const checked = all || (et || []).includes(it.key);
     return `<label class="${it.off ? "off" : ""}" title="${esc(it.title)}"><input type="checkbox" data-tool="${esc(it.key)}" ${checked ? "checked" : ""} ${it.off ? "disabled" : ""}>${esc(it.label)}</label>`;
-  }).join("") || '<div class="spEmpty">（無法取得工具清單）</div>';
+  }).join("") || `<div class="spEmpty">${t("agent.noTools")}</div>`;
   syncAllTools();
   $("#modalBg").classList.add("show");
 }
@@ -1523,19 +2364,19 @@ async function saveAgent() {
       : $$("#toolGrid input[data-tool]").filter((c) => c.checked).map((c) => c.dataset.tool),
   };
   if (isNaN(body.temperature)) body.temperature = 0.7;
-  if (!body.name) return alert("名稱不能為空");
+  if (!body.name) return alert(t("agent.nameEmpty"));
   try {
     const a = await S.saveAgent(body, editingAgentId);
     $("#modalBg").classList.remove("show");
     if (!editingAgentId) { state.currentAgentId = a.id; state.currentSessionId = null; }
     await loadAgents();
     if (!editingAgentId) newSession();
-  } catch (e) { alert("儲存失敗：" + e.message); }
+  } catch (e) { alert(t("common.saveFailed", { msg: e.message })); }
 }
 $("#modalSave").onclick = saveAgent;
 $("#modalCancel").onclick = () => $("#modalBg").classList.remove("show");
 $("#modalDelete").onclick = async () => {
-  if (!editingAgentId || !confirm("刪除這個 Agent 與它的所有對話？")) return;
+  if (!editingAgentId || !confirm(t("agent.confirmDel"))) return;
   try { await S.deleteAgent(editingAgentId); $("#modalBg").classList.remove("show"); state.currentAgentId = null; await loadAgents(); newSession(); }
   catch (e) { alert(e.message); }
 };
@@ -1549,17 +2390,17 @@ async function loadSessions() {
   state.sessions = await S.listSessions(state.currentAgentId);
   const box = $("#sessionList");
   if (!state.sessions.length) {
-    box.innerHTML = '<div style="padding:14px;color:var(--muted);font-size:12px;text-align:center">尚無對話</div>';
+    box.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:12px;text-align:center">${t("side.noChats")}</div>`;
     return;
   }
   box.innerHTML = "";
   for (const s of state.sessions) {
     const div = document.createElement("div");
     div.className = "sess-item" + (s.id === state.currentSessionId ? " active" : "");
-    div.innerHTML = `<span>${esc(curAgent()?.avatar || "💬")}</span><span class="t">${esc(s.title || "未命名")}</span><span class="del" title="刪除">×</span>`;
+    div.innerHTML = `<span>${esc(curAgent()?.avatar || "💬")}</span><span class="t">${esc(s.title || t("chat.untitled"))}</span><span class="del" title="${t("common.delete")}">×</span>`;
     div.onclick = async (e) => {
       if (e.target.classList.contains("del")) {
-        if (!confirm(`刪除對話「${s.title || "未命名"}」？`)) return;
+        if (!confirm(t("chat.confirmDel", { title: s.title || t("chat.untitled") }))) return;
         await S.deleteSession(s.id);
         if (state.currentSessionId === s.id) newSession();
         loadSessions();
@@ -1584,7 +2425,7 @@ function newSession() {
 async function openSession(id) {
   state.currentSessionId = id;
   const s = state.sessions.find((x) => x.id === id) || {};
-  $("#chatTitle").textContent = s.title || "對話";
+  $("#chatTitle").textContent = s.title || t("chat.defaultTitle");
   showPerm(s.permission_mode || agentDefaultPerm());
   showModel(s.model_provider_id ?? s.provider_id, s.model);
   showMessages();
@@ -1608,7 +2449,7 @@ function showWelcome() {
   $("#welcome").classList.remove("hidden");
   $("#messages").classList.add("hidden");
   $("#messages").innerHTML = "";
-  $("#chatTitle").textContent = "新對話";
+  $("#chatTitle").textContent = t("chat.newTitle");
   $("#chatMeta").textContent = "";
 }
 function showMessages() {
@@ -1633,22 +2474,22 @@ function addText(bubble, text, cls) {
   return t;
 }
 /* ---------- 工具呼叫卡片（2.4.0） ---------- */
-// 每個工具：圖示、正體中文名稱、一行參數摘要；同一段連續的工具呼叫放在同一組（.tgroup）。
+// 每個工具：圖示、顯示名稱（i18n）、一行參數摘要；同一段連續的工具呼叫放在同一組（.tgroup）。
 const TOOL_GROUP_IC = { web: "🌐", calc: "🧮", file: "📄", exec: "💻", plan: "📋", memory: "🧠", skill: "📘", agent: "🤖", mcp: "🔌", hub: "🤝" };
 const TOOL_META = {
-  search_web: ["web", "搜尋網路"], web_fetch: ["web", "讀取網頁"], http_request: ["web", "HTTP 請求"],
-  download_file: ["web", "下載檔案", "⬇️"], calculator: ["calc", "計算"],
-  list_files: ["file", "列出檔案", "📂"], read_file: ["file", "讀取檔案"], write_file: ["file", "寫入檔案", "📝"],
-  edit_file: ["file", "編輯檔案", "✏️"], multi_edit: ["file", "批次編輯", "✏️"], insert_lines: ["file", "插入內容", "✏️"],
-  delete_file: ["file", "刪除", "🗑️"], move_file: ["file", "移動 / 改名", "📦"], copy_file: ["file", "複製", "📑"],
-  make_dir: ["file", "建立資料夾", "📁"], file_info: ["file", "檔案資訊", "ℹ️"], read_document: ["file", "讀取文件", "📑"],
-  glob_files: ["file", "尋找檔案", "🔎"], grep_files: ["file", "搜尋內容", "🔎"],
-  zip_files: ["file", "打包成 ZIP", "🗜️"], unzip_file: ["file", "解壓縮", "📤"],
-  run_shell: ["exec", "執行指令"], run_python: ["exec", "執行 Python", "🐍"],
-  todo_write: ["plan", "更新待辦"], memory_save: ["memory", "存入記憶"], memory_search: ["memory", "搜尋記憶"],
-  memory_delete: ["memory", "刪除記憶"], load_skill: ["skill", "載入 Skill"], spawn_subagent: ["agent", "子代理"],
-  hub_agents: ["hub", "協作對象"], hub_ask: ["hub", "詢問 agent", "💬"], hub_post: ["hub", "群組發言", "📣"],
-  hub_create_task: ["hub", "指派任務", "📋"], hub_tasks: ["hub", "查看任務", "📋"],
+  search_web: ["web", t("tool.search_web")], web_fetch: ["web", t("tool.web_fetch")], http_request: ["web", t("tool.http_request")],
+  download_file: ["web", t("tool.download_file"), "⬇️"], calculator: ["calc", t("tool.calculator")],
+  list_files: ["file", t("tool.list_files"), "📂"], read_file: ["file", t("tool.read_file")], write_file: ["file", t("tool.write_file"), "📝"],
+  edit_file: ["file", t("tool.edit_file"), "✏️"], multi_edit: ["file", t("tool.multi_edit"), "✏️"], insert_lines: ["file", t("tool.insert_lines"), "✏️"],
+  delete_file: ["file", t("tool.delete_file"), "🗑️"], move_file: ["file", t("tool.move_file"), "📦"], copy_file: ["file", t("tool.copy_file"), "📑"],
+  make_dir: ["file", t("tool.make_dir"), "📁"], file_info: ["file", t("tool.file_info"), "ℹ️"], read_document: ["file", t("tool.read_document"), "📑"],
+  glob_files: ["file", t("tool.glob_files"), "🔎"], grep_files: ["file", t("tool.grep_files"), "🔎"],
+  zip_files: ["file", t("tool.zip_files"), "🗜️"], unzip_file: ["file", t("tool.unzip_file"), "📤"],
+  run_shell: ["exec", t("tool.run_shell")], run_python: ["exec", t("tool.run_python"), "🐍"],
+  todo_write: ["plan", t("tool.todo_write")], memory_save: ["memory", t("tool.memory_save")], memory_search: ["memory", t("tool.memory_search")],
+  memory_delete: ["memory", t("tool.memory_delete")], load_skill: ["skill", t("tool.load_skill")], spawn_subagent: ["agent", t("tool.spawn_subagent")],
+  hub_agents: ["hub", t("tool.hub_agents")], hub_ask: ["hub", t("tool.hub_ask"), "💬"], hub_post: ["hub", t("tool.hub_post"), "📣"],
+  hub_create_task: ["hub", t("tool.hub_create_task"), "📋"], hub_tasks: ["hub", t("tool.hub_tasks"), "📋"],
 };
 const TC_TRUNC_CHARS = 4000, TC_TRUNC_LINES = 60;
 function toolMeta(name) {
@@ -1674,26 +2515,26 @@ function toolSummary(name, args) {
   if (a._raw !== undefined) return oneLine(a._raw);
   const firstLine = (t) => oneLine(String(t || "").split("\n").find((x) => x.trim()) || "");
   switch (name) {
-    case "search_web": return a.query ? `「${oneLine(a.query, 70)}」` : "";
+    case "search_web": return a.query ? `"${oneLine(a.query, 70)}"` : "";
     case "web_fetch": case "http_request": return `${name === "http_request" && a.method && a.method !== "GET" ? a.method + " " : ""}${oneLine(a.url)}`;
     case "download_file": return oneLine(a.url) + (a.path ? ` → ${a.path}` : "");
     case "calculator": return oneLine(a.expression);
     case "run_shell": return firstLine(a.command);
     case "run_python": return firstLine(a.code);
     case "move_file": case "copy_file": return `${a.source || ""} → ${a.destination || ""}`;
-    case "zip_files": return (Array.isArray(a.paths) ? a.paths.join("、") : oneLine(a.paths)) + (a.output ? ` → ${a.output}` : "");
+    case "zip_files": return (Array.isArray(a.paths) ? a.paths.join(", ") : oneLine(a.paths)) + (a.output ? ` → ${a.output}` : "");
     case "unzip_file": return `${a.path || ""}${a.destination ? " → " + a.destination : ""}`;
-    case "glob_files": case "grep_files": return oneLine(a.pattern) + (a.path && a.path !== "." ? `（${a.path}）` : "");
-    case "multi_edit": return `${a.path || ""}（${Array.isArray(a.edits) ? a.edits.length : 0} 處）`;
+    case "glob_files": case "grep_files": return oneLine(a.pattern) + (a.path && a.path !== "." ? ` (${a.path})` : "");
+    case "multi_edit": return `${a.path || ""} ${t("tc.edits", { n: Array.isArray(a.edits) ? a.edits.length : 0 })}`;
     case "insert_lines": return `${a.path || ""}:${a.line ?? ""}`;
-    case "todo_write": return Array.isArray(a.todos) ? `${a.todos.length} 項` : "";
+    case "todo_write": return Array.isArray(a.todos) ? t("tc.items", { n: a.todos.length }) : "";
     case "memory_save": return oneLine(a.content, 60);
-    case "memory_search": return oneLine(a.query || "（最近）", 60);
+    case "memory_search": return oneLine(a.query || t("tc.recent"), 60);
     case "load_skill": return a.name || "";
     case "spawn_subagent": return (a.agent ? `[${a.agent}] ` : "") + firstLine(a.task);
-    case "hub_ask": return `→ ${a.target || ""}：${firstLine(a.message)}`;
+    case "hub_ask": return `→ ${a.target || ""}: ${firstLine(a.message)}`;
     case "hub_post": return firstLine(a.content);
-    case "hub_create_task": return (a.assignee ? `→ ${a.assignee}：` : "") + oneLine(a.title, 70);
+    case "hub_create_task": return (a.assignee ? `→ ${a.assignee}: ` : "") + oneLine(a.title, 70);
     default:
       if (a.path !== undefined) return oneLine(a.path || ".");
       if (a.url) return oneLine(a.url);
@@ -1702,10 +2543,10 @@ function toolSummary(name, args) {
 }
 function fmtDur(ms) {
   if (ms == null || isNaN(ms)) return "";
-  if (ms < 1000) return `${Math.max(0, Math.round(ms))} 毫秒`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} 秒`;
+  if (ms < 1000) return t("dur.ms", { n: Math.max(0, Math.round(ms)) });
+  if (ms < 60000) return t("dur.s", { n: (ms / 1000).toFixed(ms < 10000 ? 1 : 0) });
   const m = Math.floor(ms / 60000), s = Math.round((ms % 60000) / 1000);
-  return `${m} 分 ${s} 秒`;
+  return t("dur.ms2", { m, s });
 }
 async function copyText(text, btn) {
   let ok = false;
@@ -1716,14 +2557,14 @@ async function copyText(text, btn) {
       document.body.appendChild(ta); ta.select(); ok = document.execCommand("copy"); ta.remove();
     } catch { ok = false; }
   }
-  if (btn) { const t = btn.textContent; btn.textContent = ok ? "已複製" : "複製失敗"; setTimeout(() => (btn.textContent = t), 1200); }
+  if (btn) { const prev = btn.textContent; btn.textContent = ok ? t("common.copied") : t("common.copyFailed"); setTimeout(() => (btn.textContent = prev), 1200); }
 }
 // 一個可複製、可截斷的區塊。kind：json / code（帶語言）/ term（終端機）/ text
 function tcBlock(title, text, opts = {}) {
   text = String(text ?? "");
   const sec = document.createElement("div");
   sec.className = "tcSec";
-  sec.innerHTML = `<div class="tcSecHead"><span>${esc(title)}</span><span class="sp"></span>${opts.extraBtn || ""}<button type="button" data-a="copy">複製</button></div><pre class="tcPre${opts.term ? " tcTerm" : ""}"></pre>`;
+  sec.innerHTML = `<div class="tcSecHead"><span>${esc(title)}</span><span class="sp"></span>${opts.extraBtn || ""}<button type="button" data-a="copy">${t("common.copy")}</button></div><pre class="tcPre${opts.term ? " tcTerm" : ""}"></pre>`;
   const pre = sec.querySelector("pre");
   const lines = text.split("\n");
   const long = text.length > TC_TRUNC_CHARS || lines.length > TC_TRUNC_LINES;
@@ -1740,7 +2581,7 @@ function tcBlock(title, text, opts = {}) {
   if (long) {
     const more = document.createElement("button");
     more.type = "button"; more.className = "tcMore";
-    more.textContent = `顯示全部（${lines.length} 行、${text.length} 字）`;
+    more.textContent = t("tc.showAll", { lines: lines.length, chars: text.length });
     more.onclick = () => { render(true); more.remove(); };
     sec.appendChild(more);
   }
@@ -1763,20 +2604,20 @@ function extLang(path) {
 function tcArgsView(name, args) {
   const a = parseArgs(args);
   const box = document.createElement("div");
-  if (a._raw !== undefined) { box.appendChild(tcBlock("參數（原始）", a._raw)); return box; }
+  if (a._raw !== undefined) { box.appendChild(tcBlock(t("tc.argsRaw"), a._raw)); return box; }
   if (name === "run_shell" && typeof a.command === "string") {
-    box.appendChild(tcBlock("指令", a.command, { term: true, render: (t) => t.split("\n").map((l) => `<span class="cmd">${esc(l)}</span>`).join("\n"),
-      foot: a.timeout ? `逾時：${a.timeout} 秒` : "" }));
+    box.appendChild(tcBlock(t("tc.command"), a.command, { term: true, render: (t) => t.split("\n").map((l) => `<span class="cmd">${esc(l)}</span>`).join("\n"),
+      foot: a.timeout ? t("tc.timeout", { n: a.timeout }) : "" }));
     return box;
   }
-  if (name === "run_python" && typeof a.code === "string") { box.appendChild(tcBlock("程式碼", a.code, { lang: "py" })); return box; }
+  if (name === "run_python" && typeof a.code === "string") { box.appendChild(tcBlock(t("tc.code"), a.code, { lang: "py" })); return box; }
   if ((name === "write_file") && typeof a.content === "string") {
     const rest = { ...a }; delete rest.content;
-    box.appendChild(tcBlock("參數", prettyJSON(rest), { lang: "json" }));
-    box.appendChild(tcBlock("內容", a.content, { lang: extLang(a.path) }));
+    box.appendChild(tcBlock(t("tc.args"), prettyJSON(rest), { lang: "json" }));
+    box.appendChild(tcBlock(t("tc.content"), a.content, { lang: extLang(a.path) }));
     return box;
   }
-  box.appendChild(tcBlock("參數", prettyJSON(a), { lang: "json" }));
+  box.appendChild(tcBlock(t("tc.args"), prettyJSON(a), { lang: "json" }));
   return box;
 }
 // 結果區
@@ -1784,7 +2625,7 @@ function tcResultView(name, output, ok) {
   const box = document.createElement("div");
   let j = null;
   try { j = JSON.parse(output); } catch { j = null; }
-  if (!j || typeof j !== "object") { box.appendChild(tcBlock("結果", output || "（沒有輸出）")); return box; }
+  if (!j || typeof j !== "object") { box.appendChild(tcBlock(t("tc.result"), output || t("tc.noOutput"))); return box; }
   if (j.error) {
     const e = document.createElement("div");
     e.className = "tcErr";
@@ -1794,36 +2635,36 @@ function tcResultView(name, output, ok) {
   if ((name === "run_shell" || name === "run_python") && ("stdout" in j || "stderr" in j)) {
     const out = j.stdout || "", err = j.stderr || "";
     const all = out + (err ? (out && !out.endsWith("\n") ? "\n" : "") + err : "");
-    box.appendChild(tcBlock("輸出", all || "（沒有輸出）", { term: true,
+    box.appendChild(tcBlock(t("tc.output"), all || t("tc.noOutput"), { term: true,
       render: (t) => { const k = Math.min(out.length, t.length); return esc(t.slice(0, k)) + (t.length > k ? `<span class="serr">${esc(t.slice(k))}</span>` : ""); },
-      foot: `結束代碼 ${j.exit_code ?? "?"}${j.duration_sec != null ? ` · ${j.duration_sec} 秒` : ""}`, footBad: j.exit_code !== 0 }));
+      foot: t("tc.exitCode", { code: j.exit_code ?? "?" }) + (j.duration_sec != null ? " · " + t("dur.s", { n: j.duration_sec }) : ""), footBad: j.exit_code !== 0 }));
     return box;
   }
   if (name === "search_web" && Array.isArray(j.results)) {
     const sec = document.createElement("div");
     sec.className = "tcSec";
-    sec.innerHTML = `<div class="tcSecHead"><span>搜尋結果（${j.results.length}）</span></div><div class="tcLinks">` +
+    sec.innerHTML = `<div class="tcSecHead"><span>${t("tc.searchResults", { n: j.results.length })}</span></div><div class="tcLinks">` +
       j.results.map((r) => { const u = /^https?:\/\//i.test(r.url || "") ? r.url : ""; return `<div>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(r.title || u)}</a>` : esc(r.title || "")}<div class="u">${esc(r.url || "")}</div>${r.snippet ? `<div class="s">${esc(r.snippet)}</div>` : ""}</div>`; }).join("") + "</div>";
     box.appendChild(sec);
     return box;
   }
   if ((name === "web_fetch" || name === "read_document") && typeof j.content === "string") {
-    const head = [j.title, j.url, j.status && j.status !== 200 ? `HTTP ${j.status}` : "", j.truncated ? `已截斷（下一段從第 ${j.next_start_char} 字開始）` : ""].filter(Boolean).join(" · ");
-    box.appendChild(tcBlock("內容", j.content, { foot: head }));
+    const head = [j.title, j.url, j.status && j.status !== 200 ? `HTTP ${j.status}` : "", j.truncated ? t("tc.truncated", { n: j.next_start_char }) : ""].filter(Boolean).join(" · ");
+    box.appendChild(tcBlock(t("tc.content"), j.content, { foot: head }));
     return box;
   }
   if (name === "read_file" && typeof j.content === "string") {
-    box.appendChild(tcBlock(`內容（第 ${j.returned_lines} 行，共 ${j.total_lines} 行）`, j.content, { lang: extLang(j.path) }));
+    box.appendChild(tcBlock(t("tc.contentLines", { n: j.returned_lines, total: j.total_lines }), j.content, { lang: extLang(j.path) }));
     return box;
   }
   if (name === "http_request" && typeof j.body === "string") {
     let lang = "", body = j.body;
     if (/json/i.test(j.headers?.["content-type"] || "")) { try { body = JSON.stringify(JSON.parse(body), null, 2); lang = "json"; } catch { /* 原樣 */ } }
-    box.appendChild(tcBlock(`回應 HTTP ${j.status}`, body, { lang, foot: j.url }));
+    box.appendChild(tcBlock(t("tc.response", { status: j.status }), body, { lang, foot: j.url }));
     return box;
   }
   if (j.error && Object.keys(j).every((k) => ["ok", "error", "denied", "permission_mode", "cancelled"].includes(k))) return box;
-  box.appendChild(tcBlock("結果", prettyJSON(j), { lang: "json" }));
+  box.appendChild(tcBlock(t("tc.result"), prettyJSON(j), { lang: "json" }));
   return box;
 }
 function toolGroupFor(bubble) {
@@ -1843,8 +2684,8 @@ function updateGroup(g) {
   const n = (st) => cards.filter((c) => c.dataset.state === st).length;
   const run = n("run") + n("wait"), err = n("err");
   g.querySelector(".icons").textContent = [...new Set(cards.map((c) => c.querySelector(".ic")?.textContent || ""))].slice(0, 6).join("");
-  g.querySelector(".cnt").innerHTML = `${cards.length} 個工具呼叫` + (run ? ` · <span class="r">${run} 執行中</span>` : "") +
-    (err ? ` · <span class="e">${err} 失敗</span>` : "") + (!run && !err ? " · 全部完成" : "");
+  g.querySelector(".cnt").innerHTML = t("tc.calls", { n: cards.length }) + (run ? ` · <span class="r">${t("tc.nRunning", { n: run })}</span>` : "") +
+    (err ? ` · <span class="e">${t("tc.nFailed", { n: err })}</span>` : "") + (!run && !err ? " · " + t("tc.allDone") : "");
 }
 function setCardState(card, st, text) {
   if (!card) return;
@@ -1863,7 +2704,7 @@ function addToolCard(bubble, id, name, args) {
   div.dataset.name = name;
   div.dataset.t0 = String(Date.now());
   div.innerHTML = `<div class="head" role="button" tabindex="0" title="${esc(name)}"><span class="ic">${meta.ic}</span><span class="name">${esc(meta.label)}</span>${meta.mcp ? `<span class="mcp">MCP · ${esc(meta.mcp)}</span>` : ""}
-      <span class="args">${esc(toolSummary(name, args))}</span><span class="dur"></span><span class="st run">執行中</span><span class="chev">›</span></div>
+      <span class="args">${esc(toolSummary(name, args))}</span><span class="dur"></span><span class="st run">${t("st.running")}</span><span class="chev">›</span></div>
     <div class="body"><div class="tcArgs"></div><div class="sub hidden"></div><div class="out"></div></div>`;
   div._args = args;
   const head = div.querySelector(".head");
@@ -1889,8 +2730,8 @@ function setToolResult(card, output, ok, durationMs) {
   if (!card) return;
   let isOk = ok;
   if (isOk === undefined || isOk === null) { try { isOk = JSON.parse(output).ok !== false; } catch { isOk = true; } }
-  let txt = isOk ? "完成" : "失敗";
-  try { const j = JSON.parse(output); if (j.denied) txt = "已拒絕"; else if (j.cancelled) txt = "已停止"; } catch { /* 不是 JSON */ }
+  let txt = isOk ? t("st.done") : t("st.failed");
+  try { const j = JSON.parse(output); if (j.denied) txt = t("st.denied"); else if (j.cancelled) txt = t("st.stopped"); } catch { /* 不是 JSON */ }
   setCardState(card, isOk ? "ok" : "err", txt);
   const ms = durationMs ?? (card.dataset.live ? Date.now() - Number(card.dataset.t0) : null);
   card.querySelector(".dur").textContent = ms != null ? fmtDur(ms) : "";
@@ -1908,12 +2749,12 @@ function addSubEvent(card, ev) {
     const row = document.createElement("div");
     row.className = "subrow";
     row.dataset.id = e.id || "";
-    row.innerHTML = `<span>${m.ic}</span><span>${esc((ev.agent ? ev.agent + " · " : "") + m.label)}</span><span class="a">${esc(toolSummary(e.name, e.arguments))}</span><span class="s run">執行中</span>`;
+    row.innerHTML = `<span>${m.ic}</span><span>${esc((ev.agent ? ev.agent + " · " : "") + m.label)}</span><span class="a">${esc(toolSummary(e.name, e.arguments))}</span><span class="s run">${t("st.running")}</span>`;
     sub.appendChild(row);
     if (!card.classList.contains("open")) card.querySelector(".args").textContent = `${m.label} ${toolSummary(e.name, e.arguments)}`;
   } else {
     const row = e.id ? sub.querySelector(`.subrow[data-id="${CSS.escape(e.id)}"]`) : null;
-    if (row) { const s = row.querySelector(".s"); s.className = "s " + (e.ok === false ? "err" : "ok"); s.textContent = (e.ok === false ? "失敗" : "完成") + (e.duration_ms != null ? ` · ${fmtDur(e.duration_ms)}` : ""); }
+    if (row) { const s = row.querySelector(".s"); s.className = "s " + (e.ok === false ? "err" : "ok"); s.textContent = (e.ok === false ? t("st.failed") : t("st.done")) + (e.duration_ms != null ? ` · ${fmtDur(e.duration_ms)}` : ""); }
   }
 }
 // 執行中的卡片：每秒更新經過時間
@@ -1929,13 +2770,13 @@ function addApprovalCard(bubble, ev) {
   div.dataset.callId = ev.call_id;
   let pretty;
   try { pretty = JSON.stringify(ev.arguments ?? {}, null, 2); } catch { pretty = String(ev.arguments); }
-  const who = ev.depth ? `（子代理${ev.agent ? "「" + esc(ev.agent) + "」" : ""}）` : "";
-  div.innerHTML = `<div class="head"><span class="ic">🛡</span><span class="name">需要你的核准：${esc(ev.tool)}</span>${who}
-      <span class="st wait">等待中…</span></div>
-    <div class="body"><div class="reason">⚠️ ${esc(ev.reason || "高風險操作")}</div>
-      <b>參數</b><pre>${esc(pretty)}</pre>
-      <label class="apRemember"><input type="checkbox" class="apRem"> 本對話都允許此類操作 <code>${esc(ev.category || "")}</code></label>
-      <div class="apActions"><button class="btn sm danger apDeny">拒絕</button><button class="btn sm allow apAllow">允許</button></div></div>`;
+  const who = ev.depth ? " " + (ev.agent ? t("ap.subagentNamed", { name: esc(ev.agent) }) : t("ap.subagent")) : "";
+  div.innerHTML = `<div class="head"><span class="ic">🛡</span><span class="name">${t("ap.needs", { tool: esc(ev.tool) })}</span>${who}
+      <span class="st wait">${t("ap.waiting")}</span></div>
+    <div class="body"><div class="reason">⚠️ ${esc(ev.reason || t("ap.highRisk"))}</div>
+      <b>${t("tc.args")}</b><pre>${esc(pretty)}</pre>
+      <label class="apRemember"><input type="checkbox" class="apRem"> ${t("ap.remember")} <code>${esc(ev.category || "")}</code></label>
+      <div class="apActions"><button class="btn sm danger apDeny">${t("ap.deny")}</button><button class="btn sm allow apAllow">${t("ap.allow")}</button></div></div>`;
   const answer = async (allow) => {
     const remember = allow && div.querySelector(".apRem").checked;
     div.querySelectorAll("button").forEach((x) => (x.disabled = true));
@@ -1944,7 +2785,7 @@ function addApprovalCard(bubble, ev) {
         body: J({ call_id: ev.call_id, allow, remember }) });
     } catch (e) {
       div.querySelectorAll("button").forEach((x) => (x.disabled = false));
-      const st = div.querySelector(".st"); st.className = "st err"; st.textContent = "送出失敗：" + e.message;
+      const st = div.querySelector(".st"); st.className = "st err"; st.textContent = t("ap.sendFailed", { msg: e.message });
     }
   };
   div.querySelector(".apAllow").onclick = () => answer(true);
@@ -1957,8 +2798,8 @@ function setApprovalResult(card, ev) {
   card.classList.add("done");
   const st = card.querySelector(".st");
   st.className = "st " + (ev.allow ? "ok" : "err");
-  st.textContent = ev.allow ? (ev.remember ? "已允許（本對話都允許）" : "已允許")
-    : (ev.by === "cancel" ? "已停止（視為拒絕）" : "已拒絕");
+  st.textContent = ev.allow ? (ev.remember ? t("ap.allowedAlways") : t("ap.allowed"))
+    : (ev.by === "cancel" ? t("ap.stoppedDenied") : t("st.denied"));
 }
 function renderHistory(msgs) {
   const box = $("#messages");
@@ -1987,15 +2828,15 @@ function renderHistory(msgs) {
 /* ================= 待辦 / 檔案 ================= */
 function renderTodos() {
   const box = $("#todoList");
-  const t = state.todos || [];
-  if (!t.length) {
-    box.innerHTML = '<div class="spEmpty">（尚無待辦：agent 處理多步驟任務時會自動建立）</div>';
+  const todos = state.todos || [];
+  if (!todos.length) {
+    box.innerHTML = `<div class="spEmpty">${t("todo.empty")}</div>`;
     $("#todoCount").textContent = "";
     return;
   }
   const mark = { completed: "✅", in_progress: "🔄", pending: "⬜" };
-  box.innerHTML = t.map((x) => `<div class="todo ${esc(x.status)}"><span>${mark[x.status] || "⬜"}</span><span class="t">${esc(x.content)}</span></div>`).join("");
-  $("#todoCount").textContent = `${t.filter((x) => x.status === "completed").length}/${t.length}`;
+  box.innerHTML = todos.map((x) => `<div class="todo ${esc(x.status)}"><span>${mark[x.status] || "⬜"}</span><span class="t">${esc(x.content)}</span></div>`).join("");
+  $("#todoCount").textContent = `${todos.filter((x) => x.status === "completed").length}/${todos.length}`;
 }
 function cidQuery() { return state.mode === "browser" && state.clientId ? `?client_id=${encodeURIComponent(state.clientId)}` : ""; }
 /* 檔案面板（2.4.0）：預設只列資料夾（收合），點資料夾才載入裡面的檔案；根目錄不放檔案，
@@ -2027,19 +2868,20 @@ async function fetchDir(p) {
 }
 function ftFileRow(f, depth, legacy) {
   return `<div class="fileItem ftFile" style="--d:${depth}" data-p="${esc(f.path)}"><span class="fic">${legacy ? "⚠️" : "📄"}</span>
-    <a href="${esc(f.url)}" data-ws="${esc(f.path)}" title="預覽 / 編輯：${esc(f.path)}">${esc(f.name)}</a>
+    <a href="${esc(f.url)}" data-ws="${esc(f.path)}" title="${esc(t("files.previewEdit", { path: f.path }))}">${esc(f.name)}</a>
     <span class="sz">${fmtBytes(f.size)}</span>
-    <span class="acts">${legacy ? `<button class="ftAct" data-a="mv" title="移到資料夾">📦 移到資料夾</button>` : `<button class="ftAct" data-a="ren" title="重新命名 / 移動">✎</button>`}<a class="dl" href="${esc(f.url)}" download title="下載">⬇</a><span class="x" data-a="del" title="刪除">✕</span></span></div>`;
+    <span class="acts">${legacy ? `<button class="ftAct" data-a="mv" title="${t("files.moveToFolder")}">📦 ${t("files.moveToFolder")}</button>` : `<button class="ftAct" data-a="ren" title="${t("files.renameMove")}">✎</button>`}<a class="dl" href="${esc(f.url)}" download title="${t("common.download")}">⬇</a><span class="x" data-a="del" title="${t("common.delete")}">✕</span></span></div>`;
 }
 function ftDirRow(dd, depth) {
   const open = FT.open.has(dd.path);
   const cur = isCurConvDir(dd.path);
   const top = depth === 0 && ["對話", "專案"].includes(dd.name);
-  const label = /^對話\/[^/]+$/.test(dd.path) ? dd.name.replace(/·[A-Za-z0-9]{1,8}$/, "") : dd.name;
+  const label = /^對話\/[^/]+$/.test(dd.path) ? dd.name.replace(/·[A-Za-z0-9]{1,8}$/, "")
+    : top ? (dd.name === "專案" ? t("files.dir.projects") : t("files.dir.chats")) : dd.name;
   return `<div class="fileItem ftDir${open ? " open" : ""}${cur ? " cur" : ""}" style="--d:${depth}" data-dir="${esc(dd.path)}" tabindex="0">
-    <span class="chev">›</span><span class="fic">${open ? "📂" : "📁"}</span><span class="dn" title="${esc(dd.path)}">${esc(label)}${cur ? '<span class="tag">目前對話</span>' : ""}</span>
-    <span class="sz">${dd.items ? dd.items + " 項" : "空"}</span>
-    <span class="acts"><button class="ftAct" data-a="zip" title="下載為 ZIP（整個資料夾打包下載）">🗜</button>${top ? (dd.name === "專案" ? `<button class="ftAct" data-a="mk" title="新增專案資料夾">＋</button>` : "") : `<button class="ftAct" data-a="mk" title="新增子資料夾">＋</button><button class="ftAct" data-a="ren" title="重新命名">✎</button><span class="x" data-a="del" title="刪除資料夾">✕</span>`}</span></div>`;
+    <span class="chev">›</span><span class="fic">${open ? "📂" : "📁"}</span><span class="dn" title="${esc(dd.path)}">${esc(label)}${cur ? `<span class="tag">${t("files.curChat")}</span>` : ""}</span>
+    <span class="sz">${dd.items ? t("tc.items", { n: dd.items }) : t("files.emptyShort")}</span>
+    <span class="acts"><button class="ftAct" data-a="zip" title="${t("files.zipTitle")}">🗜</button>${top ? (dd.name === "專案" ? `<button class="ftAct" data-a="mk" title="${t("files.newProject")}">＋</button>` : "") : `<button class="ftAct" data-a="mk" title="${t("files.newSub")}">＋</button><button class="ftAct" data-a="ren" title="${t("files.rename")}">✎</button><span class="x" data-a="del" title="${t("files.delDir")}">✕</span>`}</span></div>`;
 }
 function ftRender(p, depth) {
   const d = FT.cache[p];
@@ -2047,11 +2889,11 @@ function ftRender(p, depth) {
   let h = "";
   for (const dd of d.dirs || []) {
     h += ftDirRow(dd, depth);
-    if (FT.open.has(dd.path)) h += FT.cache[dd.path] ? ftRender(dd.path, depth + 1) : `<div class="ftLoading" style="--d:${depth + 1}">載入中…</div>`;
+    if (FT.open.has(dd.path)) h += FT.cache[dd.path] ? ftRender(dd.path, depth + 1) : `<div class="ftLoading" style="--d:${depth + 1}">${t("common.loading")}</div>`;
   }
   for (const f of d.files || []) h += ftFileRow(f, depth, false);
-  if (depth > 0 && !(d.dirs || []).length && !(d.files || []).length) h += `<div class="ftEmpty" style="--d:${depth}">（空資料夾）</div>`;
-  if (d.truncated) h += `<div class="ftEmpty" style="--d:${depth}">…（檔案太多，只列出前 2000 個）</div>`;
+  if (depth > 0 && !(d.dirs || []).length && !(d.files || []).length) h += `<div class="ftEmpty" style="--d:${depth}">${t("files.emptyDir")}</div>`;
+  if (d.truncated) h += `<div class="ftEmpty" style="--d:${depth}">${t("files.tooMany")}</div>`;
   return h;
 }
 function ftDraw() {
@@ -2061,12 +2903,12 @@ function ftDraw() {
   let h = ftRender("", 0);
   const legacy = root.root_files || [];
   if (legacy.length) {
-    h += `<div class="fileItem ftDir ftLegacy${FT.legacyOpen ? " open" : ""}" style="--d:0" data-legacy="1" title="2.4.0 之前直接放在工作區根目錄的檔案；根目錄已不允許新增檔案">
-      <span class="chev">›</span><span class="fic">🗂</span><span class="dn">根目錄舊檔</span><span class="sz">${legacy.length} 項</span>
-      <span class="acts"><button class="ftAct" data-a="mvall" title="全部移到一個資料夾">📦 全部移走</button></span></div>`;
+    h += `<div class="fileItem ftDir ftLegacy${FT.legacyOpen ? " open" : ""}" style="--d:0" data-legacy="1" title="${t("files.legacyTitle")}">
+      <span class="chev">›</span><span class="fic">🗂</span><span class="dn">${t("files.legacy")}</span><span class="sz">${t("tc.items", { n: legacy.length })}</span>
+      <span class="acts"><button class="ftAct" data-a="mvall" title="${t("files.mvAllTitle")}">${t("files.mvAll")}</button></span></div>`;
     if (FT.legacyOpen) for (const f of legacy) h += ftFileRow(f, 1, true);
   }
-  box.innerHTML = h || '<div class="spEmpty">（工作區是空的）</div>';
+  box.innerHTML = h || `<div class="spEmpty">${t("files.wsEmpty")}</div>`;
 }
 async function ftToggle(p) {
   if (FT.open.has(p)) { FT.open.delete(p); ftDraw(); return; }
@@ -2088,10 +2930,10 @@ async function loadFiles() {
 }
 async function ftMoveTo(path, defDir) {
   const name = path.split("/").pop();
-  let dir = prompt(`把「${name}」移到哪個資料夾？（相對於工作區根目錄）`, defDir || "專案/舊檔");
+  let dir = prompt(t("files.moveWhere", { name }), defDir || t("files.legacyDir"));
   if (dir == null) return false;
   dir = dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  if (!dir || dir.split("/").includes("..")) { alert("請輸入資料夾，例如 專案/舊檔"); return false; }
+  if (!dir || dir.split("/").includes("..")) { alert(t("files.enterDir", { dir: t("files.legacyDir") })); return false; }
   await api(withCid(fileApiPath(path)), { method: "PATCH", body: J({ to: dir + "/" + name, client_id: state.clientId }) });
   FT.open.add(dir.split("/")[0]);
   return true;
@@ -2104,7 +2946,7 @@ async function ftZipDownload(p) {
   if (!r.ok) {
     let msg = r.statusText;
     try { const j = await r.json(); msg = j.detail || msg; } catch {}
-    throw new Error("下載為 ZIP 失敗：" + msg);
+    throw new Error(t("files.zipFailed", { msg }));
   }
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
@@ -2117,16 +2959,16 @@ async function ftAction(a, row) {
   try {
     if (a === "del") {
       const isDir = !!row.dataset.dir;
-      if (!confirm(isDir ? `刪除資料夾「${p}」以及裡面所有檔案？` : `刪除 ${p}？`)) return;
+      if (!confirm(isDir ? t("files.confirmDelDir", { path: p }) : t("files.confirmDel", { path: p }))) return;
       await api(withCid(fileApiPath(p)), { method: "DELETE" });
       FT.open.delete(p);
     } else if (a === "ren") {
-      let to = prompt("新的路徑（相對於工作區根目錄，可移到其他資料夾）", p);
+      let to = prompt(t("files.newPathRoot"), p);
       if (!to || (to = to.trim().replace(/\\/g, "/").replace(/^\/+/, "")) === p) return;
       await api(withCid(fileApiPath(p)), { method: "PATCH", body: J({ to, client_id: state.clientId }) });
       if (row.dataset.dir && FT.open.delete(p)) FT.open.add(to);
     } else if (a === "mk") {
-      const n = prompt(p === "專案" ? "新專案資料夾名稱" : `在「${p}」裡新增資料夾`, "");
+      const n = prompt(p === "專案" ? t("files.newProjectName") : t("files.newDirIn", { path: p }), "");
       if (!n || !n.trim()) return;
       await api(withCid("/api/files/mkdir"), { method: "POST", body: J({ path: p + "/" + n.trim().replace(/^\/+/, ""), client_id: state.clientId }) });
       FT.open.add(p);
@@ -2134,20 +2976,20 @@ async function ftAction(a, row) {
       await ftZipDownload(p);
       return;
     } else if (a === "mv") {
-      if (!(await ftMoveTo(p, (await curConvDir(false)) || "專案/舊檔"))) return;
+      if (!(await ftMoveTo(p, (await curConvDir(false)) || t("files.legacyDir")))) return;
     } else if (a === "mvall") {
       const files = FT.cache[""]?.root_files || [];
-      let dir = prompt(`把 ${files.length} 個根目錄舊檔全部移到哪個資料夾？`, "專案/舊檔");
+      let dir = prompt(t("files.moveAllWhere", { n: files.length }), t("files.legacyDir"));
       if (dir == null) return;
       dir = dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-      if (!dir || dir.split("/").includes("..")) return alert("請輸入資料夾，例如 專案/舊檔");
+      if (!dir || dir.split("/").includes("..")) return alert(t("files.enterDir", { dir: t("files.legacyDir") }));
       const bad = [];
       for (const f of files) {
         try { await api(withCid(fileApiPath(f.path)), { method: "PATCH", body: J({ to: dir + "/" + f.name, client_id: state.clientId }) }); }
-        catch (e) { bad.push(`${f.name}：${e.message}`); }
+        catch (e) { bad.push(`${f.name}: ${e.message}`); }
       }
       FT.open.add(dir.split("/")[0]);
-      if (bad.length) alert("部分檔案沒有移動：\n" + bad.join("\n"));
+      if (bad.length) alert(t("files.someNotMoved") + "\n" + bad.join("\n"));
     }
   } catch (e) { alert(e.message); }
   loadFiles();
@@ -2180,12 +3022,12 @@ async function uploadFiles(fileList) {
     const r = await api("/api/files/upload", { method: "POST", body: fd });
     if (sid && r.dir) { state.convDirs = state.convDirs || {}; state.convDirs[sid] = r.dir; FT.open.add("對話"); FT.open.add(r.dir); }
     else FT.open.add("uploads");
-    const names = r.files.map((f) => "/" + f.path).join("、");
+    const names = r.files.map((f) => "/" + f.path).join(t("common.listSep"));
     const input = $("#input");
-    input.value = (input.value ? input.value + "\n" : "") + `（已上傳到工作區：${names}）`;
+    input.value = (input.value ? input.value + "\n" : "") + t("files.uploaded", { names });
     input.dispatchEvent(new Event("input"));
     loadFiles();
-  } catch (e) { alert("上傳失敗：" + e.message); }
+  } catch (e) { alert(t("files.uploadFailed", { msg: e.message })); }
 }
 $("#attachBtn").onclick = () => $("#fileInput").click();
 $("#fileInput").onchange = (e) => { uploadFiles(e.target.files); e.target.value = ""; };
@@ -2457,13 +3299,13 @@ function parseDelimited(text, delim) {
 }
 function tableView(text, delim) {
   const rows = parseDelimited(text, delim);
-  if (!rows.length) return '<div class="vInfo">（空白表格）</div>';
+  if (!rows.length) return `<div class="vInfo">${t("v.emptyTable")}</div>`;
   const more = rows.length > TABLE_MAX_ROWS;
   const shown = rows.slice(0, TABLE_MAX_ROWS + 1);
   const cols = Math.min(TABLE_MAX_COLS, Math.max(...shown.map((r) => r.length)));
   const head = shown[0], body = shown.slice(1, TABLE_MAX_ROWS + 1);
   const cell = (c) => esc(c ?? "");
-  return `<div class="vTableWrap">${more || Math.max(...shown.map((r) => r.length)) > TABLE_MAX_COLS ? `<div class="notice warn">表格過大：只顯示前 ${TABLE_MAX_ROWS} 列、${TABLE_MAX_COLS} 欄</div>` : ""}
+  return `<div class="vTableWrap">${more || Math.max(...shown.map((r) => r.length)) > TABLE_MAX_COLS ? `<div class="notice warn">${t("v.tableBig", { rows: TABLE_MAX_ROWS, cols: TABLE_MAX_COLS })}</div>` : ""}
     <table class="vTable"><thead><tr><th class="rn">#</th>${Array.from({ length: cols }, (_, j) => `<th>${cell(head[j])}</th>`).join("")}</tr></thead>
     <tbody>${body.map((r, i) => `<tr><td class="rn">${i + 1}</td>${Array.from({ length: cols }, (_, j) => `<td>${cell(r[j])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
@@ -2472,14 +3314,14 @@ function tableView(text, delim) {
 const TEXT_KINDS = new Set(["text", "markdown", "html", "svg", "csv", "tsv", "json"]);
 function tabsFor(info) {
   const k = info.kind;
-  const edit = info.editable ? [["edit", "✏️ 編輯"]] : [];
-  if (k === "markdown") return [["preview", "預覽"], ["source", "原始碼"], ...edit];
-  if (k === "html") return [["preview", "預覽"], ["source", "原始碼"], ...edit];
-  if (k === "svg") return [["preview", "預覽"], ["source", "原始碼"], ...edit];
-  if (k === "csv" || k === "tsv") return [["preview", "表格"], ["source", "原始碼"], ...edit];
-  if (k === "json") return [["preview", "格式化"], ["source", "原始碼"], ...edit];
-  if (k === "text") return [["source", "檢視"], ...edit];
-  return [["preview", "預覽"]];
+  const edit = info.editable ? [["edit", t("v.edit")]] : [];
+  if (k === "markdown") return [["preview", t("v.preview")], ["source", t("v.source")], ...edit];
+  if (k === "html") return [["preview", t("v.preview")], ["source", t("v.source")], ...edit];
+  if (k === "svg") return [["preview", t("v.preview")], ["source", t("v.source")], ...edit];
+  if (k === "csv" || k === "tsv") return [["preview", t("v.table")], ["source", t("v.source")], ...edit];
+  if (k === "json") return [["preview", t("v.formatted")], ["source", t("v.source")], ...edit];
+  if (k === "text") return [["source", t("v.view")], ...edit];
+  return [["preview", t("v.preview")]];
 }
 function vNotice(html, cls = "") {
   const n = $("#vNotice");
@@ -2494,8 +3336,8 @@ function vHeader() {
   $("#vName").title = i.path;
   const bits = [];
   if (!V.isNew) bits.push(fmtBytes(i.size), new Date(i.mtime * 1000).toLocaleString());
-  else bits.push("新檔案（尚未儲存）");
-  $("#vMeta").innerHTML = esc(bits.join(" · ")) + (V.dirty ? ' · <span class="dirty">● 未儲存</span>' : "");
+  else bits.push(t("v.newUnsaved"));
+  $("#vMeta").innerHTML = esc(bits.join(" · ")) + (V.dirty ? ` · <span class="dirty">${t("v.unsaved")}</span>` : "");
   $("#vTabs").innerHTML = tabsFor(i).map(([k, l]) => `<button data-t="${k}" class="${k === V.tab ? "on" : ""}">${l}</button>`).join("");
   $$("#vTabs button").forEach((b) => b.onclick = () => vShow(b.dataset.t));
   $("#vTabs").classList.toggle("hidden", tabsFor(i).length < 2);
@@ -2515,10 +3357,10 @@ function vShow(tab) {
   vHeader();
   const inl = withCid(fileApiPath(i.path), "inline=1&t=" + Math.round((i.mtime || 0) * 1000));
   const lang = langOf(i);
-  const bar = (extra) => `<div class="vBar">${extra}<label style="margin-left:auto"><input type="checkbox" id="vWrap"${V.wrap ? " checked" : ""}> 自動換行</label></div>`;
+  const bar = (extra) => `<div class="vBar">${extra}<label style="margin-left:auto"><input type="checkbox" id="vWrap"${V.wrap ? " checked" : ""}> ${t("v.wrap")}</label></div>`;
   const hookWrap = (cb) => { const w = $("#vWrap"); if (w) w.onchange = () => { V.wrap = w.checked; cb ? cb() : vShow(V.tab); }; };
   if (tab === "edit") {
-    body.innerHTML = `<div class="vSplit">${bar(`<span>Ctrl/⌘+S 儲存 · Tab 縮排${i.eol === "crlf" ? " · 存檔時保留 CRLF 換行" : ""}</span>`)}
+    body.innerHTML = `<div class="vSplit">${bar(`<span>${t("v.editHint")}${i.eol === "crlf" ? " · " + t("v.crlf") : ""}</span>`)}
       <div class="grow" style="overflow:hidden"><div class="vEditor"><pre class="vGutter"></pre><textarea id="vEdit" spellcheck="false" autocapitalize="off" autocomplete="off" class="${V.wrap ? "wrap" : ""}"></textarea></div></div></div>`;
     const ta = $("#vEdit"), gut = $(".vEditor .vGutter");
     ta.value = V.buf;
@@ -2553,7 +3395,7 @@ function vShow(tab) {
     return;
   }
   if (tab === "source") {
-    body.innerHTML = `<div class="vSplit">${bar(V.buf.length > HL_MAX ? "<span>檔案較大：不上色</span>" : "")}<div class="grow">${codeView(V.buf, lang, V.wrap)}</div></div>`;
+    body.innerHTML = `<div class="vSplit">${bar(V.buf.length > HL_MAX ? `<span>${t("v.noHl")}</span>` : "")}<div class="grow">${codeView(V.buf, lang, V.wrap)}</div></div>`;
     hookWrap();
     return;
   }
@@ -2561,9 +3403,9 @@ function vShow(tab) {
   const k = i.kind;
   if (k === "markdown") { body.innerHTML = renderMarkdownDoc(V.buf, i.path); return; }
   if (k === "html") {
-    body.innerHTML = `<div class="vSplit"><div class="vBar"><span>🛡 沙箱預覽：獨立來源，無法讀取本站 Cookie / 資料；相對路徑的圖片與樣式不會載入</span>
-      <label style="margin-left:auto"><input type="checkbox" id="vScripts"${V.scripts ? " checked" : ""}> 允許執行腳本</label></div>
-      <div class="grow" style="overflow:hidden"><iframe class="vFrame" title="HTML 預覽" referrerpolicy="no-referrer" sandbox="${V.scripts ? "allow-scripts" : ""}"></iframe></div></div>`;
+    body.innerHTML = `<div class="vSplit"><div class="vBar"><span>${t("v.sandbox")}</span>
+      <label style="margin-left:auto"><input type="checkbox" id="vScripts"${V.scripts ? " checked" : ""}> ${t("v.allowScripts")}</label></div>
+      <div class="grow" style="overflow:hidden"><iframe class="vFrame" title="${t("v.htmlPreview")}" referrerpolicy="no-referrer" sandbox="${V.scripts ? "allow-scripts" : ""}"></iframe></div></div>`;
     // sandbox 寫在標籤上（在任何載入之前就生效）；刻意不給 allow-same-origin / allow-forms / allow-popups / allow-top-navigation
     $("#vBody iframe").srcdoc = V.buf;
     $("#vScripts").onchange = (e) => { V.scripts = e.target.checked; vShow("preview"); };
@@ -2577,20 +3419,20 @@ function vShow(tab) {
   if (k === "csv" || k === "tsv") { body.innerHTML = tableView(V.buf, k === "tsv" ? "\t" : ","); return; }
   if (k === "json") {
     try { body.innerHTML = codeView(JSON.stringify(JSON.parse(V.buf), null, 2), "json", false); }
-    catch (e) { body.innerHTML = `<div class="notice err" style="margin:10px 14px">JSON 解析失敗：${esc(e.message)}</div>` + codeView(V.buf, "json", false); }
+    catch (e) { body.innerHTML = `<div class="notice err" style="margin:10px 14px">${t("v.jsonErr", { msg: esc(e.message) })}</div>` + codeView(V.buf, "json", false); }
     return;
   }
   if (k === "image") { body.innerHTML = `<div class="vMedia"><img src="${esc(inl)}" alt="${esc(i.name)}"></div>`; return; }
-  if (k === "pdf") { body.innerHTML = `<iframe class="vFrame" src="${esc(inl)}" title="PDF 預覽"></iframe>`; return; }
+  if (k === "pdf") { body.innerHTML = `<iframe class="vFrame" src="${esc(inl)}" title="${t("v.pdfPreview")}"></iframe>`; return; }
   if (k === "audio") { body.innerHTML = `<div class="vMedia"><audio controls preload="metadata" src="${esc(inl)}"></audio></div>`; return; }
   if (k === "video") { body.innerHTML = `<div class="vMedia"><video controls preload="metadata" src="${esc(inl)}"></video></div>`; return; }
   body.innerHTML = `<div class="vInfo"><div class="big">📦</div>
-    <div><b>${esc(i.name)}</b></div><div>${fmtBytes(i.size)} · ${i.ext ? "." + esc(i.ext) + " 檔" : "未知類型"}</div>
-    <div>這個檔案無法在瀏覽器中預覽，請下載後以對應的程式開啟。</div>
-    <a class="btn primary" style="display:inline-block;margin-top:10px;text-decoration:none" href="${esc(withCid(fileApiPath(i.path)))}" download>⬇ 下載</a></div>`;
+    <div><b>${esc(i.name)}</b></div><div>${fmtBytes(i.size)} · ${i.ext ? t("v.extFile", { ext: esc(i.ext) }) : t("v.unknownType")}</div>
+    <div>${t("v.noPreview")}</div>
+    <a class="btn primary" style="display:inline-block;margin-top:10px;text-decoration:none" href="${esc(withCid(fileApiPath(i.path)))}" download>${t("common.downloadBtn")}</a></div>`;
 }
 function confirmDiscard() {
-  return !V.dirty || confirm(`「${V.info?.path}」有尚未儲存的修改，確定要放棄嗎？`);
+  return !V.dirty || confirm(t("v.confirmDiscard", { path: V.info?.path }));
 }
 async function openViewer(path, opts = {}) {
   if (!state.modeInfo?.workspace) return false;
@@ -2598,16 +3440,16 @@ async function openViewer(path, opts = {}) {
   V.dirty = false; V.isNew = false;
   $("#viewerBg").classList.add("show");
   V.open = true;
-  $("#vName").textContent = path; $("#vMeta").textContent = "載入中…"; $("#vTabs").innerHTML = "";
-  $("#vBody").innerHTML = '<div class="vInfo">載入中…</div>';
+  $("#vName").textContent = path; $("#vMeta").textContent = t("common.loading"); $("#vTabs").innerHTML = "";
+  $("#vBody").innerHTML = `<div class="vInfo">${t("common.loading")}</div>`;
   vNotice("");
   try {
     const info = await api(withCid(fileApiPath(path), "view=1"));
     V.info = info;
     V.buf = info.text ?? "";
     if (info.eol === "crlf") V.buf = V.buf.replace(/\r\n/g, "\n");
-    if (info.truncated) vNotice(`⚠ 檔案較大（${fmtBytes(info.size)}）：只顯示前 ${fmtBytes(info.limits.preview_max_bytes)}，無法線上編輯。完整內容請下載。`);
-    else if (TEXT_KINDS.has(info.kind) && !info.editable) vNotice(`檔案超過線上編輯上限（${fmtBytes(info.limits.edit_max_bytes)}），只能預覽。`);
+    if (info.truncated) vNotice(t("v.truncated", { size: fmtBytes(info.size), max: fmtBytes(info.limits.preview_max_bytes) }));
+    else if (TEXT_KINDS.has(info.kind) && !info.editable) vNotice(t("v.tooBigEdit", { max: fmtBytes(info.limits.edit_max_bytes) }));
     const tabs = tabsFor(info).map((t) => t[0]);
     vShow(opts.tab && tabs.includes(opts.tab) ? opts.tab : tabs[0]);
   } catch (e) {
@@ -2622,11 +3464,11 @@ function newFileInViewer() {
   if (!state.modeInfo?.workspace) return;
   if (V.open && !confirmDiscard()) return;
   const cd = state.currentSessionId && state.convDirs?.[state.currentSessionId];
-  let p = prompt("新檔案路徑（相對於工作區根目錄；根目錄不能直接放檔案）", (cd || "專案/筆記") + "/new.md");
+  let p = prompt(t("v.newPath"), (cd || t("v.notesDir")) + "/new.md");
   if (!p) return;
   p = p.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!p || p.endsWith("/") || p.split("/").includes("..")) return alert("路徑不正確");
-  if (!p.includes("/")) return alert("工作區根目錄不能直接放檔案，請放到資料夾內，例如 專案/筆記/" + p);
+  if (!p || p.endsWith("/") || p.split("/").includes("..")) return alert(t("v.badPath"));
+  if (!p.includes("/")) return alert(t("v.rootNoFiles", { example: t("v.notesDir") + "/" + p }));
   const name = p.split("/").pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
   const kind = { md: "markdown", markdown: "markdown", html: "html", htm: "html", svg: "svg", csv: "csv", tsv: "tsv", json: "json" }[ext] || "text";
   V.info = { path: p, name, ext, kind, size: 0, mtime: 0, editable: true, etag: null, eol: "lf", bom: false, limits: state.modeInfo.limits || {} };
@@ -2652,19 +3494,19 @@ async function saveViewer(force = false) {
     Object.assign(i, { etag: d.etag, size: d.size, mtime: d.mtime, path: d.path });
     V.dirty = false; V.isNew = false;
     vHeader();
-    vNotice("✓ 已儲存", "ok");
-    setTimeout(() => { if ($("#vNotice").textContent === "✓ 已儲存") vNotice(""); }, 2000);
+    vNotice(t("v.saved"), "ok");
+    setTimeout(() => { if ($("#vNotice").textContent === t("v.saved")) vNotice(""); }, 2000);
     loadFiles();
     return;
   }
   vHeader();
   if (r.status === 409) {
     const det = d.detail || {};
-    const msg = typeof det === "string" ? det : det.message || "檔案已被修改";
-    const n = vNotice(`⚠ ${esc(msg)}。要怎麼處理？
-      ${V.isNew ? "" : '<button class="btn sm" data-a="reload">重新載入（放棄我的修改）</button>'}
-      <button class="btn sm danger" data-a="force">用我的版本覆寫</button>
-      <button class="btn sm" data-a="dismiss">先不要</button>`);
+    const msg = typeof det === "string" ? det : det.message || t("v.modified");
+    const n = vNotice(`⚠ ${t("v.conflict", { msg: esc(msg) })}
+      ${V.isNew ? "" : `<button class="btn sm" data-a="reload">${t("v.reloadDiscard")}</button>`}
+      <button class="btn sm danger" data-a="force">${t("v.overwrite")}</button>
+      <button class="btn sm" data-a="dismiss">${t("v.notNow")}</button>`);
     $$("button", n).forEach((b) => b.onclick = () => {
       if (b.dataset.a === "reload") { V.dirty = false; openViewer(i.path, { tab: V.tab }); }
       else if (b.dataset.a === "force") saveViewer(true);
@@ -2673,7 +3515,7 @@ async function saveViewer(force = false) {
     return;
   }
   const det = d.detail;
-  vNotice("✗ 儲存失敗：" + esc(typeof det === "string" ? det : det?.message || r.statusText || "連線失敗"), "err");
+  vNotice("✗ " + t("common.saveFailed", { msg: esc(typeof det === "string" ? det : det?.message || r.statusText || t("common.connFailed")) }), "err");
 }
 function closeViewer() {
   if (!V.open) return;
@@ -2685,30 +3527,30 @@ function closeViewer() {
 async function renameViewer() {
   const i = V.info;
   if (!i || V.isNew) return;
-  if (V.dirty) return alert("請先儲存或放棄修改，再重新命名。");
-  let to = prompt("新的路徑（可移到其他資料夾）", i.path);
+  if (V.dirty) return alert(t("v.saveFirst"));
+  let to = prompt(t("v.newPathShort"), i.path);
   if (!to || (to = to.trim().replace(/\\/g, "/").replace(/^\/+/, "")) === i.path) return;
   try {
     const d = await api(withCid(fileApiPath(i.path)), { method: "PATCH", body: J({ to, client_id: state.clientId }) });
     loadFiles();
     openViewer(d.path, { tab: V.tab });
-  } catch (e) { alert("重新命名失敗：" + e.message); }
+  } catch (e) { alert(t("v.renameFailed", { msg: e.message })); }
 }
 async function deleteViewer() {
   const i = V.info;
-  if (!i || V.isNew || !confirm(`刪除 ${i.path}？此動作無法復原。`)) return;
+  if (!i || V.isNew || !confirm(t("v.confirmDel", { path: i.path }))) return;
   try {
     await api(withCid(fileApiPath(i.path)), { method: "DELETE" });
     V.dirty = false;
     closeViewer();
     loadFiles();
-  } catch (e) { alert("刪除失敗：" + e.message); }
+  } catch (e) { alert(t("common.deleteFailed", { msg: e.message })); }
 }
 function viewerFileChanged(path) {
   // agent 改了目前開著的檔案：沒有未儲存修改就自動重新載入，否則提示
   if (!V.open || !V.info || V.info.path !== path || V.isNew) return;
   if (!V.dirty) { openViewer(path, { tab: V.tab }); return; }
-  const n = vNotice('⚠ agent 剛修改了這個檔案。你有尚未儲存的修改：<button class="btn sm" data-a="reload">重新載入（放棄我的修改）</button>');
+  const n = vNotice(`${t("v.agentChanged")}<button class="btn sm" data-a="reload">${t("v.reloadDiscard")}</button>`);
   $("button", n).onclick = () => { V.dirty = false; openViewer(path, { tab: V.tab }); };
 }
 $("#vClose").onclick = closeViewer;
@@ -2737,9 +3579,9 @@ function fileChip(card, path) {
   const div = document.createElement("div");
   div.className = "fileChip";
   div.dataset.p = path;
-  div.innerHTML = `<span>📄</span><span class="fp" title="在頁面內預覽">${esc(path)}</span>
-    <button class="btn sm" data-a="view">👁 預覽</button><button class="btn sm" data-a="edit">✏️ 編輯</button>
-    <a class="btn sm" href="${esc(withCid(fileApiPath(path)))}" download title="下載">⬇</a>`;
+  div.innerHTML = `<span>📄</span><span class="fp" title="${t("v.previewHere")}">${esc(path)}</span>
+    <button class="btn sm" data-a="view">${t("v.previewBtn")}</button><button class="btn sm" data-a="edit">${t("v.edit")}</button>
+    <a class="btn sm" href="${esc(withCid(fileApiPath(path)))}" download title="${t("common.download")}">⬇</a>`;
   div.querySelector(".fp").onclick = () => openViewer(path);
   div.querySelector('[data-a="view"]').onclick = () => openViewer(path);
   div.querySelector('[data-a="edit"]').onclick = () => openViewer(path, { tab: "edit" });
@@ -2817,7 +3659,7 @@ function newRunId() {
 }
 class HttpError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
 async function httpErr(resp) {
-  if (resp.status === 401) { location.href = "/login"; return new HttpError("需要登入", 401); }
+  if (resp.status === 401) { location.href = "/login"; return new HttpError(t("common.loginRequired"), 401); }
   let msg; try { msg = (await resp.json()).detail; } catch { msg = resp.statusText; }
   return new HttpError(typeof msg === "string" ? msg : JSON.stringify(msg), resp.status);
 }
@@ -2850,7 +3692,7 @@ async function readSSE(resp, ctx) {
       while (pending.length) {
         const m = pending.shift();
         let ev;
-        try { ev = JSON.parse(m.data); } catch { console.warn("SSE 事件不是 JSON，略過", m.data.slice(0, 200)); continue; }
+        try { ev = JSON.parse(m.data); } catch { console.warn("SSE event is not JSON; skipped", m.data.slice(0, 200)); continue; }
         const seq = m.id != null && /^\d+$/.test(m.id) ? parseInt(m.id, 10) : null;
         await applyRunEvent(ev, seq, ctx);
       }
@@ -2872,7 +3714,7 @@ function showReconnecting(ctx) {
   ctx.bubble.querySelector(".typing")?.remove();
   const d = document.createElement("div");
   d.className = "notice warn";
-  d.textContent = "⟳ 連線中斷，正在接回執行中的任務…（任務在伺服器上繼續執行）";
+  d.textContent = t("run.reconnecting");
   ctx.bubble.appendChild(d);
   ctx.reconnNotice = d;
   autoScroll();
@@ -2885,7 +3727,7 @@ async function runStream(ctx, firstFetch) {
       await readSSE(resp, ctx);
     } catch (e) {
       if (e.name === "AbortError" || e instanceof HttpError) throw e;
-      console.warn("串流中斷，準備續傳", e);
+      console.warn("Stream interrupted; resuming", e);
     }
   }
   let failures = 0, quiet = 0, notFound = 0, useJson = false;
@@ -2931,9 +3773,9 @@ async function streamInto(ctx, firstFetch) {
     await runStream(ctx, firstFetch);
     if (ctx.lost && !ctx.ended) {
       showNotice(ctx.bubble, ctx.gotStart
-        ? "⚠️ 與伺服器的連線中斷，且伺服器已沒有這次執行的紀錄（可能已重新啟動）。"
-          + (state.mode === "server" ? "已重新載入對話內容。" : "")
-        : "⚠️ 無法連線伺服器，訊息可能沒有送出。", "err");
+        ? t("run.lostNoLog")
+          + (state.mode === "server" ? " " + t("run.reloaded") : "")
+        : t("run.noServer"), "err");
     }
   } catch (e) {
     if (e.name !== "AbortError") showNotice(ctx.bubble, "⚠️ " + e.message, "err");
@@ -2946,7 +3788,7 @@ async function streamInto(ctx, firstFetch) {
     if (state.mode === "browser" && ctx.sid && (ctx.ended || ctx.lost)) await KV.del("run:" + ctx.sid).catch(() => {});
     await loadSessions();
     const s = state.sessions.find((x) => x.id === state.currentSessionId);
-    if (s) $("#chatTitle").textContent = s.title || "對話";
+    if (s) $("#chatTitle").textContent = s.title || t("chat.defaultTitle");
     // 中途斷線過 / 是接回的任務：以已保存的內容（伺服器：資料庫；瀏覽器：IndexedDB）重畫，保證完整且不重複
     if (ctx.sid && (ctx.reconnected || ctx.lost || ctx.attached) && state.currentSessionId === ctx.sid) {
       try { const d = await S.getHistory(ctx.sid); renderHistory(d.messages || []); } catch { /* 忽略 */ }
@@ -3012,7 +3854,7 @@ async function handleEvent(ev, ctx) {
     if (ev.session_id) { ctx.sid = ev.session_id; state.currentSessionId = ev.session_id; }
     if (ev.permission_mode) showPerm(ev.permission_mode);
     if ("model_selected" in ev) showModel(ev.model_provider_id, ev.model_selected);
-    if (ev.model) $("#chatMeta").textContent = "模型：" + ev.model;
+    if (ev.model) $("#chatMeta").textContent = t("run.model", { model: ev.model });
     if (ev.workspace_dir && ctx.sid) { state.convDirs = state.convDirs || {}; state.convDirs[ctx.sid] = ev.workspace_dir; }
     return;
   }
@@ -3029,7 +3871,7 @@ async function handleEvent(ev, ctx) {
     }
     case "retry":
       if (ev.discard && ctx.text) { ctx.text.remove(); ctx.text = null; ctx.acc = ""; }
-      showNotice(b, `⟳ 模型請求失敗，${ev.delay ?? ""} 秒後重試（第 ${ev.attempt}/${ev.max} 次）：${ev.error}`, "warn");
+      showNotice(b, t("run.retry", { delay: ev.delay ?? "", attempt: ev.attempt, max: ev.max, error: ev.error }), "warn");
       break;
     case "tool_call":
       b.querySelector(".typing")?.remove();
@@ -3055,21 +3897,21 @@ async function handleEvent(ev, ctx) {
       b.querySelector(".typing")?.remove();
       ctx.approvals = ctx.approvals || {};
       ctx.approvals[ev.call_id] = addApprovalCard(b, ev);
-      setCardState(ctx.cards[ev.call_id], "wait", "等待核准");
+      setCardState(ctx.cards[ev.call_id], "wait", t("st.awaitingApproval"));
       autoScroll(true);
       break;
     case "approval_result":
       setApprovalResult(ctx.approvals?.[ev.call_id], ev);
-      if (ev.allow) setCardState(ctx.cards[ev.call_id], "run", "執行中");
+      if (ev.allow) setCardState(ctx.cards[ev.call_id], "run", t("st.running"));
       break;
     case "approval_remembered":
-      showNotice(b, `✅ 本對話之後都允許此類操作（${ev.category}）`);
+      showNotice(b, t("run.remembered", { category: ev.category }));
       break;
     case "memory_saved":
-      showNotice(b, "🧠 已存入長期記憶：" + (ev.memory?.content || "").slice(0, 80));
+      showNotice(b, t("run.memSaved", { text: (ev.memory?.content || "").slice(0, 80) }));
       break;
     case "context_summary":
-      showNotice(b, "🗜 對話過長，較早的內容已濃縮為摘要");
+      showNotice(b, t("run.summarized"));
       break;
     case "notice":
       showNotice(b, ev.text, ev.level === "warn" ? "warn" : "");
@@ -3078,7 +3920,7 @@ async function handleEvent(ev, ctx) {
       showNotice(b, "⚠️ " + ev.error, "err");
       break;
     case "cancelled":
-      showNotice(b, "■ 已停止", "warn");
+      showNotice(b, t("run.stopped"), "warn");
       break;
     case "done":
       if (ev.reason === "max_iterations") showNotice(b, ev.content, "warn");
@@ -3090,6 +3932,7 @@ async function handleEvent(ev, ctx) {
 }
 
 /* ================= 設定面板 ================= */
+$("#langBtn").onclick = () => setLang(LANG === "en" ? "zh-Hant" : "en");
 $("#settingsBtn").onclick = () => openSettings();
 $("#settingsClose").onclick = () => closeSettings();
 $("#settingsBg").onclick = (e) => { if (e.target.id === "settingsBg") closeSettings(); };
@@ -3107,7 +3950,7 @@ async function openSettings(tab) {
   resetProvForm();
   selectTab(tab || "tabModel");
   try { await loadProviders(); }
-  catch (e) { $("#provList").innerHTML = '<div class="spEmpty">載入失敗：' + esc(e.message) + "</div>"; }
+  catch (e) { $("#provList").innerHTML = `<div class="spEmpty">${t("common.loadFailed", { msg: esc(e.message) })}</div>`; }
 }
 function closeSettings() { $("#settingsBg").classList.remove("show"); loadHealth(); }
 
@@ -3124,21 +3967,21 @@ function renderDefaultBox() {
   const box = $("#defaultBox"), badge = $("#defaultBadge");
   const p = provById(state.default.provider_id);
   if (!p || !state.default.model) {
-    badge.textContent = "未設定"; badge.className = "spBadge";
+    badge.textContent = t("common.notSet"); badge.className = "spBadge";
     box.innerHTML = state.providers.length
-      ? "還<b>沒有選模型</b>。按供應商的「📥 拉取模型」，點一個模型設為預設。"
-      : "尚未設定。請先在下方<b>新增供應商</b>，再拉取模型並設為預設。";
+      ? t("prov.noModel")
+      : t("prov.noProvider");
     return;
   }
-  badge.textContent = `預設：${p.name} / ${state.default.model}`; badge.className = "spBadge ok";
+  badge.textContent = t("model.defaultIs", { model: `${p.name} / ${state.default.model}` }); badge.className = "spBadge ok";
   box.innerHTML = `<div class="row2" style="grid-template-columns:1fr 1fr">
-      <div class="field"><label>供應商</label><select id="defProv">${state.providers.map((pp) =>
+      <div class="field"><label>${t("prov.provider")}</label><select id="defProv">${state.providers.map((pp) =>
         `<option value="${esc(pp.id)}" ${pp.id === p.id ? "selected" : ""}>${esc(pp.name)}</option>`).join("")}</select></div>
-      <div class="field"><label>模型</label><input id="defModel" value="${esc(state.default.model)}"></div></div>
-    <div class="actions" style="justify-content:flex-start"><button class="btn primary sm" id="defSave">✓ 儲存預設</button></div>`;
+      <div class="field"><label>${t("prov.model")}</label><input id="defModel" value="${esc(state.default.model)}"></div></div>
+    <div class="actions" style="justify-content:flex-start"><button class="btn primary sm" id="defSave">${t("prov.saveDefault")}</button></div>`;
   $("#defSave").onclick = async () => {
     const m = $("#defModel").value.trim();
-    if (!m) return alert("請填模型名稱");
+    if (!m) return alert(t("prov.needModel"));
     try { state.default = await S.setDefault($("#defProv").value, m); renderDefaultBox(); renderProviders(); renderModelSelect(); loadHealth(); }
     catch (e) { alert(e.message); }
   };
@@ -3146,20 +3989,20 @@ function renderDefaultBox() {
 function renderProviders() {
   $("#provCount").textContent = state.providers.length;
   const list = $("#provList");
-  if (!state.providers.length) { list.innerHTML = '<div class="spEmpty">尚無供應商。按右上「＋ 新增供應商」。</div>'; return; }
+  if (!state.providers.length) { list.innerHTML = `<div class="spEmpty">${t("prov.none")}</div>`; return; }
   list.innerHTML = state.providers.map((p) => {
     const isDef = state.default.provider_id === p.id && state.default.model;
     return `<div class="prov ${isDef ? "top" : ""}"><div class="l1"><div style="flex:1;min-width:0">
-        <div class="pname">${esc(p.name)} ${p.masked ? `<span class="tag" title="金鑰（已遮罩）">🔑 ${esc(p.masked)}</span>` : '<span class="tag">無金鑰</span>'}</div>
-        <div class="pbase">${esc(p.base_url)}</div></div>${isDef ? '<span class="star">★ 預設</span>' : ""}</div>
-      <div class="l2"><button class="btn sm" data-act="models" data-id="${esc(p.id)}">📥 拉取模型</button>
-        <button class="btn sm" data-act="edit" data-id="${esc(p.id)}">✏️ 編輯</button>
-        <button class="btn sm danger" data-act="del" data-id="${esc(p.id)}">🗑 刪除</button></div></div>`;
+        <div class="pname">${esc(p.name)} ${p.masked ? `<span class="tag" title="${t("prov.keyMasked")}">🔑 ${esc(p.masked)}</span>` : `<span class="tag">${t("prov.noKey")}</span>`}</div>
+        <div class="pbase">${esc(p.base_url)}</div></div>${isDef ? `<span class="star">${t("prov.defaultStar")}</span>` : ""}</div>
+      <div class="l2"><button class="btn sm" data-act="models" data-id="${esc(p.id)}">${t("prov.fetchModels")}</button>
+        <button class="btn sm" data-act="edit" data-id="${esc(p.id)}">${t("v.edit")}</button>
+        <button class="btn sm danger" data-act="del" data-id="${esc(p.id)}">${t("common.deleteBtn")}</button></div></div>`;
   }).join("");
   $$("button[data-act]", list).forEach((b) => b.onclick = async () => {
     const id = b.dataset.id;
     if (b.dataset.act === "del") {
-      if (!confirm("刪除此供應商？")) return;
+      if (!confirm(t("prov.confirmDel"))) return;
       try { await S.deleteProvider(id); await loadProviders(); loadHealth(); } catch (e) { alert(e.message); }
     } else if (b.dataset.act === "edit") fillProvForm(id);
     else showModelBox(id);
@@ -3169,9 +4012,9 @@ $("#addProvBtn").onclick = () => { resetProvForm(); $("#provEditSec").classList.
 $("#pCancel").onclick = () => { resetProvForm(); $("#provEditSec").classList.add("hidden"); };
 function resetProvForm() {
   state.editingProviderId = null; state.modelProviderId = null; state.provModels = [];
-  $("#provEditTitle").textContent = "新增供應商";
+  $("#provEditTitle").textContent = t("prov.addTitle");
   ["pName", "pBase", "pKey"].forEach((i) => ($("#" + i).value = ""));
-  $("#pKey").placeholder = "sk-…（本地 Ollama 可留空）";
+  $("#pKey").placeholder = t("prov.keyPh");
   $("#pClearRow").classList.add("hidden"); $("#pClear").checked = false;
   setPMsg(""); $("#modelBox").classList.add("hidden"); $("#modelList").innerHTML = ""; $("#modelFilter").value = "";
 }
@@ -3179,9 +4022,9 @@ function fillProvForm(id) {
   const p = provById(id); if (!p) return;
   resetProvForm();
   state.editingProviderId = id;
-  $("#provEditTitle").textContent = `編輯供應商：${p.name}`;
+  $("#provEditTitle").textContent = t("prov.editTitle", { name: p.name });
   $("#pName").value = p.name; $("#pBase").value = p.base_url;
-  $("#pKey").placeholder = p.masked ? `目前金鑰：${p.masked}（留空＝保留原金鑰）` : "（目前沒有金鑰）";
+  $("#pKey").placeholder = p.masked ? t("prov.curKey", { key: p.masked }) : t("prov.noKeyNow");
   $("#pClearRow").classList.toggle("hidden", !p.masked);
   $("#provEditSec").classList.remove("hidden");
   $("#provEditSec").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -3194,7 +4037,7 @@ function provBody() {
 }
 async function saveProvForm() {
   const body = provBody();
-  if (!body.name || !body.base_url) { setPMsg("名稱與 API 位址必填", "err"); return null; }
+  if (!body.name || !body.base_url) { setPMsg(t("prov.required"), "err"); return null; }
   const p = await S.saveProvider(body, state.editingProviderId);
   state.editingProviderId = p.id;
   await loadProviders();
@@ -3202,37 +4045,37 @@ async function saveProvForm() {
   return p.id;
 }
 $("#pSave").onclick = async () => {
-  try { await saveProvForm(); setPMsg("已儲存 ✓", "ok"); loadHealth(); } catch (e) { setPMsg(e.message, "err"); }
+  try { await saveProvForm(); setPMsg(t("common.savedOk"), "ok"); loadHealth(); } catch (e) { setPMsg(e.message, "err"); }
 };
 $("#pTestBtn").onclick = async () => {
-  setPMsg("⏳ 測試中…", "warn");
+  setPMsg(t("common.testing"), "warn");
   try {
     const id = await saveProvForm(); if (!id) return;
     const r = await S.testProvider(id);
-    setPMsg(r.ok ? `✓ 連線成功（${r.picked || "模型"}：${r.model || "?"}）` : `⚠ ${r.detail}`, r.ok ? "ok" : "warn");
+    setPMsg(r.ok ? t("prov.testOk", { picked: r.picked || t("prov.model"), model: r.model || "?" }) : `⚠ ${r.detail}`, r.ok ? "ok" : "warn");
   } catch (e) { setPMsg("✗ " + e.message, "err"); }
 };
 function showModelBox(id) {
   fillProvForm(id);
   state.modelProviderId = id;
   $("#modelBox").classList.remove("hidden");
-  $("#modelList").innerHTML = '<div class="spEmpty">拉取中…</div>';
+  $("#modelList").innerHTML = `<div class="spEmpty">${t("model.fetching")}</div>`;
   fetchModels(id);
 }
 async function fetchModels(id) {
   const st = $("#modelStatus");
-  st.textContent = "⏳ 拉取模型中…"; st.className = "spMsg";
+  st.textContent = t("model.fetchingModels"); st.className = "spMsg";
   try {
     const r = await S.fetchModels(id);
     state.provModels = r.models || [];
     state.modelCache[id] = { models: state.provModels, at: Date.now() };
     KV.get("modelCache", {}).then((c) => { c[id] = state.modelCache[id]; return KV.set("modelCache", c); }).catch(() => {});
     renderModelSelect();
-    st.textContent = `✓ 取得 ${r.count} 個模型`; st.className = "spMsg ok";
+    st.textContent = t("model.got", { n: r.count }); st.className = "spMsg ok";
     renderModels();
   } catch (e) {
     st.textContent = "✗ " + e.message; st.className = "spMsg err";
-    $("#modelList").innerHTML = '<div class="spEmpty">（拉取失敗）</div>'; state.provModels = [];
+    $("#modelList").innerHTML = `<div class="spEmpty">${t("model.fetchFailedTag")}</div>`; state.provModels = [];
   }
 }
 $("#modelRefresh").onclick = () => state.modelProviderId && fetchModels(state.modelProviderId);
@@ -3242,11 +4085,11 @@ function renderModels() {
   const f = $("#modelFilter").value.trim().toLowerCase();
   const all = state.provModels || [];
   const shown = f ? all.filter((m) => m.toLowerCase().includes(f)) : all;
-  $("#modelBoxTitle").textContent = `模型列表（${shown.length} / ${all.length}）`;
-  if (!shown.length) { list.innerHTML = '<div class="spEmpty">沒有符合的模型</div>'; return; }
+  $("#modelBoxTitle").textContent = `${t("model.list")} (${shown.length} / ${all.length})`;
+  if (!shown.length) { list.innerHTML = `<div class="spEmpty">${t("model.noMatch")}</div>`; return; }
   list.innerHTML = shown.map((m) => {
     const isDef = state.default.provider_id === state.modelProviderId && state.default.model === m;
-    return `<div class="modelItem ${isDef ? "isDefault" : ""}" data-m="${esc(m)}"><span>${isDef ? "★ " : ""}${esc(m)}</span><span class="pick">${isDef ? "目前預設" : "設為預設"}</span></div>`;
+    return `<div class="modelItem ${isDef ? "isDefault" : ""}" data-m="${esc(m)}"><span>${isDef ? "★ " : ""}${esc(m)}</span><span class="pick">${isDef ? t("model.isDefault") : t("model.setDefault")}</span></div>`;
   }).join("");
   $$(".modelItem", list).forEach((el) => el.onclick = async () => {
     try { state.default = await S.setDefault(state.modelProviderId, el.dataset.m); renderModels(); renderDefaultBox(); renderProviders(); renderModelSelect(); loadHealth(); }
@@ -3259,20 +4102,20 @@ async function loadSkills() {
   try {
     const d = await S.listSkills();
     const render = (arr, builtin) => arr.length ? arr.map((s) => `<div class="item"><div class="l1">
-        <span class="nm">🧩 ${esc(s.name)}</span>${s.files?.length ? `<span class="tag">${s.files.length} 個附檔</span>` : ""}
+        <span class="nm">🧩 ${esc(s.name)}</span>${s.files?.length ? `<span class="tag">${t("skills.files", { n: s.files.length })}</span>` : ""}
         <span class="acts">
-          <label class="switch" title="啟用"><input type="checkbox" data-sk="${esc(s.name)}" data-b="${builtin ? 1 : 0}" ${s.enabled ? "checked" : ""}> 啟用</label>
+          <label class="switch" title="${t("common.enabled")}"><input type="checkbox" data-sk="${esc(s.name)}" data-b="${builtin ? 1 : 0}" ${s.enabled ? "checked" : ""}> ${t("common.enabled")}</label>
           ${builtin ? `<button class="btn sm" data-view="${esc(s.name)}">👁</button>` : `<button class="btn sm" data-edit="${esc(s.name)}">✏️</button><button class="btn sm danger" data-del="${esc(s.name)}">🗑</button>`}
         </span></div><div class="ds">${esc(s.description)}</div></div>`).join("")
-      : `<div class="spEmpty">${builtin ? "（沒有內建 skill）" : "（尚無 skill，可上傳或新增）"}</div>`;
+      : `<div class="spEmpty">${builtin ? t("skills.noBuiltin") : t("skills.none")}</div>`;
     $("#skillList").innerHTML = render(d.skills || [], false);
     $("#builtinSkillList").innerHTML = render(d.builtin || [], true);
     $$("#tabSkills input[data-sk]").forEach((c) => c.onchange = async () => {
-      if (state.mode === "server" && c.dataset.b === "1") { alert("伺服器模式下內建 skill 已匯入「我的 Skills」，請在上方切換"); c.checked = !c.checked; return; }
+      if (state.mode === "server" && c.dataset.b === "1") { alert(t("skills.serverBuiltin")); c.checked = !c.checked; return; }
       try { await S.toggleSkill(c.dataset.sk, c.checked, c.dataset.b === "1"); } catch (e) { alert(e.message); }
     });
     $$("#tabSkills button[data-del]").forEach((b) => b.onclick = async () => {
-      if (!confirm(`刪除 skill「${b.dataset.del}」？`)) return;
+      if (!confirm(t("skills.confirmDel", { name: b.dataset.del }))) return;
       try { await S.deleteSkill(b.dataset.del); loadSkills(); } catch (e) { alert(e.message); }
     });
     $$("#tabSkills button[data-edit], #tabSkills button[data-view]").forEach((b) => b.onclick = async () => {
@@ -3281,7 +4124,7 @@ async function loadSkills() {
       try {
         const sk = await S.getSkill(name, builtin);
         state.editingSkill = builtin ? null : name;
-        $("#skillEditTitle").textContent = builtin ? `檢視內建 skill：${name}（唯讀）` : `編輯 skill：${name}`;
+        $("#skillEditTitle").textContent = builtin ? t("skills.viewBuiltin", { name }) : t("skills.edit", { name });
         $("#skillContent").value = `---\nname: ${sk.name}\ndescription: ${JSON.stringify(sk.description || "")}\n---\n\n${sk.body}`;
         $("#skillContent").readOnly = builtin;
         $("#skillSave").classList.toggle("hidden", builtin);
@@ -3293,8 +4136,8 @@ async function loadSkills() {
 }
 $("#skillNewBtn").onclick = () => {
   state.editingSkill = null;
-  $("#skillEditTitle").textContent = "新增 Skill";
-  $("#skillContent").value = "---\nname: my-skill\ndescription: 說明什麼情況該使用這個 skill\n---\n\n# 步驟\n1. \n";
+  $("#skillEditTitle").textContent = t("skills.newTitle");
+  $("#skillContent").value = t("skills.template");
   $("#skillContent").readOnly = false; $("#skillSave").classList.remove("hidden");
   $("#skillEditSec").classList.remove("hidden");
 };
@@ -3303,9 +4146,9 @@ $("#skillSave").onclick = async () => {
   try {
     await S.saveSkillContent($("#skillContent").value, state.editingSkill);
     $("#skillEditSec").classList.add("hidden");
-    $("#skillMsg").textContent = "已儲存 ✓"; $("#skillMsg").className = "spMsg ok";
+    $("#skillMsg").textContent = t("common.savedOk"); $("#skillMsg").className = "spMsg ok";
     loadSkills();
-  } catch (e) { alert("儲存失敗：" + e.message); }
+  } catch (e) { alert(t("common.saveFailed", { msg: e.message })); }
 };
 $("#skillUploadBtn").onclick = () => $("#skillFile").click();
 $("#skillFile").onchange = async (e) => {
@@ -3313,9 +4156,9 @@ $("#skillFile").onchange = async (e) => {
   const names = [];
   for (const f of e.target.files) {
     try { (await S.uploadSkill(f)).forEach((s) => names.push(s.name)); }
-    catch (err) { msg.textContent = `✗ ${f.name}：${err.message}`; msg.className = "spMsg err"; }
+    catch (err) { msg.textContent = `✗ ${f.name}: ${err.message}`; msg.className = "spMsg err"; }
   }
-  if (names.length) { msg.textContent = "✓ 已匯入：" + names.join("、"); msg.className = "spMsg ok"; }
+  if (names.length) { msg.textContent = t("skills.imported", { names: names.join(t("common.listSep")) }); msg.className = "spMsg ok"; }
   e.target.value = "";
   loadSkills();
 };
@@ -3341,7 +4184,7 @@ function parseHeaders(text) {
   text = (text || "").replace(INVISIBLE_RE, "").trim();
   if (!text) return {};
   if (text.startsWith("{")) {
-    try { return JSON.parse(text); } catch (e) { throw new Error("自訂標頭 JSON 格式錯誤：" + e.message); }
+    try { return JSON.parse(text); } catch (e) { throw new Error(t("mcp.headersJsonErr", { msg: e.message })); }
   }
   const out = {};
   for (let line of text.split("\n")) {
@@ -3388,8 +4231,8 @@ function mcpPublic(s) {
     has_auth: !!auth, auth_masked: auth ? maskKey(auth) : "",
     custom_headers: Object.fromEntries(Object.entries(hDel(s.headers, "authorization")).map(([k, v]) => [k, maskKey(v)])) };
 }
-const TOKEN_PH = "貼上 token（Kite 會自動加上 Authorization: Bearer）";
-const HDR_HINT = "一般不需要填。認證請用上面的「需要認證」。";
+const TOKEN_PH = t("mcp.tokenPh");
+const HDR_HINT = t("mcp.headersHint");
 function syncAuthField() { $("#mTokenField").classList.toggle("hidden", !$("#mAuth").checked); }
 $("#mAuth").onchange = syncAuthField;
 async function loadMcp() {
@@ -3399,18 +4242,18 @@ async function loadMcp() {
       const custom = s.custom_headers || hDel(s.headers, "authorization");
       return `<div class="item"><div class="l1">
         <span class="nm">🔗 ${esc(s.name)}</span><span class="tag">${esc(s.transport || "auto")}</span>
-        <span class="tag ${s.enabled ? "on" : ""}">${s.enabled ? "啟用" : "停用"}</span>
-        ${s.has_auth ? '<span class="tag">🔒 認證</span>' : ""}
-        ${s.trust_readonly_hints ? '<span class="tag" title="只讀模式下 readOnlyHint 工具免核准">信任唯讀標註</span>' : ""}
+        <span class="tag ${s.enabled ? "on" : ""}">${s.enabled ? t("common.enabled") : t("common.disabled")}</span>
+        ${s.has_auth ? `<span class="tag">${t("mcp.authTag")}</span>` : ""}
+        ${s.trust_readonly_hints ? `<span class="tag" title="${t("mcp.trustTagTitle")}">${t("mcp.trustRo")}</span>` : ""}
         <span class="acts"><button class="btn sm" data-test="${esc(s.id)}">🧪</button>
           <button class="btn sm" data-edit="${esc(s.id)}">✏️</button>
           <button class="btn sm danger" data-del="${esc(s.id)}">🗑</button></span></div>
-        <div class="ds">${esc(s.url)}${s.has_auth ? " · Token：" + esc(s.auth_masked) : ""}${Object.keys(custom).length ? " · 自訂標頭：" + esc(Object.keys(custom).join("、")) : ""}</div>
+        <div class="ds">${esc(s.url)}${s.has_auth ? " · Token: " + esc(s.auth_masked) : ""}${Object.keys(custom).length ? " · " + t("mcp.customLabel") + ": " + esc(Object.keys(custom).join(t("common.listSep"))) : ""}</div>
         <div class="spMsg" id="mcpres_${esc(s.id)}"></div></div>`;
     }).join("")
-      : '<div class="spEmpty">（尚無 MCP 伺服器）</div>';
+      : `<div class="spEmpty">${t("mcp.none")}</div>`;
     $$("#mcpList button[data-del]").forEach((b) => b.onclick = async () => {
-      if (!confirm("刪除這個 MCP 伺服器？")) return;
+      if (!confirm(t("mcp.confirmDel"))) return;
       try { await S.deleteMcp(b.dataset.del); loadMcp(); } catch (e) { alert(e.message); }
     });
     $$("#mcpList button[data-edit]").forEach((b) => b.onclick = () => {
@@ -3418,13 +4261,13 @@ async function loadMcp() {
       const custom = s.custom_headers || hDel(s.headers, "authorization");
       const hasCustom = Object.keys(custom).length > 0;
       state.editingMcp = s.id;
-      $("#mcpEditTitle").textContent = `編輯 MCP：${s.name}`;
+      $("#mcpEditTitle").textContent = t("mcp.editTitle", { name: s.name });
       $("#mName").value = s.name; $("#mUrl").value = s.url; $("#mTransport").value = s.transport || "auto";
       $("#mHeaders").value = ""; $("#mEnabled").checked = !!s.enabled; $("#mToken").value = "";
       $("#mTrustRo").checked = !!s.trust_readonly_hints;
       $("#mAuth").checked = !!s.has_auth; syncAuthField();
-      $("#mToken").placeholder = s.has_auth ? `已儲存：${s.auth_masked}（留空＝保留原 token）` : TOKEN_PH;
-      $("#mHeadersHint").textContent = hasCustom ? `目前自訂標頭：${Object.keys(custom).join("、")}（留空＝保留原標頭）` : HDR_HINT;
+      $("#mToken").placeholder = s.has_auth ? t("mcp.tokenSaved", { token: s.auth_masked }) : TOKEN_PH;
+      $("#mHeadersHint").textContent = hasCustom ? t("mcp.curHeaders", { names: Object.keys(custom).join(t("common.listSep")) }) : HDR_HINT;
       $("#mClearHeaders").checked = false; $("#mClearHdrRow").classList.toggle("hidden", !hasCustom);
       $("#mAdv").open = hasCustom;
       $("#mMsg").textContent = "";
@@ -3433,7 +4276,7 @@ async function loadMcp() {
     $$("#mcpList button[data-test]").forEach((b) => b.onclick = async () => {
       const s = list.find((x) => x.id === b.dataset.test);
       const el = document.getElementById("mcpres_" + s.id);
-      el.textContent = "⏳ 測試中…"; el.className = "spMsg warn";
+      el.textContent = t("common.testing"); el.className = "spMsg warn";
       try {
         const r = await S.testMcp({ name: s.name, url: s.url, transport: s.transport, headers: {} }, s.id);
         showMcpTest(el, r);
@@ -3444,31 +4287,31 @@ async function loadMcp() {
 // 測試連線結果＋「診斷」（每次 HTTP 往返的方法、網址、HTTP 版本、狀態、連線位址、是否經過環境 proxy、重點回應標頭）
 function mcpDiagHtml(d) {
   if (!d) return "";
-  const yes = (b) => (b ? "是" : "否");
+  const yes = (b) => (b ? t("common.yes") : t("common.no"));
   const lines = [
-    `Kite ${esc(d.kite_version || "")} · 傳輸：${esc(d.transport || "")} · 最終網址：${esc(d.final_url || "")}`,
-    `協定版本：提出 ${esc(d.protocol_offered || "")}${d.protocol_negotiated ? "，協商 " + esc(d.protocol_negotiated) : ""}`,
-    `環境 proxy 變數：${d.env_proxy_vars && d.env_proxy_vars.length ? esc(d.env_proxy_vars.join("、")) : "（無）"}` +
-      ` · 使用環境 proxy（KITE_MCP_USE_ENV_PROXY）：${yes(d.env_proxy_enabled)} · 這次實際經過 proxy：${yes(d.proxy_used)}` +
-      ` · 固定 IP 直連：${yes(d.ip_pinned)}`,
+    `Kite ${esc(d.kite_version || "")} · ${t("diag.transport")}: ${esc(d.transport || "")} · ${t("diag.finalUrl")}: ${esc(d.final_url || "")}`,
+    `${t("diag.protocol")}: ${t("diag.offered")} ${esc(d.protocol_offered || "")}${d.protocol_negotiated ? ", " + t("diag.negotiated") + " " + esc(d.protocol_negotiated) : ""}`,
+    `${t("diag.proxyVars")}: ${d.env_proxy_vars && d.env_proxy_vars.length ? esc(d.env_proxy_vars.join(t("common.listSep"))) : t("diag.none")}` +
+      ` · ${t("diag.useEnvProxy")}: ${yes(d.env_proxy_enabled)} · ${t("diag.proxyUsed")}: ${yes(d.proxy_used)}` +
+      ` · ${t("diag.ipPinned")}: ${yes(d.ip_pinned)}`,
   ];
   for (const a of d.attempts || []) {
-    const rh = Object.entries(a.response_headers || {}).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("；");
-    lines.push(`${esc(a.method)} ${esc(a.url)} → <b>${esc(String(a.status))}</b>（${esc(a.http_version || "")}，連線位址 ${esc(a.server_addr || "?")}` +
-      `${a.via_proxy ? "，經過 proxy" : ""}）${rh ? "<br>　回應標頭：" + rh : ""}` +
-      `<br>　送出標頭：${esc(Object.keys(a.request_headers || {}).join("、"))}`);
+    const rh = Object.entries(a.response_headers || {}).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("; ");
+    lines.push(`${esc(a.method)} ${esc(a.url)} → <b>${esc(String(a.status))}</b> (${esc(a.http_version || "")}, ${t("diag.addr")} ${esc(a.server_addr || "?")}` +
+      `${a.via_proxy ? ", " + t("diag.viaProxy") : ""})${rh ? "<br>&nbsp;&nbsp;" + t("diag.respHeaders") + ": " + rh : ""}` +
+      `<br>&nbsp;&nbsp;${t("diag.reqHeaders")}: ${esc(Object.keys(a.request_headers || {}).join(t("common.listSep")))}`);
   }
-  return `<details style="margin-top:6px"><summary style="cursor:pointer">診斷</summary><div class="spHint" style="white-space:normal;line-height:1.6">${lines.join("<br>")}</div></details>`;
+  return `<details style="margin-top:6px"><summary style="cursor:pointer">${t("diag.title")}</summary><div class="spHint" style="white-space:normal;line-height:1.6">${lines.join("<br>")}</div></details>`;
 }
 function showMcpTest(el, r) {
-  const head = r.ok ? `✓ ${r.transport}：${r.tools.length} 個工具（${r.tools.map((t) => t.name).join("、")}）` +
-    (r.warning ? `　⚠ ${r.warning}` : "") : "✗ " + r.error;
+  const head = r.ok ? `✓ ${r.transport}: ` + t("mcp.toolsFound", { n: r.tools.length, names: r.tools.map((x) => x.name).join(t("common.listSep")) }) +
+    (r.warning ? `  ⚠ ${r.warning}` : "") : "✗ " + r.error;
   el.innerHTML = esc(head) + mcpDiagHtml(r.diagnostics);
   el.className = "spMsg " + (r.ok ? (r.warning ? "warn" : "ok") : "err");
 }
 $("#mcpNewBtn").onclick = () => {
   state.editingMcp = null;
-  $("#mcpEditTitle").textContent = "新增 MCP 伺服器";
+  $("#mcpEditTitle").textContent = t("mcp.newTitle");
   ["mName", "mUrl", "mHeaders", "mToken"].forEach((i) => ($("#" + i).value = ""));
   $("#mTransport").value = "auto"; $("#mEnabled").checked = true; $("#mMsg").textContent = "";
   $("#mTrustRo").checked = false;
@@ -3490,8 +4333,8 @@ function mcpForm() {
 $("#mSave").onclick = async () => {
   try {
     const cfg = mcpForm();
-    if (!cfg.name || !cfg.url) throw new Error("名稱與 URL 必填");
-    if (cfg.auth && !cfg.auth_token && !state.editingMcp && !hGet(cfg.headers, "authorization")) throw new Error("已勾選「需要認證」，請填 Token");
+    if (!cfg.name || !cfg.url) throw new Error(t("mcp.required"));
+    if (cfg.auth && !cfg.auth_token && !state.editingMcp && !hGet(cfg.headers, "authorization")) throw new Error(t("mcp.needToken"));
     await S.saveMcp(cfg, state.editingMcp);
     $("#mcpEditSec").classList.add("hidden");
     loadMcp();
@@ -3499,7 +4342,7 @@ $("#mSave").onclick = async () => {
 };
 $("#mTest").onclick = async () => {
   const el = $("#mMsg");
-  el.textContent = "⏳ 測試中…"; el.className = "spMsg warn";
+  el.textContent = t("common.testing"); el.className = "spMsg warn";
   try {
     const r = await S.testMcp(mcpForm(), state.editingMcp);
     showMcpTest(el, r);
@@ -3514,7 +4357,7 @@ async function loadMemories() {
         <span class="ds" style="margin:0;color:var(--text);flex:1">${esc(m.content)}</span>
         <span class="acts"><button class="btn sm danger" data-del="${esc(m.id)}">🗑</button></span></div>
         <div class="ds">${esc(m.tags ? "#" + m.tags + " · " : "")}${esc((m.created_at || "").slice(0, 16).replace("T", " "))}</div></div>`).join("")
-      : '<div class="spEmpty">（沒有記憶）</div>';
+      : `<div class="spEmpty">${t("mem.none")}</div>`;
     $$("#memList button[data-del]").forEach((b) => b.onclick = async () => {
       try { await S.deleteMemory(b.dataset.del); loadMemories(); } catch (e) { alert(e.message); }
     });
@@ -3530,8 +4373,8 @@ $("#memSearch").oninput = () => loadMemories();
 async function loadServerInfo() {
   const m = state.modeInfo || {};
   const off = Object.entries(m.disabled_tools || {});
-  $("#serverInfo").innerHTML = `版本 ${esc(m.version)} · 模式：${m.mode === "server" ? "伺服器（Turso）" : "瀏覽器儲存"} · 密碼：${m.auth ? "已啟用" : "未啟用"} · 工作區：${m.workspace ? "可用" : "停用"}
-    ${off.length ? "<br>停用的工具：" + off.map(([k, v]) => `<code>${esc(k)}</code>`).join(" ") + "<br><span class='spHint'>" + esc(off[0][1]) + "</span>" : ""}`;
+  $("#serverInfo").innerHTML = `${t("srv.version")} ${esc(m.version)} · ${t("srv.mode")}: ${m.mode === "server" ? t("srv.modeServer") : t("srv.modeBrowser")} · ${t("srv.password")}: ${m.auth ? t("srv.on") : t("srv.off")} · ${t("srv.workspace")}: ${m.workspace ? t("srv.available") : t("common.disabled")}
+    ${off.length ? "<br>" + t("srv.disabledTools") + ": " + off.map(([k, v]) => `<code>${esc(k)}</code>`).join(" ") + "<br><span class='spHint'>" + esc(off[0][1]) + "</span>" : ""}`;
 }
 $("#exportBtn").onclick = async () => {
   const keys = await KV.keys();
@@ -3543,7 +4386,7 @@ $("#exportBtn").onclick = async () => {
   a.download = `kite-agent-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  $("#dataMsg").textContent = "✓ 已匯出（含 API 金鑰，請妥善保管）"; $("#dataMsg").className = "spMsg ok";
+  $("#dataMsg").textContent = t("data.exported"); $("#dataMsg").className = "spMsg ok";
 };
 $("#importBtn").onclick = () => $("#importFile").click();
 $("#importFile").onchange = async (e) => {
@@ -3551,23 +4394,23 @@ $("#importFile").onchange = async (e) => {
   if (!f) return;
   try {
     const j = JSON.parse(await f.text());
-    if (!j || j.kite_export !== 1 || typeof j.data !== "object") throw new Error("不是 Kite Agent 的匯出檔");
-    if (!confirm("匯入會取代目前瀏覽器中的所有資料，確定？")) return;
+    if (!j || j.kite_export !== 1 || typeof j.data !== "object") throw new Error(t("data.notExport"));
+    if (!confirm(t("data.confirmImport"))) return;
     const cid = await KV.get("client_id");
     await KV.clear();
     if (cid) await KV.set("client_id", cid);
     for (const [k, v] of Object.entries(j.data)) await KV.set(k, v);
-    $("#dataMsg").textContent = "✓ 匯入完成"; $("#dataMsg").className = "spMsg ok";
+    $("#dataMsg").textContent = t("data.imported"); $("#dataMsg").className = "spMsg ok";
     state.currentSessionId = null;
     await BrowserStore.ensureDefaults(); await loadAgents(); await loadProviders(); newSession(); loadHealth();
   } catch (err) { $("#dataMsg").textContent = "✗ " + err.message; $("#dataMsg").className = "spMsg err"; }
 };
 $("#wipeBtn").onclick = async () => {
-  if (!confirm("清除這個瀏覽器中的所有 Kite Agent 資料（供應商、對話、Skills、MCP、記憶）？此動作無法復原。")) return;
+  if (!confirm(t("data.confirmWipe"))) return;
   await KV.clear();
   await BrowserStore.ensureDefaults(); state.currentSessionId = null; state.currentAgentId = null;
   await loadAgents(); await loadProviders(); newSession(); loadHealth();
-  $("#dataMsg").textContent = "已清除"; $("#dataMsg").className = "spMsg ok";
+  $("#dataMsg").textContent = t("data.wiped"); $("#dataMsg").className = "spMsg ok";
 };
 
 /* ================= 輸入區 ================= */
@@ -3612,7 +4455,7 @@ document.addEventListener("keydown", (e) => {
     setInterval(loadHealth, 60000);
     input.focus();
   } catch (e) {
-    document.body.insertAdjacentHTML("afterbegin", `<div style="position:fixed;top:0;left:0;right:0;background:var(--err);color:#fff;padding:8px;z-index:99">初始化失敗：${esc(e.message)}</div>`);
+    document.body.insertAdjacentHTML("afterbegin", `<div style="position:fixed;top:0;left:0;right:0;background:var(--err);color:#fff;padding:8px;z-index:99">${t("init.failed", { msg: esc(e.message) })}</div>`);
   }
 })();
 </script>

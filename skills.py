@@ -69,21 +69,21 @@ def parse_front_matter(text: str) -> tuple[dict, str]:
 
 def parse_skill_md(text: str, fallback_name: str = "") -> dict:
     if len(text.encode("utf-8")) > MAX_SKILL_BYTES:
-        raise SkillError("SKILL.md 過大（上限 512KB）")
+        raise SkillError("SKILL.md is too large (limit 512KB)")
     meta, body = parse_front_matter(text)
     name = str(meta.get("name") or fallback_name or "").strip()
     desc = str(meta.get("description") or "").strip()
     body = body.strip()
     if not name:
-        raise SkillError("缺少 name（請在 front matter 寫 name: xxx）")
+        raise SkillError("Missing name (add name: xxx to the front matter)")
     if not NAME_RE.match(name):
-        raise SkillError(f"skill 名稱不合法：{name!r}（最多 64 字，僅限文字、數字、-_. 與空白）")
+        raise SkillError(f"Invalid skill name: {name!r} (max 64 characters; letters, digits, -_. and spaces only)")
     if not desc:
         # 沒寫 description 就拿本文第一段
         first = next((p.strip() for p in body.split("\n\n") if p.strip()), "")
         desc = re.sub(r"^#+\s*", "", first)[:300]
     if not body:
-        raise SkillError("SKILL.md 本文是空的")
+        raise SkillError("SKILL.md has an empty body")
     return {"name": name, "description": desc[:1024], "body": body,
             "files": {}}
 
@@ -91,20 +91,20 @@ def parse_skill_md(text: str, fallback_name: str = "") -> dict:
 def parse_zip(data: bytes) -> list[dict]:
     """zip 內可有一或多個含 SKILL.md 的資料夾；同資料夾的文字檔一起收進 files。"""
     if len(data) > MAX_ZIP_BYTES:
-        raise SkillError("zip 過大（上限 10MB）")
+        raise SkillError("zip is too large (limit 10MB)")
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
-        raise SkillError(f"不是有效的 zip：{exc}") from exc
+        raise SkillError(f"Not a valid zip: {exc}") from exc
     infos = [i for i in zf.infolist() if not i.is_dir()
              and "__MACOSX" not in i.filename]
     if sum(i.file_size for i in infos) > MAX_UNZIPPED:
-        raise SkillError("zip 解壓後過大")
+        raise SkillError("zip is too large when extracted")
     skill_dirs = sorted({os.path.dirname(i.filename) for i in infos
                          if os.path.basename(i.filename).upper() == "SKILL.MD"},
                         key=lambda d: (len(d), d))
     if not skill_dirs:
-        raise SkillError("zip 中找不到 SKILL.md")
+        raise SkillError("No SKILL.md found in the zip")
     out = []
     for d in skill_dirs:
         prefix = (d + "/") if d else ""
@@ -138,7 +138,7 @@ def parse_upload(filename: str, data: bytes) -> list[dict]:
         if base.upper() == "SKILL":
             base = ""
         return [parse_skill_md(data.decode("utf-8", "replace"), fallback_name=base)]
-    raise SkillError("只接受 .md 或 .zip")
+    raise SkillError("Only .md or .zip files are accepted")
 
 
 def load_folder(root: str) -> list[dict]:

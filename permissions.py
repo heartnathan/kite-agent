@@ -19,7 +19,7 @@ import shlex
 MODES = ("readonly", "smart", "root")
 DEFAULT_MODE = "smart"
 _RANK = {"readonly": 0, "smart": 1, "root": 2}
-MODE_LABELS = {"readonly": "👁 只讀", "smart": "🧠 智能", "root": "⚡ root"}
+MODE_LABELS = {"readonly": "👁 Read-only", "smart": "🧠 Smart", "root": "⚡ root"}
 
 # 只讀模式提供給 LLM 的內建工具（http_request 另外限制方法）
 READONLY_TOOLS = {
@@ -69,11 +69,11 @@ def mcp_risk(tool_name: str, annotations: dict | None) -> str | None:
     if ann.get("readOnlyHint") is True:
         return None
     if ann.get("destructiveHint") is True:
-        return "MCP 工具標示為破壞性操作（destructiveHint）"
+        return "The MCP tool is marked as destructive (destructiveHint)"
     if ann.get("destructiveHint") is False:
         return None
     if _MCP_RISKY_NAME.search(tool_name or ""):
-        return "MCP 工具沒有唯讀標示，且名稱看起來會刪除或移除資料"
+        return "The MCP tool is not marked read-only, and its name suggests it deletes or removes data"
     return None
 
 
@@ -142,85 +142,85 @@ def _classify_words(words: list[str]) -> tuple[str, str] | None:
     longs = {a for a in args if a.startswith("--")}
 
     if prog in ("sudo", "doas", "pkexec"):
-        return "shell:sudo", f"使用 {prog} 取得系統管理員權限"
+        return "shell:sudo", f"Uses {prog} to gain administrator privileges"
     if prog == "su":
-        return "shell:sudo", "使用 su 切換使用者"
+        return "shell:sudo", "Uses su to switch users"
     if prog == "rm":
         recursive = "r" in fl.lower() or "--recursive" in longs
         if any(t in ("/", "/*", "~", "~/", "*", ".", "..") for t in targets) and recursive:
-            return "shell:rm", "遞迴刪除根目錄、家目錄或整個目錄"
+            return "shell:rm", "Recursively deletes the root directory, the home directory, or a whole directory"
         if any(_outside(t) for t in targets):
-            return "shell:rm", "刪除工作區以外的路徑"
+            return "shell:rm", "Deletes a path outside the workspace"
         if recursive and any(_has_glob(t) for t in targets):
-            return "shell:rm", "使用萬用字元遞迴刪除"
+            return "shell:rm", "Recursive delete with a wildcard"
         if "--no-preserve-root" in longs:
             return "shell:rm", "rm --no-preserve-root"
         return None
     if prog in ("rmdir", "shred", "unlink", "wipefs") and any(_outside(t) for t in targets):
-        return "shell:rm", f"{prog} 工作區以外的路徑"
+        return "shell:rm", f"{prog} on a path outside the workspace"
     if prog == "shred":
-        return "shell:rm", "shred 會不可逆地抹除檔案"
+        return "shell:rm", "shred irreversibly wipes files"
     if prog.startswith("mkfs") or prog in ("fdisk", "sfdisk", "parted", "mkswap", "wipefs"):
-        return "shell:disk", f"{prog} 會修改磁碟或分割區"
+        return "shell:disk", f"{prog} modifies disks or partitions"
     if prog == "dd" and any(a.startswith(("if=", "of=")) for a in args):
-        return "shell:disk", "dd 直接讀寫裝置或檔案"
+        return "shell:disk", "dd reads and writes devices or files directly"
     if prog in ("shutdown", "reboot", "halt", "poweroff"):
-        return "shell:power", f"{prog} 會關機或重新開機"
+        return "shell:power", f"{prog} shuts down or reboots the machine"
     if prog in ("init", "telinit") and targets[:1] in (["0"], ["6"]):
-        return "shell:power", "init 0/6 會關機或重新開機"
+        return "shell:power", "init 0/6 shuts down or reboots the machine"
     if prog == "systemctl" and targets[:1] and targets[0] in (
             "reboot", "poweroff", "halt", "stop", "disable", "mask", "kill", "isolate"):
-        return "shell:service", f"systemctl {targets[0]} 會停止或改變系統服務"
+        return "shell:service", f"systemctl {targets[0]} stops or changes system services"
     if prog in ("pkill", "killall", "killall5"):
-        return "shell:kill", f"{prog} 會依名稱終止行程"
+        return "shell:kill", f"{prog} kills processes by name"
     if prog == "kill" and (re.search(r"(^|\s)-(9|KILL|SIGKILL)(\s|$)", " ".join(args))
                            or "-1" in targets or "1" in targets or "--" in args):
-        return "shell:kill", "kill -9 強制終止行程"
+        return "shell:kill", "kill -9 force-kills processes"
     if prog in ("chmod", "chown", "chgrp"):
         recursive = "R" in fl or "--recursive" in longs
         if any(t == "/" or t == "/*" for t in targets):
-            return "shell:chmod", f"{prog} 套用到根目錄"
+            return "shell:chmod", f"{prog} applied to the root directory"
         if recursive and any(_outside(t) for t in targets):
-            return "shell:chmod", f"{prog} -R 套用到工作區以外的路徑"
+            return "shell:chmod", f"{prog} -R applied to a path outside the workspace"
         if any(_sys_path(t) for t in targets):
-            return "shell:chmod", f"{prog} 修改系統目錄"
+            return "shell:chmod", f"{prog} modifies a system directory"
         return None
     if prog in ("pip", "pip3") or (prog.startswith("python") and args[:2] == ["-m", "pip"]):
         sub = targets[1:] if prog.startswith("python") else targets
         sub = [t for t in sub if t != "pip"]
         if sub[:1] == ["uninstall"]:
-            return "shell:pkg_remove", "pip uninstall 移除套件"
+            return "shell:pkg_remove", "pip uninstall removes packages"
         return None
     if prog in ("apt", "apt-get", "aptitude", "yum", "dnf", "apk", "pacman", "zypper", "brew",
                 "snap", "port", "rpm", "dpkg"):
         if targets[:1] and _PKG_REMOVE.match(targets[0]):
-            return "shell:pkg_remove", f"{prog} {targets[0]} 移除系統套件"
+            return "shell:pkg_remove", f"{prog} {targets[0]} removes system packages"
         if prog == "pacman" and re.search(r"-R", " ".join(args)):
-            return "shell:pkg_remove", "pacman -R 移除系統套件"
+            return "shell:pkg_remove", "pacman -R removes system packages"
         if prog in ("rpm", "dpkg") and re.search(r"(^|\s)(-e|-r|-P|--erase|--remove|--purge)(\s|$)", " ".join(args)):
-            return "shell:pkg_remove", f"{prog} 移除系統套件"
+            return "shell:pkg_remove", f"{prog} removes system packages"
         return None
     if prog == "git" and targets[:1] == ["push"]:
         if "f" in fl or "--force" in longs or "--force-with-lease" in longs or \
                 any(t.startswith("+") for t in targets[1:]) or "--mirror" in longs or "--delete" in longs:
-            return "shell:git_force", "git push 強制覆寫或刪除遠端分支"
+            return "shell:git_force", "git push force-overwrites or deletes a remote branch"
         return None
     if prog in ("tee", "cp", "mv", "ln", "install", "rsync") and any(_sys_path(t) for t in targets):
-        return "shell:sys_write", f"{prog} 寫入系統目錄"
+        return "shell:sys_write", f"{prog} writes to a system directory"
     if prog == "mv" and any(t in ("/", "~", "/*") for t in targets):
-        return "shell:rm", "移動根目錄或家目錄"
+        return "shell:rm", "Moves the root or home directory"
     if prog == "sed" and ("i" in fl or any(a.startswith("--in-place") for a in args)) \
             and any(_sys_path(t) for t in targets):
-        return "shell:sys_write", "sed -i 修改系統檔案"
+        return "shell:sys_write", "sed -i modifies a system file"
     if prog == "find" and ("-delete" in args or ("-exec" in args and "rm" in args)) \
             and any(_outside(t) for t in targets[:1]):
-        return "shell:rm", "find 刪除工作區以外的檔案"
+        return "shell:rm", "find deletes files outside the workspace"
     if prog == "crontab" and "r" in fl:
-        return "shell:service", "crontab -r 刪除所有排程"
+        return "shell:service", "crontab -r deletes all scheduled jobs"
     if prog in ("iptables", "ip6tables", "nft", "ufw") and ("F" in fl or "flush" in targets or "disable" in targets):
-        return "shell:service", f"{prog} 清除防火牆規則"
+        return "shell:service", f"{prog} flushes firewall rules"
     if prog in ("userdel", "usermod", "useradd", "passwd", "chpasswd", "visudo"):
-        return "shell:sudo", f"{prog} 修改系統帳號"
+        return "shell:sudo", f"{prog} modifies system accounts"
     return None
 
 
@@ -238,13 +238,13 @@ def classify_shell(command: str) -> tuple[str, str] | None:
     if not cmd.strip():
         return None
     if _FORK_BOMB.search(cmd):
-        return "shell:forkbomb", "fork bomb（會耗盡系統資源）"
+        return "shell:forkbomb", "fork bomb (exhausts system resources)"
     if _PIPE_TO_SH.search(cmd) or _SH_FROM_NET.search(cmd):
-        return "shell:pipe_sh", "從網路下載內容後直接交給 shell 執行"
+        return "shell:pipe_sh", "Downloads content from the network and pipes it straight into a shell"
     for m in _REDIRECT_SYS.finditer(cmd):
         path = m.group(3)
         if _sys_path(path) and not path.startswith(("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/")):
-            return "shell:sys_write", f"重新導向寫入系統路徑 {path}"
+            return "shell:sys_write", f"Redirects output into system path {path}"
     for seg in _segments(cmd):
         r = _classify_words(_words(seg))
         if r:
@@ -306,11 +306,11 @@ def classify_python(code: str) -> tuple[str, str] | None:
         tree = None
     if tree is None:
         if re.search(r"\brmtree\s*\(", code):
-            return "python:rmtree", "使用 shutil.rmtree 遞迴刪除資料夾"
+            return "python:rmtree", "Uses shutil.rmtree to delete a folder recursively"
         for lit in re.findall(r"[\"']([^\"'\n]{2,300})[\"']", code):
             r = classify_shell(lit)
             if r and re.search(r"\b(subprocess|os\.system|os\.popen)\b", code):
-                return "python:" + r[0].split(":", 1)[1], "Python 執行危險指令：" + r[1]
+                return "python:" + r[0].split(":", 1)[1], "Python runs a dangerous command: " + r[1]
         return None
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -318,13 +318,13 @@ def classify_python(code: str) -> tuple[str, str] | None:
         name = _dotted(node.func)
         last = name.rsplit(".", 1)[-1]
         if last == "rmtree":
-            return "python:rmtree", "使用 shutil.rmtree 遞迴刪除資料夾"
+            return "python:rmtree", "Uses shutil.rmtree to delete a folder recursively"
         if last in _REMOVE_CALLS:
             target = _const_str(node.args[0]) if node.args else None
             if target is None and isinstance(node.func, ast.Attribute):
                 target = _const_str(node.func.value)       # Path("/x").unlink()
             if target is not None and _outside(target):
-                return "python:remove", f"刪除工作區以外的路徑 {target}"
+                return "python:remove", f"Deletes path outside the workspace: {target}"
         if last in _SHELL_CALLS and (name.startswith(("os.", "subprocess.", "commands.", "pty."))
                                      or name in _SHELL_CALLS):
             if node.args:
@@ -332,11 +332,11 @@ def classify_python(code: str) -> tuple[str, str] | None:
                 if cmd:
                     r = classify_shell(cmd)
                     if r:
-                        return "python:" + r[0].split(":", 1)[1], "Python 執行危險指令：" + r[1]
+                        return "python:" + r[0].split(":", 1)[1], "Python runs a dangerous command: " + r[1]
         if last in ("chmod", "chown") and node.args:
             target = _const_str(node.args[0])
             if target is not None and (target == "/" or _sys_path(target)):
-                return "python:chmod", f"修改系統路徑權限 {target}"
+                return "python:chmod", f"Changes permissions of system path {target}"
         if name in ("open", "io.open") and node.args:
             target = _const_str(node.args[0])
             mode = _const_str(node.args[1]) if len(node.args) > 1 else None
@@ -344,7 +344,7 @@ def classify_python(code: str) -> tuple[str, str] | None:
                 if kw.arg == "mode":
                     mode = _const_str(kw.value)
             if target and _sys_path(target) and mode and any(c in mode for c in "wax+"):
-                return "python:sys_write", f"寫入系統檔案 {target}"
+                return "python:sys_write", f"Writes system file {target}"
     return None
 
 
@@ -361,22 +361,22 @@ def builtin_risk(name: str, args: dict, workspace: str | None = None,
     if name == "http_request":
         m = str(args.get("method") or "GET").upper()
         if m in RISKY_HTTP_METHODS:
-            return f"http:{m}", f"HTTP {m} 請求可能會修改遠端資料"
+            return f"http:{m}", f"An HTTP {m} request may modify remote data"
         return None
     if name == "memory_delete":
-        return "memory_delete", "刪除長期記憶"
+        return "memory_delete", "Deletes a long-term memory"
     if name == "delete_file":
         if args.get("recursive"):
-            return "delete_file:dir", "遞迴刪除資料夾"
+            return "delete_file:dir", "Deletes a folder recursively"
         p = str(args.get("path") or "")
         if _has_glob(p):
-            return "delete_file:dir", "刪除多個檔案"
+            return "delete_file:dir", "Deletes multiple files"
         if workspace:
             try:
                 import tools as _tools
                 full = _tools.resolve_path(workspace, cwd, p)
                 if os.path.isdir(full) and not os.path.islink(full):
-                    return "delete_file:dir", "刪除資料夾"
+                    return "delete_file:dir", "Deletes a folder"
             except Exception:  # noqa: BLE001
                 pass
         return None
@@ -389,13 +389,13 @@ def readonly_refusal(name: str, args: dict, *, is_mcp: bool = False,
     if is_mcp:
         if mcp_is_readonly(annotations):
             return None
-        return f"目前是「只讀」權限模式：MCP 工具 {name} 沒有標示為唯讀（readOnlyHint），已拒絕執行。請只使用讀取類工具，或請使用者切換權限模式。"
+        return f"The permission mode is read-only: MCP tool {name} is not marked read-only (readOnlyHint), so it was refused. Use only read tools, or ask the user to switch the permission mode."
     if name not in READONLY_TOOLS:
-        return f"目前是「只讀」權限模式：工具 {name} 會修改檔案、資料或執行程式，已拒絕執行。請只使用讀取類工具，或請使用者切換權限模式。"
+        return f"The permission mode is read-only: tool {name} modifies files or data or runs code, so it was refused. Use only read tools, or ask the user to switch the permission mode."
     if name == "http_request":
         m = str((args or {}).get("method") or "GET").upper()
         if m not in SAFE_HTTP_METHODS:
-            return f"目前是「只讀」權限模式：http_request 只允許 GET / HEAD，{m} 已拒絕。"
+            return f"The permission mode is read-only: http_request only allows GET / HEAD; {m} was refused."
     return None
 
 
@@ -405,8 +405,8 @@ def offered_in_readonly(name: str, *, is_mcp: bool = False, annotations: dict | 
     return name in READONLY_TOOLS
 
 
-MCP_READONLY_UNTRUSTED = ("只讀模式：這個 MCP 工具自稱唯讀（readOnlyHint），但 annotations 只是伺服器提供的提示、"
-                          "不是安全保證；此伺服器沒有開啟「信任唯讀標註」，所以需要你核准")
+MCP_READONLY_UNTRUSTED = ("Read-only mode: this MCP tool claims to be read-only (readOnlyHint), but annotations are only hints from the server, "
+                          "not a security guarantee. \"Trust read-only hints\" is not enabled for this server, so it needs your approval")
 
 
 def evaluate(mode: str, name: str, args: dict, *, is_mcp: bool = False,
@@ -433,15 +433,15 @@ def evaluate(mode: str, name: str, args: dict, *, is_mcp: bool = False,
     return ("ask", risk) if risk else ("allow", None)
 
 
-DENIED_MESSAGE = ("使用者拒絕了這個操作（{reason}）。不要再用同樣或類似的方式嘗試；"
-                  "請改用較安全的做法，或先向使用者說明原因並詢問。")
+DENIED_MESSAGE = ("The user denied this operation ({reason}). Do not try again in the same or a similar way; "
+                  "use a safer approach, or explain why to the user and ask first.")
 
 
 def prompt_note(mode: str) -> str:
     mode = normalize_mode(mode)
     if mode == "readonly":
-        return "權限模式：👁 只讀。只能搜尋、讀取與查詢，不能寫檔、刪除、執行程式或修改任何資料；需要修改時請向使用者說明。"
+        return "Permission mode: 👁 read-only. You may only search, read and query; you cannot write or delete files, run code, or change any data. If a change is needed, explain it to the user."
     if mode == "root":
-        return "權限模式：⚡ root。所有工具都會直接執行、不會詢問使用者，動手前請格外謹慎。"
-    return ("權限模式：🧠 智能。一般操作會自動執行；刪除工作區外的檔案、sudo、強制推送等高風險操作會先請使用者核准，"
-            "若被拒絕請改用其他做法或詢問使用者。")
+        return "Permission mode: ⚡ root. Every tool runs immediately without asking the user, so be especially careful before acting."
+    return ("Permission mode: 🧠 smart. Normal operations run automatically; high-risk operations such as deleting files outside the workspace, sudo, or force-pushing first ask the user for approval. "
+            "If one is denied, take another approach or ask the user.")

@@ -43,7 +43,7 @@ def resolve_ips(host: str) -> list[ipaddress._BaseAddress]:
     try:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror as exc:
-        raise BlockedURL(f"無法解析主機：{host}（{exc}）") from exc
+        raise BlockedURL(f"Cannot resolve host: {host} ({exc})") from exc
     out = []
     for info in infos:
         addr = info[4][0].split("%")[0]
@@ -52,7 +52,7 @@ def resolve_ips(host: str) -> list[ipaddress._BaseAddress]:
         except ValueError:
             continue
     if not out:
-        raise BlockedURL(f"無法解析主機：{host}")
+        raise BlockedURL(f"Cannot resolve host: {host}")
     return out
 
 
@@ -60,17 +60,17 @@ def check_url(url: str, allow_private: bool = False) -> str:
     """檢查網址；不合格就 raise BlockedURL。回傳原網址。"""
     p = urlparse(url)
     if p.scheme not in ("http", "https"):
-        raise BlockedURL(f"只允許 http / https 網址：{url[:100]}")
+        raise BlockedURL(f"Only http / https URLs are allowed: {url[:100]}")
     host = (p.hostname or "").lower()
     if not host:
-        raise BlockedURL("網址缺少主機名稱")
+        raise BlockedURL("The URL has no host name")
     if host in _METADATA_HOSTS:
-        raise BlockedURL("禁止連線到雲端中繼資料位址")
+        raise BlockedURL("Connections to the cloud metadata address are not allowed")
     for ip in resolve_ips(host):
         if _is_metadata(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip):
-            raise BlockedURL("禁止連線到雲端中繼資料 / link-local 位址")
+            raise BlockedURL("Connections to cloud metadata / link-local addresses are not allowed")
         if not allow_private and _is_private(ip):
-            raise BlockedURL(f"禁止連線到私有 / 迴路網段（{ip}）")
+            raise BlockedURL(f"Connections to private / loopback addresses are not allowed ({ip})")
     return url
 
 
@@ -85,9 +85,9 @@ def check_ip(ip, allow_private: bool = False):
         ip = ipaddress.ip_address(ip.split("%")[0])
     plain = ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip
     if _is_metadata(plain):
-        raise BlockedURL("禁止連線到雲端中繼資料 / link-local 位址")
+        raise BlockedURL("Connections to cloud metadata / link-local addresses are not allowed")
     if not allow_private and _is_private(ip):
-        raise BlockedURL(f"禁止連線到私有 / 迴路網段（{ip}）")
+        raise BlockedURL(f"Connections to private / loopback addresses are not allowed ({ip})")
 
 
 # ---------------------------------------------------------------- 固定 IP 連線（防 DNS rebinding）
@@ -132,7 +132,7 @@ class PinnedBackend(httpcore.SyncBackend):
                 except Exception:  # noqa: BLE001
                     pass
             return stream
-        raise last or httpcore.ConnectError(f"無法連線：{host}")
+        raise last or httpcore.ConnectError(f"Cannot connect: {host}")
 
 
 def pinned_transport(ip_check=None, resolver=None, on_connect=None, **kwargs):

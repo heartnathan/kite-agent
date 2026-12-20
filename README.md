@@ -1,461 +1,481 @@
+English | [正體中文](README.zh-TW.md)
+
 # Kite Agent 🪁
 
-> 原名「翼鸢 Agent」。英文名 **Kite**（鸢），GitHub 倉庫：`heartnathan/kite-agent`。
+> Formerly "翼鸢 Agent". The English name is **Kite** (鸢, the bird). GitHub repository: `heartnathan/kite-agent`.
 
-一個完整的 AI agent web app：**單埠**部署（Pxxl、翼龍面板、Docker 皆可），純 Python 依賴，不需要 Node。
+A complete AI agent web app: **single-port** deployment (Pxxl, Pterodactyl panel, or Docker), pure Python dependencies, no Node required.
 
-同一個埠口同時提供：
+The same port serves:
 
-- **網頁 UI**（`/`）— 串流對話、工具卡片、待辦清單、工作區檔案、Skills / MCP / 記憶管理
-- **REST API**（`/api/*`）— chat（SSE 串流）、agents、sessions、skills、MCP、記憶、檔案
-- **健康檢查**（`/api/health`）— 不需密碼，給容器探測用
+- **Web UI** (`/`) — streaming chat, tool cards, to-do list, workspace files, Skills / MCP / memory management
+- **REST API** (`/api/*`) — chat (SSE streaming), agents, sessions, skills, MCP, memory, files
+- **Health check** (`/api/health`) — no password required, for container probes
 
-## 兩種儲存模式
+**Languages**: the web UI supports English and 正體中文 (Traditional Chinese as used in Taiwan). It is auto-detected from the browser language and can be switched in the UI. Built-in tools (names, descriptions, result messages) and built-in skills are in English.
 
-| | 伺服器模式 | 瀏覽器模式 |
+## Two storage modes
+
+| | Server mode | Browser mode |
 |---|---|---|
-| 啟用方式 | 設定 `DATABASE_URL`（Turso）+ `TURSO_AUTH_TOKEN`，或 `KITE_LOCAL_DB=1`（本機 SQLite，v2.5） | `DATABASE_URL` 留空 |
-| 資料存在哪 | Turso 資料庫（換機器、換瀏覽器都在） | 只存在瀏覽器 IndexedDB，伺服器**不保存任何使用者資料** |
-| `KITE_PASSWORD` | **必填**（沒設就拒絕啟動） | 可選 |
-| 檔案 / shell / python 工具 | 可用（共用工作區 `DATA_DIR/agent_workspace`） | 有密碼才可用，每個瀏覽器一個獨立暫存工作區（24 小時未使用自動清除）；沒密碼時自動停用 |
-| 備份 | 資料庫本身 | 「⚙️ 設定 → 資料」匯出 / 匯入 JSON（含 API 金鑰，請妥善保管） |
+| How to enable | Set `DATABASE_URL` (Turso) + `TURSO_AUTH_TOKEN`, or `KITE_LOCAL_DB=1` (local SQLite, v2.5) | Leave `DATABASE_URL` empty |
+| Where data lives | The Turso database (survives changing machines or browsers) | Only in the browser's IndexedDB; the server **stores no user data at all** |
+| `KITE_PASSWORD` | **Required** (refuses to start without it) | Optional |
+| File / shell / python tools | Available (shared workspace `DATA_DIR/agent_workspace`) | Only with a password; each browser gets its own temporary workspace (auto-deleted after 24 hours unused); disabled automatically without a password |
+| Backup | The database itself | "⚙️ Settings → Data" export / import JSON (includes API keys, keep it safe) |
 
-瀏覽器模式下，每次對話前端會把需要的資料（供應商 base_url / api_key / 模型、agent 設定、對話歷史、Skills、MCP 設定、記憶、待辦）一起送到 `/api/chat`，伺服器只在記憶體中使用，不寫入任何資料庫，也不記錄金鑰。agent 產生的新訊息、待辦、記憶變更會以 SSE 事件送回瀏覽器保存。
+In browser mode, before each chat turn the frontend sends everything needed (provider base_url / api_key / model, agent settings, chat history, Skills, MCP settings, memories, to-dos) to `/api/chat`. The server uses it in memory only, writes nothing to any database, and does not log keys. New messages, to-dos and memory changes produced by the agent are sent back to the browser as SSE events to be saved there.
 
-> Pxxl 免費方案的容器檔案系統是暫時的：設定一律存在 Turso（伺服器模式）或瀏覽器（瀏覽器模式），不依賴磁碟。只有 agent 工作區的檔案是暫存的，重新部署會消失。
+> The container file system on Pxxl's free plan is ephemeral: settings always live in Turso (server mode) or in the browser (browser mode), never on disk. Only the files in the agent workspace are temporary and disappear on redeploy.
 
-## 🔒 安全須知
+## 🔒 Security notes
 
-- **設定了資料庫就一定要設密碼**：`DATABASE_URL` 有值但沒有 `KITE_PASSWORD` 會拒絕啟動。密碼任何非空字串都可以，沒有長度或複雜度限制。
-- **開放公網又要用 shell / python 工具，就務必設定 `KITE_PASSWORD`。** `run_shell` / `run_python` 等於讓 agent 在容器裡執行任意程式。不想開放可設 `KITE_DISABLE_SHELL=1`。
-- 每個對話可選**權限模式**（👁 只讀 / 🧠 智能 / ⚡ root，見下方「權限模式」）。預設「智能」：一般操作自動執行，只有高風險操作會在對話中跳出核准卡片。另外還可用：每個 agent 的「可用工具」勾選、`KITE_DISABLE_SHELL`、`KITE_DISABLE_TOOLS`（伺服器停用的工具在任何權限模式都無法使用）。
-- 智能模式的高風險判斷是**盡力而為的啟發式規則**，不是沙箱；不信任的任務請用「只讀」，`run_shell` 仍應視為「完全信任」的功能。
-- 子行程的環境變數會移除看起來像密鑰的變數（`*TOKEN*`、`*PASSWORD*`、`DATABASE_URL`…），但同一容器內仍無法做到真正隔離，請把 shell 視為「完全信任」的功能。
-- API 回應**永遠不回傳完整的供應商金鑰**（只顯示 `sk-…abcd`），MCP 標頭值同樣遮罩。編輯供應商時金鑰欄留空＝保留原金鑰；要清除請勾「清除已儲存的金鑰」。
-- SSRF 防護：`web_fetch` / `http_request` 一律禁止私有、迴路、link-local、雲端中繼資料位址（每次重新導向都檢查）。瀏覽器模式且未設密碼時，LLM 供應商與 MCP 網址也禁止私有網段（`KITE_ALLOW_PRIVATE_URLS=1` 可放行，中繼資料位址仍封鎖）。MCP 連線另在連線層檢查「實際要連的 IP」並固定連到該 IP（防 DNS rebinding，見「遠端 MCP 設定 → 連線安全」）。
+- **If you configure a database, you must set a password**: with `DATABASE_URL` set but no `KITE_PASSWORD`, Kite refuses to start. Any non-empty string works as a password; there are no length or complexity rules.
+- **If the app is exposed to the internet and you want the shell / python tools, always set `KITE_PASSWORD`.** `run_shell` / `run_python` let the agent run arbitrary code in the container. To turn them off, set `KITE_DISABLE_SHELL=1`.
+- Each chat can pick a **permission mode** (👁 Read-only / 🧠 Smart / ⚡ root; see "Permission modes" below). The default, Smart, runs ordinary operations automatically and only shows an approval card in the chat for high-risk operations. You can also use each agent's "available tools" checkboxes, `KITE_DISABLE_SHELL`, and `KITE_DISABLE_TOOLS` (tools disabled on the server are unavailable in every permission mode).
+- Smart mode's high-risk detection is a **best-effort set of heuristics**, not a sandbox. Use Read-only for untrusted tasks; `run_shell` should still be treated as a "fully trusted" feature.
+- Environment variables that look like secrets (`*TOKEN*`, `*PASSWORD*`, `DATABASE_URL`…) are removed from child processes, but true isolation is not possible inside one container, so treat the shell as a "fully trusted" feature.
+- API responses **never return a full provider key** (only `sk-…abcd`), and MCP header values are masked the same way. When editing a provider, leaving the key field empty keeps the existing key; to clear it, tick "Clear stored key".
+- SSRF protection: `web_fetch` / `http_request` always block private, loopback, link-local and cloud-metadata addresses (checked on every redirect). In browser mode without a password, LLM provider and MCP URLs on private networks are blocked too (`KITE_ALLOW_PRIVATE_URLS=1` allows them; metadata addresses stay blocked). MCP connections additionally check "the IP actually being connected to" at the connection layer and pin the connection to that IP (against DNS rebinding; see "Remote MCP setup → Connection security").
 
-## 權限模式
+## Permission modes
 
-在輸入框旁的下拉選單為**每個對話 / 任務**選擇權限模式，對話會記住自己的模式（伺服器模式存在 `sessions.permission_mode` 欄位；瀏覽器模式存在 IndexedDB 的對話資料）。新對話預設使用 agent 的「預設權限模式」（agent 編輯器可設定，`default_permission_mode`，預設代理皆為智能），沒設定就是 🧠 智能。目前模式會以徽章顯示在對話標題旁。
+Use the drop-down next to the input box to choose the permission mode for **each chat / task**. A chat remembers its own mode (server mode: the `sessions.permission_mode` column; browser mode: the chat data in IndexedDB). New chats use the agent's "default permission mode" (set in the agent editor, `default_permission_mode`; Smart for all preset agents), or 🧠 Smart if none is set. The current mode is shown as a badge next to the chat title.
 
-| 模式 | 提供給模型的工具 | 執行時 |
+| Mode | Tools offered to the model | At run time |
 |---|---|---|
-| 👁 只讀 `readonly` | 只有 `search_web`、`web_fetch`、`calculator`、`list_files`、`read_file`、`file_info`、`read_document`、`glob_files`、`grep_files`、`load_skill`、`memory_search`、`todo_write`（只更新 UI 計畫）、`spawn_subagent`（子代理同樣只讀）、`http_request`（只允許 GET / HEAD）；MCP 只提供 annotations 標示 `readOnlyHint: true` 的工具 | 執行時再檢查一次：就算模型硬叫被隱藏的工具，也會收到清楚的拒絕訊息。**MCP 工具每次呼叫都要你核准**（v2.4.4）：MCP 規格明定 annotations 只是伺服器提供的提示、不是安全保證，惡意或有 bug 的伺服器可以把會修改資料的工具標成唯讀；只有在該伺服器設定開啟「信任唯讀標註」時，`readOnlyHint: true` 的工具才直接執行 |
-| 🧠 智能 `smart`（預設） | 全部 | 一般操作**自動執行、不詢問**；高風險操作暫停，在對話中跳出核准卡片（允許 / 拒絕，可勾「本對話都允許此類操作」） |
-| ⚡ root `root` | 全部 | 不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制） |
+| 👁 Read-only `readonly` | Only `search_web`, `web_fetch`, `calculator`, `list_files`, `read_file`, `file_info`, `read_document`, `glob_files`, `grep_files`, `load_skill`, `memory_search`, `todo_write` (only updates the plan in the UI), `spawn_subagent` (subagents are read-only too), `http_request` (GET / HEAD only); for MCP, only tools whose annotations mark `readOnlyHint: true` | Checked again at run time: even if the model forces a hidden tool, it gets a clear refusal. **Every MCP tool call needs your approval** (v2.4.4): the MCP spec states that annotations are hints from the server, not security guarantees, and a malicious or buggy server can label data-modifying tools as read-only. Only when "Trust read-only hints" is enabled in that server's settings do `readOnlyHint: true` tools run directly |
+| 🧠 Smart `smart` (default) | All | Ordinary operations **run automatically without asking**; high-risk operations pause and show an approval card in the chat (Allow / Deny, with an optional "Allow this kind of operation for this chat") |
+| ⚡ root `root` | All | No checks, no prompts (still subject to server-disabled tools and SSRF protection) |
 
-**智能模式視為高風險、需要核准的操作**（其餘如工作區內讀寫檔、`run_python`、`ls` / `cat` / `pip install` / `python` / `git status` 等一律自動執行）：
+**Operations Smart mode treats as high-risk and asks about** (everything else, such as reading/writing files in the workspace, `run_python`, `ls` / `cat` / `pip install` / `python` / `git status`, runs automatically):
 
-- `run_shell`：`rm` 刪除工作區以外的路徑或用萬用字元遞迴刪除（如 `rm -rf /tmp/x/*`）、`sudo` / `su` / `doas`、`mkfs` / `dd if=` / `fdisk`、`shutdown` / `reboot` / `systemctl stop`、`kill -9` / `pkill` / `killall`、`chmod` / `chown -R` 套用到 `/` 或工作區外、fork bomb、`curl` / `wget` 直接接 `sh` / `bash`、`pip uninstall` / `apt remove` 等移除套件、寫入 `/etc` 等系統目錄、`git push --force`…（`echo sudo` 這類只是參數的不算）
-- `run_python`：`shutil.rmtree`、以 `os.remove` 等刪除工作區外的絕對路徑、用 `subprocess` / `os.system` 執行上述危險指令、寫入系統檔案（盡力而為的靜態分析）
-- `delete_file`：刪除資料夾、`recursive=true` 或多個檔案
-- `http_request`：`POST` / `PUT` / `PATCH` / `DELETE`
+- `run_shell`: `rm` deleting paths outside the workspace or recursive deletes with wildcards (e.g. `rm -rf /tmp/x/*`), `sudo` / `su` / `doas`, `mkfs` / `dd if=` / `fdisk`, `shutdown` / `reboot` / `systemctl stop`, `kill -9` / `pkill` / `killall`, `chmod` / `chown -R` applied to `/` or outside the workspace, fork bombs, `curl` / `wget` piped straight into `sh` / `bash`, removing packages with `pip uninstall` / `apt remove` etc., writing into system directories such as `/etc`, `git push --force`… (things like `echo sudo`, where it is only an argument, don't count)
+- `run_python`: `shutil.rmtree`, deleting absolute paths outside the workspace with `os.remove` and similar, running the dangerous commands above through `subprocess` / `os.system`, writing system files (best-effort static analysis)
+- `delete_file`: deleting a folder, `recursive=true`, or multiple files
+- `http_request`: `POST` / `PUT` / `PATCH` / `DELETE`
 - `memory_delete`
-- MCP 工具：`destructiveHint: true`；沒有 annotations 時，**工具名稱**（不含 `mcp__<伺服器>__` 前綴，伺服器叫 `del` 不會誤判）含 delete / remove / drop 等字樣者
+- MCP tools: `destructiveHint: true`; without annotations, tools whose **tool name** (without the `mcp__<server>__` prefix, so a server called `del` is not misjudged) contains words like delete / remove / drop
 
-被拒絕時，工具結果會告訴模型「使用者拒絕了這個操作」，模型會改用其他做法或詢問你。等待核准**不設逾時**，SSE keepalive 照常送出；按 ■ 停止視為拒絕。v2.2 起關閉頁面 / 連線中斷**不會**立刻拒絕（任務可續傳，重新打開對話會接回核准卡片）；但若卡在等待核准、且超過 `KITE_ORPHAN_APPROVAL_SEC`（預設 600 秒）都沒有任何用戶端連著，就視為拒絕並停止。「本對話都允許此類操作」以類別記住（例如 `shell:rm`、`shell:sudo`、`http:POST`、`mcp:<工具>`、只讀模式的 `mcp-ro:<工具>`），只對該對話有效：伺服器模式存在 `sessions.permission_allow`，瀏覽器模式存在 IndexedDB 並在下次 `/api/chat` 以 `approved_categories` 帶上。子代理一律**繼承**父代理的權限模式（不能提權），它的核准卡片也會出現在主對話中。
+When denied, the tool result tells the model "the user declined this operation", and the model will try another approach or ask you. Waiting for approval has **no timeout**; SSE keepalives keep flowing; pressing ■ Stop counts as a denial. Since v2.2, closing the page or losing the connection does **not** deny immediately (the task can resume, and reopening the chat brings the approval card back); but if a run is stuck waiting for approval and no client has been connected for more than `KITE_ORPHAN_APPROVAL_SEC` (default 600 seconds), it is treated as denied and stopped. "Allow this kind of operation for this chat" is remembered by category (e.g. `shell:rm`, `shell:sudo`, `http:POST`, `mcp:<tool>`, `mcp-ro:<tool>` for read-only mode) and only applies to that chat: server mode stores it in `sessions.permission_allow`; browser mode stores it in IndexedDB and sends it as `approved_categories` on the next `/api/chat`. Subagents always **inherit** the parent's permission mode (no escalation), and their approval cards appear in the main chat.
 
-## 模型選單（每個對話）
+## Model picker (per chat)
 
-輸入框旁、權限模式左邊有**模型選單**：列出所有已設定供應商的模型（用各供應商的 `/models` 拉取，快取 6 小時存在 IndexedDB；選單最後一項「⟳ 重新拉取模型列表」可強制更新；拉取失敗時仍會列出預設模型與目前選的模型）。
+Next to the input box, to the left of the permission mode, is the **model picker**: it lists models from every configured provider (fetched from each provider's `/models`, cached for 6 hours in IndexedDB; the last item, "⟳ Refresh model list", forces an update; if fetching fails, the default model and the currently selected model are still listed).
 
-- 「預設：…」＝跟隨設定裡的全域預設模型；選了其他模型就只影響**這個對話**，對話會記住自己的選擇。
-- 伺服器模式：記在 `sessions.model` / `sessions.model_provider_id`（舊資料庫啟動時自動補欄位，舊對話＝跟隨預設）；瀏覽器模式：記在 IndexedDB 的對話資料。
-- 送出時以 `model`（伺服器模式另帶 `provider_id`）放進 `/api/chat`，覆寫 agent / 全域預設；**子代理沿用同一個模型**。實際使用的模型會出現在 `run_started.model`。
+- "Default: …" = follow the global default model in Settings; choosing another model only affects **this chat**, and the chat remembers its choice.
+- Server mode: stored in `sessions.model` / `sessions.model_provider_id` (columns are added automatically to older databases on startup; old chats = follow the default). Browser mode: stored in the chat data in IndexedDB.
+- On send, it is passed to `/api/chat` as `model` (plus `provider_id` in server mode), overriding the agent / global default; **subagents use the same model**. The model actually used appears in `run_started.model`.
 
-## 串流與斷線續傳（v2.2）
+## Streaming and resume after disconnect (v2.2)
 
-部署在反向代理 / PaaS 後面時，SSE 連線可能被代理逾時、緩衝、切斷或改寫。v2.2 起**執行與連線脫鉤**：
+Behind a reverse proxy / PaaS, SSE connections may be timed out, buffered, cut off or rewritten by the proxy. Since v2.2, **execution is decoupled from the connection**:
 
-- `POST /api/chat` 開始一次執行（run），事件寫進伺服器記憶體中的事件紀錄，依序編號，SSE 以 `id: <seq>` 送出。連線只是「訂閱者」。
-- 連線在 `stream_end` 之前中斷 → 前端自動用 `GET /api/runs/{run_id}/events?after=<最後 seq>`（或 `Last-Event-ID` 標頭）接續，**每個事件恰好處理一次**；連續兩次 SSE 重連都收不到事件（代理整段緩衝）→ 自動改用 JSON 長輪詢（`?format=json&wait=25`）。
-- 前端在送出前就產生 `run_id`（`run_` + 16 個十六進位字元），連 `run_started` 都沒收到也能續傳。
-- **只有明確按 ■ 停止才會停止執行**；關閉分頁不會。重新打開對話會自動接回執行中的任務（伺服器模式由 `/api/sessions/{id}/history` 的 `active_run` 告知；瀏覽器模式在 IndexedDB 記住續傳點）。同一對話有任務在跑時再送訊息會回 `409`。
-- 最終回覆照常保存：伺服器模式寫進資料庫；瀏覽器模式依 `message` 事件寫進 IndexedDB。續傳過的對話結束後會依已保存的內容重畫，保證完整。
-- 想要舊行為（最後一個連線中斷就停止）：`KITE_CANCEL_ON_DISCONNECT=1`。
-- 其他修正：前端 SSE 解析器依規範逐塊緩衝（`\r\n` / `\n` / `\r` 行尾、空白行才是事件邊界、跨 chunk 的半行與多位元組字元）；不再送 `Connection: keep-alive`（HTTP/2 禁止逐跳標頭）；`Cache-Control: no-cache, no-store, no-transform`；密碼驗證改為純 ASGI 中介層（不經 `BaseHTTPMiddleware`，串流不經記憶體佇列）；`/api/chat` 改在執行緒池處理，資料庫呼叫不會卡住其他串流。
+- `POST /api/chat` starts a run. Events are written to an in-memory event log on the server, numbered in order, and sent over SSE with `id: <seq>`. The connection is only a "subscriber".
+- If the connection drops before `stream_end`, the frontend automatically continues with `GET /api/runs/{run_id}/events?after=<last seq>` (or the `Last-Event-ID` header), and **every event is processed exactly once**. If two consecutive SSE reconnects receive no events (the proxy buffers the whole stream), it automatically switches to JSON long polling (`?format=json&wait=25`).
+- The frontend generates the `run_id` (`run_` + 16 hex characters) before sending, so it can resume even if `run_started` never arrived.
+- **Only an explicit ■ Stop stops the run**; closing the tab does not. Reopening the chat automatically reattaches to the running task (server mode learns about it from `active_run` in `/api/sessions/{id}/history`; browser mode remembers the resume point in IndexedDB). Sending another message while the same chat has a running task returns `409`.
+- The final reply is saved as usual: written to the database in server mode; written to IndexedDB from `message` events in browser mode. After a resumed run ends, the chat is redrawn from the saved content, guaranteeing it is complete.
+- For the old behavior (stop when the last connection drops): `KITE_CANCEL_ON_DISCONNECT=1`.
+- Other fixes: the frontend SSE parser buffers chunk by chunk per the spec (`\r\n` / `\n` / `\r` line endings, only a blank line ends an event, half lines and multi-byte characters split across chunks); `Connection: keep-alive` is no longer sent (HTTP/2 forbids hop-by-hop headers); `Cache-Control: no-cache, no-store, no-transform`; password checking is now a pure ASGI middleware (not `BaseHTTPMiddleware`, so streams don't pass through an in-memory queue); `/api/chat` is handled in a thread pool so database calls don't block other streams.
 
-限制：事件紀錄只在**單一行程**的記憶體中（執行結束後保留 15 分鐘），多個 worker / 多個實例時續傳請求必須回到同一個行程（請用單一 worker，或在代理設定黏著連線）；伺服器重新啟動後執行中的任務會消失（伺服器模式重新整理頁面仍可看到已寫入資料庫的內容）。
+Limits: the event log lives only in the memory of a **single process** (kept for 15 minutes after the run ends). With multiple workers / instances, resume requests must reach the same process (use a single worker, or configure sticky sessions on the proxy). After a server restart, running tasks are lost (in server mode, reloading the page still shows what was already written to the database).
 
-## 工作區資料夾（v2.4）
+## Workspace folders (v2.4)
 
-工作區根目錄**只放資料夾**，檔案一律放在資料夾裡：
+The workspace root **holds folders only**; files always live inside folders:
 
 ```
-工作區/
-├── 對話/
-│   ├── 週報草稿·1a2b3c4d/      ← 每個對話一個資料夾：<對話標題>·<對話 id 後 8 碼>
-│   └── 資料整理·9f8e7d6c/
-├── 專案/
-│   └── 網站改版/              ← 跨對話共用的專案資料夾（自己或 agent 建立）
-└── uploads/                   ← 還沒有對話時上傳的檔案
+workspace/
+├── 對話/                       ← "Conversations"
+│   ├── Weekly report draft·1a2b3c4d/   ← one folder per chat: <chat title>·<last 8 chars of chat id>
+│   └── Data cleanup·9f8e7d6c/
+├── 專案/                       ← "Projects"
+│   └── Website redesign/       ← project folder shared across chats (created by you or the agent)
+└── uploads/                    ← files uploaded before any chat exists
 ```
 
-- **對話資料夾**：第一次在對話中使用工作區（送出訊息、上傳）時建立，以對話 id 辨識，所以對話改名後仍沿用原本的資料夾；刪除對話**不會**刪除它的資料夾。
-- **agent 的檔案工具預設在目前對話的資料夾**：相對路徑（`報告.md`）以它為準，`run_shell` / `run_python` 的工作目錄也是它（`$KITE_WORKSPACE` 是工作區根目錄）。以 `/` 開頭的路徑代表工作區根目錄（例如 `/專案/網站改版/a.md`），也可以用 `..` 走到其他資料夾；越界與符號連結檢查完全不變，權限模式（只讀 / 智能 / root）照舊。工具回傳的路徑在對話資料夾內是相對路徑，其他位置以 `/` 開頭，都可以原樣再傳回工具。
-- **根目錄規則**：在根目錄直接建立、上傳、移入一般檔案會被拒絕（工具回傳清楚的錯誤並建議放到對話資料夾；API 回 `400`）。根目錄可以建立資料夾。`run_shell` / `run_python` 不受此規則檢查（shell 指令本來就能寫到任何工作區位置）。
-- **2.4.0 之前留在根目錄的舊檔**不會被自動刪除或搬移：檔案面板把它們放在虛擬群組「根目錄舊檔」，可以單檔「📦 移到資料夾」或「全部移走」；在移走之前仍可預覽、編輯、下載。
-- **專案**：Kite 沒有獨立的「專案」資料模型；`專案/<名稱>/` 就是跨對話共用的資料夾，在檔案面板「專案」旁按 ＋ 或請 agent 用 `make_dir` 建立。
-- **檔案面板**：預設只列出資料夾（收合），點資料夾才載入裡面的檔案；目前對話的資料夾會標示「目前對話」。檔案可預覽 / 編輯、下載、重新命名 / 移動、刪除；資料夾可新增子資料夾、重新命名、刪除，以及按 🗜「下載為 ZIP」整個打包下載（v2.4.3，伺服器模式與瀏覽器模式皆可）。
-- **找不到檔案時的提示（v2.4.3）**：所有檔案工具回報「不存在」時，會附上實際解析到的工作區路徑（`resolved_path`）與路徑規則；若工作區根目錄或 `/專案/` 下有同名路徑，會在 `did_you_mean` 建議它（例如在對話中寫 `專案/網站` 其實要的是 `/專案/網站`）。`run_shell` / `run_python` 失敗時會補上 `error`：找不到指令（exit code 127，例如映像檔沒有 `zip`）會明講「不是檔案不存在」並建議改用內建工具。
+The top-level folder names are literally `對話` (conversations) and `專案` (projects).
 
-## 功能
+- **Chat folders**: created the first time a chat uses the workspace (sending a message, uploading). They are identified by chat id, so a renamed chat keeps its original folder; deleting a chat does **not** delete its folder.
+- **The agent's file tools default to the current chat's folder**: relative paths (`report.md`) resolve against it, and it is also the working directory of `run_shell` / `run_python` (`$KITE_WORKSPACE` is the workspace root). Paths starting with `/` mean the workspace root (e.g. `/專案/Website redesign/a.md`), and you can also use `..` to reach other folders; escape and symlink checks are completely unchanged, and permission modes (Read-only / Smart / root) apply as before. Paths returned by tools are relative inside the chat folder and start with `/` elsewhere; either form can be passed back to tools as-is.
+- **Root rule**: creating, uploading or moving ordinary files directly into the root is refused (tools return a clear error suggesting the chat folder; the API returns `400`). Folders can be created in the root. `run_shell` / `run_python` are not checked against this rule (shell commands can write anywhere in the workspace anyway).
+- **Old files left in the root before 2.4.0** are not deleted or moved automatically: the file panel puts them in a virtual group, "Old root files", where you can "📦 Move to folder" one at a time or "Move all"; until moved they can still be previewed, edited and downloaded.
+- **Projects**: Kite has no separate "project" data model; `專案/<name>/` is simply a folder shared across chats. Create one with ＋ next to "Projects" in the file panel, or ask the agent to use `make_dir`.
+- **File panel**: lists folders only by default (collapsed); clicking a folder loads its files. The current chat's folder is marked "Current chat". Files can be previewed / edited, downloaded, renamed / moved, and deleted; folders can get new subfolders, be renamed, deleted, or packed with 🗜 "Download as ZIP" (v2.4.3, works in both server and browser mode).
+- **Hints when a file isn't found (v2.4.3)**: whenever a file tool reports "does not exist", it includes the workspace path it actually resolved (`resolved_path`) and the path rules; if a path with the same name exists under the workspace root or `/專案/`, it is suggested in `did_you_mean` (e.g. writing `專案/website` in a chat when you meant `/專案/website`). When `run_shell` / `run_python` fail, an `error` is added: a missing command (exit code 127, e.g. the image has no `zip`) is explicitly reported as "not a missing file", with a suggestion to use the built-in tools instead.
 
-**預設代理**：助手（內建）、💻 程式開發、🔎 研究分析、✍️ 寫作編輯、📊 資料分析、🌐 翻譯、🗂️ 規劃助理。各有專屬提示詞與工具組合，可自由修改或刪除；刪除後不會再自動加回。
+## Features
 
-| 功能 | 說明 |
+**Preset agents**: Assistant (built in), 💻 Coder, 🔎 Researcher, ✍️ Writer, 📊 Data Analyst, 🌐 Translator, 🗂️ Planner. Each has its own prompt and tool set and can be freely edited or deleted; once deleted they are not added back automatically.
+
+| Feature | Description |
 |---|---|
-| 💬 串流對話 | OpenAI 相容 API（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive（`KITE_SSE_KEEPALIVE_SEC`），回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform` 避免代理緩衝；**連線中斷自動續傳**（見上方「串流與斷線續傳」） |
-| ⏱ 不設逾時 | LLM 對話請求 `timeout=None`、agent 迴圈沒有總時間上限、`run_shell` / `run_python` 預設不設逾時；用 **■ 停止按鈕**中斷（會真的殺掉子行程、關閉連線）。MCP 請求例外：每個請求預設最多 60 秒（`KITE_MCP_REQUEST_TIMEOUT_SEC`，設 0 = 不限），避免伺服器只送 keep-alive 時永遠卡住 |
-| 🔁 Agent 迴圈 | 預設最多 30 輪（可調到 500）、同一輪多個工具呼叫**平行執行**、LLM 錯誤自動重試（網路錯誤 / 429 / 5xx，指數退避）、對話過長自動摘要較早的內容 |
-| 🔧 內建工具 | 見下表；對話中的每個工具呼叫是一張可收合的卡片：圖示、正體中文名稱、一行參數摘要（網址 / 路徑 / 指令）、狀態（執行中轉圈 / 完成 / 失敗）與耗時；展開後顯示完整參數與結果（語法上色、長內容截斷可「顯示全部」、複製按鈕、shell 輸出用終端機樣式），產生的檔案可直接在預覽面板開啟；連續的工具呼叫自動分成一組 |
-| 🧩 Skills | `SKILL.md` 格式（front matter `name` / `description` + 本文），系統提示只放名稱與描述，agent 用 `load_skill` 取全文；可上傳 `.md` 或 `.zip`（含 SKILL.md 的資料夾，附帶文字檔一起收錄）；啟動時自動匯入 `data/skills/` 與 `skills/` 資料夾 |
-| 🔗 遠端 MCP | Streamable HTTP 與 SSE 兩種傳輸（自動偵測）；表單只要填名稱、URL、類型，需要時勾「需要認證」貼 Token，自訂標頭為選填（見「遠端 MCP 設定」）；工具以 `mcp__<伺服器>__<工具>` 提供；**不支援 stdio**；有「測試連線」 |
-| 📝 待辦清單 | agent 用 `todo_write` 維護計畫，即時顯示在右側面板，並注入系統提示 |
-| 🧠 長期記憶 | `memory_save` / `memory_search` / `memory_delete`，相關記憶自動注入系統提示，可在設定面板管理 |
-| 🤖 子代理 | `spawn_subagent` 把子任務交給另一個 agent（獨立工具迴圈），預設最多 2 層 |
-| 📁 檔案 | 從 UI 上傳（📎、拖放、貼上）到**目前對話的資料夾**（見「工作區資料夾」）；右側面板、對話中的檔案連結與工具卡片的檔案都能**在頁面內預覽與編輯**（見「線上預覽與編輯」），仍保留下載 |
-| 🤖 多 Agent | 各自的 system prompt、temperature、max tokens、最大輪數、**可用工具勾選**（含 MCP 伺服器）、預設權限模式 |
-| 🛡 權限模式 | 每個對話選 👁 只讀 / 🧠 智能 / ⚡ root；智能模式只有高風險操作才在對話中跳出核准卡片（見「權限模式」） |
+| 💬 Streaming chat | OpenAI-compatible APIs (OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…), `stream=true` sends token by token to the browser over SSE; a keepalive is sent every 15 seconds during long tool runs (`KITE_SSE_KEEPALIVE_SEC`), and responses carry `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` to avoid proxy buffering; **automatic resume after disconnect** (see "Streaming and resume after disconnect" above) |
+| ⏱ No timeouts | LLM chat requests use `timeout=None`, the agent loop has no overall time limit, and `run_shell` / `run_python` have no timeout by default; interrupt with the **■ Stop button** (it really kills child processes and closes connections). MCP requests are the exception: each request is limited to 60 seconds by default (`KITE_MCP_REQUEST_TIMEOUT_SEC`, 0 = unlimited), so a server that only sends keep-alives can't hang forever |
+| 🔁 Agent loop | Up to 30 rounds by default (adjustable up to 500), multiple tool calls in one round **run in parallel**, automatic retries for LLM errors (network errors / 429 / 5xx, exponential backoff), automatic summarization of older content when the chat gets too long |
+| 🔧 Built-in tools | See the table below; every tool call in the chat is a collapsible card: icon, name, a one-line argument summary (URL / path / command), status (spinner while running / done / failed) and duration; expanded, it shows the full arguments and result (syntax highlighting, long content truncated with "Show all", copy button, terminal styling for shell output), and generated files open directly in the preview panel; consecutive tool calls are grouped automatically |
+| 🧩 Skills | `SKILL.md` format (front matter `name` / `description` + body); only names and descriptions go into the system prompt, and the agent fetches the full text with `load_skill`; upload a `.md` or a `.zip` (a folder containing SKILL.md; bundled text files are included too); the `data/skills/` and `skills/` folders are imported automatically on startup |
+| 🔗 Remote MCP | Both Streamable HTTP and SSE transports (auto-detected); the form only needs a name, URL and type, plus "Requires authentication" with a pasted token when needed; custom headers are optional (see "Remote MCP setup"); tools are exposed as `mcp__<server>__<tool>`; **stdio is not supported**; includes "Test connection" |
+| 📝 To-do list | The agent maintains a plan with `todo_write`, shown live in the right panel and injected into the system prompt |
+| 🧠 Long-term memory | `memory_save` / `memory_search` / `memory_delete`; relevant memories are injected into the system prompt automatically and can be managed in the settings panel |
+| 🤖 Subagents | `spawn_subagent` hands a subtask to another agent (its own tool loop), up to 2 levels deep by default |
+| 📁 Files | Upload from the UI (📎, drag and drop, paste) into **the current chat's folder** (see "Workspace folders"); files in the right panel, file links in the chat, and files on tool cards can all be **previewed and edited in the page** (see "Online preview and editing"), and downloading is still available |
+| 🤖 Multiple agents | Each with its own system prompt, temperature, max tokens, max rounds, **available-tools checkboxes** (including MCP servers), and default permission mode |
+| 🛡 Permission modes | Choose 👁 Read-only / 🧠 Smart / ⚡ root per chat; Smart mode only shows an approval card in the chat for high-risk operations (see "Permission modes") |
 
-### 內建工具
+### Built-in tools
 
-| 工具 | 說明 |
+| Tool | Description |
 |---|---|
-| `search_web` | DuckDuckGo 搜尋（免金鑰） |
-| `web_fetch` | 抓網頁並轉成易讀純文字（去掉導覽列 / 頁尾 / 腳本，附 meta 描述，連結轉成絕對網址；PDF 會擷取文字；長頁面用 `start_char` 分段讀），SSRF 防護 |
-| `http_request` | 任意 HTTP 請求（呼叫公開 API），SSRF 防護 |
-| `calculator` | 安全 AST 計算器 |
-| `list_files` / `read_file` / `write_file` | 工作區檔案（相對路徑以對話資料夾為準，防 `..` 與符號連結越界），`write_file` 回傳下載連結 |
-| `edit_file` | 精確字串取代（必須唯一，或 `replace_all`） |
-| `multi_edit` | 同一個檔案一次多組取代，任何一組失敗則整個檔案不變（v2.4） |
-| `insert_lines` | 在指定行之前插入內容（`line=0` 加在結尾）（v2.4） |
-| `delete_file` / `move_file` / `copy_file` | 刪除 / 移動、重新命名 / 複製檔案或資料夾（`copy_file` v2.4，符號連結照連結複製） |
-| `make_dir` | 建立資料夾（v2.4） |
-| `file_info` | 大小、修改時間、MIME、行數、SHA-256；資料夾的檔案數與總大小（v2.4，只讀模式可用） |
-| `read_document` | 擷取 `.docx` / `.xlsx` / `.pptx` / `.odt` / `.ods` / `.odp` 的純文字（只用 Python 標準函式庫）；`.pdf` 用 `pypdf`（v2.4.1 起列入 requirements；掃描圖檔 PDF 沒有文字、有密碼的 PDF 無法讀取）（v2.4，只讀模式可用） |
-| `download_file` | 網址 → 工作區（預設存到對話資料夾），每次重新導向都做 SSRF 檢查，超過 `KITE_DOWNLOAD_MAX_MB` 即中止且不留檔（v2.4） |
-| `glob_files` / `grep_files` | 萬用字元找檔、正規表示式搜尋內容 |
-| `zip_files` | 把檔案 / 資料夾打包成 `.zip`（純 Python `zipfile`，**不需要系統的 `zip` 指令**）；保留資料夾結構、檔名一律 UTF-8、自動略過輸出檔本身與暫存檔、指向工作區外的符號連結不收；預設輸出到目前對話資料夾，不能輸出到工作區根目錄；總大小上限 `KITE_ZIP_MAX_MB`（v2.4.3） |
-| `unzip_file` | 解壓縮 `.zip`（預設解到壓縮檔旁的同名資料夾）；含 `..`、絕對路徑、磁碟代號的項目（zip-slip）整個拒絕，符號連結略過，有大小 / 數量上限，同名檔案需 `overwrite=true`；Windows 中文壓縮檔（Big5 / GBK 檔名）會自動辨識（v2.4.3） |
-| `run_shell` / `run_python` | 在工作區執行（cwd = 目前對話資料夾），輸出頭尾截斷，預設不設逾時（可選 `timeout` 參數），停止按鈕會殺掉整個行程群組 |
-| `todo_write` | 待辦清單 |
-| `memory_save` / `memory_search` / `memory_delete` | 長期記憶 |
-| `load_skill` | 載入 skill 全文或附帶檔案 |
-| `spawn_subagent` | 子代理 |
-| `mcp__*` | 遠端 MCP 伺服器的工具（動態） |
+| `search_web` | DuckDuckGo search (no key needed) |
+| `web_fetch` | Fetches a web page and turns it into readable plain text (strips nav bars / footers / scripts, adds the meta description, converts links to absolute URLs; extracts text from PDFs; reads long pages in chunks with `start_char`), with SSRF protection |
+| `http_request` | Arbitrary HTTP requests (calling public APIs), with SSRF protection |
+| `calculator` | Safe AST calculator |
+| `list_files` / `read_file` / `write_file` | Workspace files (relative paths resolve against the chat folder; guarded against `..` and symlink escapes); `write_file` returns a download link |
+| `edit_file` | Exact string replacement (must be unique, or use `replace_all`) |
+| `multi_edit` | Several replacements in one file at once; if any one fails, the file is left unchanged (v2.4) |
+| `insert_lines` | Inserts content before a given line (`line=0` appends at the end) (v2.4) |
+| `delete_file` / `move_file` / `copy_file` | Delete / move, rename / copy files or folders (`copy_file` v2.4; symlinks are copied as links) |
+| `make_dir` | Creates a folder (v2.4) |
+| `file_info` | Size, modification time, MIME type, line count, SHA-256; for folders, file count and total size (v2.4, available in read-only mode) |
+| `read_document` | Extracts plain text from `.docx` / `.xlsx` / `.pptx` / `.odt` / `.ods` / `.odp` (Python standard library only); `.pdf` uses `pypdf` (in requirements since v2.4.1; scanned-image PDFs have no text, password-protected PDFs can't be read) (v2.4, available in read-only mode) |
+| `download_file` | URL → workspace (saved to the chat folder by default), SSRF check on every redirect, aborts without leaving a file once it exceeds `KITE_DOWNLOAD_MAX_MB` (v2.4) |
+| `glob_files` / `grep_files` | Find files by wildcard, search contents by regular expression |
+| `zip_files` | Packs files / folders into a `.zip` (pure Python `zipfile`, **no system `zip` command needed**); keeps folder structure, file names always UTF-8, automatically skips the output file itself and temp files, excludes symlinks pointing outside the workspace; outputs to the current chat folder by default and cannot output to the workspace root; total size limit `KITE_ZIP_MAX_MB` (v2.4.3) |
+| `unzip_file` | Extracts a `.zip` (by default into a same-named folder next to the archive); archives containing entries with `..`, absolute paths or drive letters (zip-slip) are rejected entirely, symlinks are skipped, size / count limits apply, same-named files need `overwrite=true`; Windows Chinese archives (Big5 / GBK file names) are detected automatically (v2.4.3) |
+| `run_shell` / `run_python` | Run in the workspace (cwd = current chat folder), output truncated in the middle (head and tail kept), no timeout by default (optional `timeout` argument), the Stop button kills the whole process group |
+| `todo_write` | To-do list |
+| `memory_save` / `memory_search` / `memory_delete` | Long-term memory |
+| `load_skill` | Loads a skill's full text or a bundled file |
+| `spawn_subagent` | Subagent |
+| `mcp__*` | Tools from remote MCP servers (dynamic) |
 
-## 📄 線上預覽與編輯
+## 📄 Online preview and editing
 
-點右側面板的檔名、對話中的 `/api/files/…` 連結，或工具卡片（`write_file` / `edit_file` 等）上的檔案列，會在頁面內開啟檢視器，不再直接下載（按住 Ctrl / ⌘ / Shift 點擊，或按 ⬇，仍是下載）。
+Clicking a file name in the right panel, an `/api/files/…` link in the chat, or the file row on a tool card (`write_file` / `edit_file` etc.) opens an in-page viewer instead of downloading directly (Ctrl / ⌘ / Shift-click, or ⬇, still downloads).
 
-| 類型 | 預覽 |
+| Type | Preview |
 |---|---|
-| 程式碼 / 純文字 | 語法上色（Python、JS/TS、JSON、HTML/XML、CSS、Shell、SQL、YAML/TOML、Go/Rust/Java/C 系列…）+ 行號，可切換自動換行；超過 300KB 不上色 |
-| Markdown | 渲染（標題、清單、待辦核取、表格、引言、程式碼區塊、圖片），可切換原始碼；工作區內的相對路徑圖片會顯示、相對連結在檢視器中開啟 |
-| HTML | 在 **sandbox iframe**（`sandbox="allow-scripts"`，**沒有** `allow-same-origin`）中渲染，可關閉腳本；另有原始碼分頁 |
-| SVG | 以 `data:` URL 放進 `<img>`（不會執行腳本）+ 原始碼 |
-| 圖片 / PDF / 音訊 / 視訊 | 瀏覽器內建檢視器與播放器 |
-| CSV / TSV | 表格（最多 2000 列、200 欄）+ 原始碼 |
-| JSON | 格式化（解析失敗會提示）+ 原始碼 |
-| 其他二進位 / 非 UTF-8 | 顯示檔案資訊與下載按鈕 |
+| Code / plain text | Syntax highlighting (Python, JS/TS, JSON, HTML/XML, CSS, Shell, SQL, YAML/TOML, Go/Rust/Java/C family…) + line numbers, toggleable word wrap; no highlighting above 300KB |
+| Markdown | Rendered (headings, lists, task checkboxes, tables, blockquotes, code blocks, images), toggleable source view; images with relative workspace paths are shown and relative links open in the viewer |
+| HTML | Rendered in a **sandboxed iframe** (`sandbox="allow-scripts"`, **without** `allow-same-origin`), scripts can be turned off; plus a source tab |
+| SVG | Placed in an `<img>` as a `data:` URL (scripts don't run) + source |
+| Images / PDF / audio / video | The browser's built-in viewers and players |
+| CSV / TSV | Table (up to 2000 rows, 200 columns) + source |
+| JSON | Formatted (with a notice if parsing fails) + source |
+| Other binary / non-UTF-8 | File info and a download button |
 
-**編輯**：UTF-8 文字檔（≤ `KITE_EDIT_MAX_MB`）可在「✏️ 編輯」分頁修改，內建輕量編輯器（textarea + 行號，不依賴 CDN，離線可用；Tab / Shift+Tab 縮排），Ctrl/⌘+S 儲存。關閉、切換檔案或離開頁面時若有未儲存修改會先確認。原檔的 CRLF 換行與 UTF-8 BOM 會保留。也可以新增文字檔（面板上的 ＋）、重新命名 / 移動、刪除。
+**Editing**: UTF-8 text files (≤ `KITE_EDIT_MAX_MB`) can be edited in the "✏️ Edit" tab using the built-in lightweight editor (textarea + line numbers, no CDN, works offline; Tab / Shift+Tab to indent); Ctrl/⌘+S saves. Closing, switching files or leaving the page with unsaved changes asks for confirmation first. The original file's CRLF line endings and UTF-8 BOM are preserved. You can also create text files (＋ in the panel), rename / move, and delete.
 
-**並行衝突**：儲存時帶上讀取時的 `etag`（內容 SHA-256）。若檔案在你編輯期間被 agent 或其他分頁改過，伺服器回 `409`，檢視器讓你選「重新載入（放棄我的修改）」或「用我的版本覆寫」。agent 在對話中改了你正開著的檔案時，沒有未儲存修改就自動重新載入，有的話會提示。
+**Concurrent edits**: saving sends the `etag` (content SHA-256) from when the file was read. If the agent or another tab changed the file while you were editing, the server returns `409` and the viewer lets you choose "Reload (discard my changes)" or "Overwrite with my version". When the agent changes a file you have open, it reloads automatically if you have no unsaved changes, and notifies you if you do.
 
-**安全**：
-- 路徑一律經過與工具相同的檢查（擋 `..`、絕對路徑、符號連結越界），並需要登入（Cookie 或 `Authorization: Bearer`）。
-- 與上傳相同的開關：伺服器模式用共用工作區；瀏覽器模式有密碼時用該瀏覽器的工作區（需 `client_id`）；**瀏覽器模式沒有密碼時，預覽 / 編輯 API 與上傳一樣回 `403`**（伺服器端檔案功能停用）。
-- 下載一律 `Content-Disposition: attachment`；`?inline=1` 只讓點陣圖、PDF、音訊、視訊用原本的 MIME，HTML、SVG、JS 等一律當 `text/plain` 送出；所有檔案回應都帶 `X-Content-Type-Options: nosniff`，除 PDF 外另加 `Content-Security-Policy: sandbox`（就算直接在分頁打開也是不透明來源、無法執行腳本）。
-- 權限模式（只讀 / 智能 / root）只限制 agent 的工具；你在檢視器中的手動編輯不受對話權限模式影響。
-- 限制：HTML 預覽在獨立的不透明來源中執行，相對路徑的圖片 / CSS / JS 不會載入（外部網址可以）；PDF 為了讓 Chrome 內建檢視器能顯示，沒有加 CSP sandbox。
+**Security**:
+- Paths always go through the same checks as the tools (blocking `..`, absolute paths, symlink escapes), and login is required (cookie or `Authorization: Bearer`).
+- Same switches as uploads: server mode uses the shared workspace; browser mode with a password uses that browser's workspace (requires `client_id`); **in browser mode without a password, the preview / edit APIs return `403`, just like uploads** (server-side file features are disabled).
+- Downloads are always `Content-Disposition: attachment`; `?inline=1` only lets raster images, PDF, audio and video use their real MIME type, while HTML, SVG, JS etc. are always sent as `text/plain`; all file responses carry `X-Content-Type-Options: nosniff`, and everything except PDF also gets `Content-Security-Policy: sandbox` (so even opened directly in a tab it is an opaque origin and cannot run scripts).
+- Permission modes (Read-only / Smart / root) only restrict the agent's tools; your manual edits in the viewer are not affected by the chat's permission mode.
+- Limits: HTML previews run in a separate opaque origin, so relative-path images / CSS / JS don't load (external URLs do); PDF has no CSP sandbox so that Chrome's built-in viewer can display it.
 
-## 遠端 MCP 設定（v2.4.4）
+## Remote MCP setup (v2.4.4)
 
-設定 → 🔗 MCP → ＋ 新增，欄位和其他 agent 一樣：
+Settings → 🔗 MCP → ＋ Add; the fields match other agents:
 
-| 欄位 | 說明 |
+| Field | Description |
 |---|---|
-| 名稱 | 工具會叫 `mcp__<名稱>__<工具>` |
-| URL | 例如 `https://example.com/mcp`；前後空白、零寬字元會自動去掉，結尾斜線照你輸入的保留 |
-| 類型 | 自動（預設）/ Streamable HTTP / SSE（舊版） |
-| 需要認證 + Token | 勾選後貼上 token，Kite 自動送 `Authorization: Bearer <token>`；貼成 `Bearer xxx` 或整行 `Authorization: Bearer xxx` 也只會送一個 Bearer。編輯時 Token 留空＝保留原本的 token；取消勾選＝移除 |
-| 自訂標頭（選填） | 收在進階區，一般不用填。每行一個 `Key: Value`（也接受全形冒號）或 JSON；名稱不分大小寫去重，空值不送，引號 / BOM / 換行會清掉。可用 `User-Agent` 覆寫預設 UA（`Content-Type` / `Accept` 由 Kite 固定，與官方 SDK 相同） |
-| 信任唯讀標註 | 預設關閉。關閉時「👁 只讀」模式下這個伺服器的 `readOnlyHint` 工具每次都要你核准；只有信任這個伺服器時才開啟（v2.4.4） |
+| Name | Tools will be called `mcp__<name>__<tool>` |
+| URL | e.g. `https://example.com/mcp`; leading/trailing spaces and zero-width characters are removed automatically, and a trailing slash is kept exactly as you typed it |
+| Type | Auto (default) / Streamable HTTP / SSE (legacy) |
+| Requires authentication + Token | When ticked, paste a token and Kite sends `Authorization: Bearer <token>` automatically; pasting `Bearer xxx` or the whole line `Authorization: Bearer xxx` still sends only one Bearer. When editing, an empty Token keeps the existing token; unticking removes it |
+| Custom headers (optional) | Tucked into the advanced section; usually not needed. One `Key: Value` per line (full-width colons accepted) or JSON; names are de-duplicated case-insensitively, empty values aren't sent, and quotes / BOM / newlines are stripped. `User-Agent` can override the default UA (`Content-Type` / `Accept` are fixed by Kite, same as the official SDK) |
+| Trust read-only hints | Off by default. When off, this server's `readOnlyHint` tools need your approval every time in "👁 Read-only" mode; only turn it on if you trust this server (v2.4.4) |
 
-連線行為：
+Connection behavior:
 
-- **請求格式**：與官方 MCP TypeScript SDK 相同——HTTP/1.1 `POST`、`Content-Type: application/json`、`Accept: application/json, text/event-stream`、有 `Content-Length`（不用 chunked）；`initialize` 提出協定版本 `2025-11-25`，**不送** `Mcp-Session-Id` / `MCP-Protocol-Version`，之後的請求才送 session 與協商出的版本。User-Agent 送 `Kite-Agent/<版本> (MCP client)`（不用 httpx 預設的 `python-httpx/x`）。
-- **協定版本**：接受伺服器回覆 `2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`；其他版本會中斷連線並顯示清楚的錯誤。
-- **轉址**：自行處理。307 / 308 照原方法重送；MCP 的 POST 遇到 301 / 302 / 303 也**重新 POST** 到新位置，不會被偷偷改成 GET；每個轉址目標都過 SSRF 檢查。只有收到合法的 MCP 回應（JSON-RPC 或 SSE）後，之後的請求才改用最終網址；轉址到 200 的 HTML 頁面會回報錯誤、不採用。
-- **連線安全**（v2.4.4）：
-  - **跨來源轉址預設拒絕**：來源 = scheme + 主機 + 埠（`127.0.0.1` → `localhost` 也算不同來源；唯一例外是同一主機 `http:80` → `https:443` 升級）。Token 與所有自訂標頭只送給原本的來源，舊版 SSE 伺服器指定的訊息端點也必須同來源。設 `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT=1` 會跟隨跨來源轉址，但對新來源**一律不送** `Authorization` 與任何自訂標頭（例如 `X-Api-Key`）。
-  - **不使用環境 proxy**：預設忽略 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（Python httpx 預設會讀這些變數，Node 版 MCP 用戶端預設不讀；部署平台若設了這些變數，Kite 的 MCP 請求會被送進平台的 proxy）。真的需要經過 proxy 時設 `KITE_MCP_USE_ENV_PROXY=1`。
-  - **固定 IP（防 DNS rebinding）**：每個連線只解析一次 DNS，先檢查解析到的 IP（雲端中繼資料一律禁止；開放式瀏覽器模式另禁私有網段），再直接連那個 IP；TLS 的 SNI 與 `Host` 標頭仍是原主機名稱，所以憑證驗證與 Google 前端 / CDN 的虛擬主機判斷不受影響。每次轉址到新主機同樣適用。（啟用 `KITE_MCP_USE_ENV_PROXY=1` 時由 proxy 解析主機名稱，無法固定 IP。）
-- **時間上限**：每個請求最多 `KITE_MCP_REQUEST_TIMEOUT_SEC` 秒（預設 60；0 = 不限，只能用停止按鈕），SSE 只送 keep-alive 或回應 id 一直對不上時也會逾時；「測試連線」整體最多 30 秒，不會卡住伺服器執行緒。
-- **串流**：回覆伺服器在 SSE 中送來的 `ping`；按停止或逾時時送 `notifications/cancelled`；SSE 在收到回應前斷線且有事件 id 時，用 `GET` + `Last-Event-ID` 續傳（最多 5 次）。JSON-RPC id 以字串回傳（`"1"`）也能對上。
-- **重試**：只在連不上 / 連線被關閉，或 session 過期（404）時重新連線再試一次；401 / 403、伺服器回 JSON-RPC 錯誤、逾時都不重試。
-- **工具清單**：分頁最多 50 頁，超過（或伺服器重複回傳同一個 cursor）時會提示「工具清單已截斷」；工具快取 5 分鐘、最多 64 組設定（LRU）。
-- **自動類型**：先 POST（Streamable HTTP）初始化；只有回 400 / 404 / 405 / 406 才改試舊版 SSE（GET）。401 / 403 等不會退回。兩種都失敗時，錯誤訊息同時列出兩次嘗試。
-- **錯誤訊息與「診斷」**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字。測試連線的結果下方有可展開的「診斷」：每一次 HTTP 往返的方法、網址、HTTP 版本、狀態碼、實際連線的位址、是否經過 proxy、偵測到哪些 proxy 環境變數（只顯示名稱）、重點回應標頭（`via`、`server`、`www-authenticate`…）與送出的標頭名稱（值遮罩）。看到 Google 前端的 `403 … Your client does not have permission to get URL /mcp` 時，代表請求在前端就被擋下、沒有到達 MCP 伺服器程式，先看診斷裡「這次實際經過 proxy」與連線位址。
-- **相容性**：舊版存在 `headers` 裡的 `Authorization` 照常使用，編輯時會顯示為「需要認證」已勾選、token 遮罩。伺服器模式（資料庫）與瀏覽器模式（IndexedDB）規則相同。
+- **Request format**: the same as the official MCP TypeScript SDK — HTTP/1.1 `POST`, `Content-Type: application/json`, `Accept: application/json, text/event-stream`, with `Content-Length` (no chunked encoding); `initialize` proposes protocol version `2025-11-25` and does **not** send `Mcp-Session-Id` / `MCP-Protocol-Version`; only later requests send the session and the negotiated version. The User-Agent is `Kite-Agent/<version> (MCP client)` (not httpx's default `python-httpx/x`).
+- **Protocol versions**: accepts server replies of `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`; any other version aborts the connection with a clear error.
+- **Redirects**: handled by Kite itself. 307 / 308 resend with the original method; an MCP POST that hits 301 / 302 / 303 is also **re-POSTed** to the new location rather than silently turned into a GET; every redirect target goes through the SSRF check. Only after a valid MCP response (JSON-RPC or SSE) is received do later requests switch to the final URL; a redirect to a 200 HTML page is reported as an error and not adopted.
+- **Connection security** (v2.4.4):
+  - **Cross-origin redirects are refused by default**: origin = scheme + host + port (`127.0.0.1` → `localhost` counts as a different origin; the only exception is an upgrade from `http:80` → `https:443` on the same host). The token and all custom headers are only sent to the original origin, and the message endpoint specified by a legacy SSE server must be same-origin too. Setting `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT=1` follows cross-origin redirects, but **never sends** `Authorization` or any custom header (e.g. `X-Api-Key`) to the new origin.
+  - **No environment proxy**: `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` are ignored by default (Python httpx reads these variables by default, while the Node MCP client does not; if your hosting platform sets them, Kite's MCP requests would be sent through the platform's proxy). If you really need a proxy, set `KITE_MCP_USE_ENV_PROXY=1`.
+  - **Pinned IP (against DNS rebinding)**: each connection resolves DNS only once, checks the resolved IP first (cloud metadata is always blocked; open browser mode also blocks private networks), then connects directly to that IP; the TLS SNI and the `Host` header still use the original host name, so certificate validation and virtual-host routing on Google front ends / CDNs are unaffected. The same applies to every redirect to a new host. (With `KITE_MCP_USE_ENV_PROXY=1`, the proxy resolves host names and the IP cannot be pinned.)
+- **Time limits**: each request is limited to `KITE_MCP_REQUEST_TIMEOUT_SEC` seconds (default 60; 0 = unlimited, Stop button only), and it also times out when SSE only sends keep-alives or the response id never matches; "Test connection" is limited to 30 seconds overall and never ties up a server thread.
+- **Streaming**: replies to `ping` sent by the server inside SSE; sends `notifications/cancelled` on Stop or timeout; if SSE drops before the response arrives and there is an event id, resumes with `GET` + `Last-Event-ID` (up to 5 times). JSON-RPC ids returned as strings (`"1"`) still match.
+- **Retries**: reconnects and retries once only when the server can't be reached / closed the connection, or the session expired (404); 401 / 403, JSON-RPC errors from the server, and timeouts are not retried.
+- **Tool list**: up to 50 pages; beyond that (or when the server returns the same cursor again) you get a "tool list truncated" notice; tools are cached for 5 minutes, up to 64 configurations (LRU).
+- **Auto type**: first initializes with POST (Streamable HTTP); only a 400 / 404 / 405 / 406 falls back to legacy SSE (GET). 401 / 403 and the like do not fall back. If both fail, the error message lists both attempts.
+- **Error messages and "Diagnostics"**: show the failing method, URL (query hidden) and status code; HTML error pages are converted to plain text. Below the Test connection result is an expandable "Diagnostics" section: for every HTTP round trip, the method, URL, HTTP version, status code, the address actually connected to, whether a proxy was used, which proxy environment variables were detected (names only), key response headers (`via`, `server`, `www-authenticate`…), and the names of the headers sent (values masked). If you see Google front end's `403 … Your client does not have permission to get URL /mcp`, the request was blocked at the front end and never reached the MCP server program; check "a proxy was actually used for this request" and the connection address in Diagnostics first.
+- **Compatibility**: an `Authorization` stored in `headers` by older versions still works; when editing it shows as "Requires authentication" ticked, with the token masked. Server mode (database) and browser mode (IndexedDB) follow the same rules.
 
-## 🤝 協作主控臺（多 agent 協作，v2.5）
+## 🤝 Collaboration console (multi-agent collaboration, v2.5)
 
-網址 `/console`（側欄左下 🤝）。把多個 agent 拉進同一個**群組**討論、互相 @點名、分工執行**任務**；成員可以是本機 agent、**同專案部署的其他 Kite 實例**、任何 **A2A** / **OpenAI 相容** / Webhook 端點，或用 Token 自行加入的**外部 agent**（Claude Code、Cursor、opencode、另一個 Kite… 透過 MCP 或 REST）。
+URL `/console` (🤝 at the bottom left of the sidebar). Bring several agents into one **room** to discuss, @mention each other, and split up **tasks**. Members can be local agents, **other Kite instances deployed from the same project**, any **A2A** / **OpenAI-compatible** / Webhook endpoint, or **external agents** that join on their own with a token (Claude Code, Cursor, opencode, another Kite… via MCP or REST).
 
-> 需要伺服器模式：Turso（`DATABASE_URL`）或本機 SQLite（`KITE_LOCAL_DB=1`，Docker / 自架請掛載 `DATA_DIR`），並設定 `KITE_PASSWORD`。瀏覽器模式下主控臺停用。
+> Requires server mode: Turso (`DATABASE_URL`) or local SQLite (`KITE_LOCAL_DB=1`; for Docker / self-hosting, mount `DATA_DIR`), plus `KITE_PASSWORD`. The console is disabled in browser mode.
 >
-> 升級不需要手動遷移：啟動時自動建立 `hub_peers`、`hub_rooms`、`hub_members`、`hub_messages`、`hub_tasks` 資料表（已存在則略過）。
+> Upgrading needs no manual migration: the `hub_peers`, `hub_rooms`, `hub_members`, `hub_messages` and `hub_tasks` tables are created automatically on startup (skipped if they already exist).
 
-### 群組聊天
+### Room chat
 
-| 發言模式 | 行為 |
+| Speaking mode | Behavior |
 |---|---|
-| 點名制 `mention`（預設） | `@名稱` 才回覆，`@all` / `@所有人` 全部回覆；群組只有一個 agent 時自動回覆 |
-| 輪流發言 `roundrobin` | 每則訊息所有 agent 依序發言，後面的看得到前面的回覆 |
-| 平行回答 `parallel` | 所有 agent 同時各自回答 |
-| 主持人 `moderated` | 主持人（本機 agent）每輪決定下一位發言者，直到它判斷 END |
+| Mention `mention` (default) | Agents reply only when `@name`d; `@all` / `@所有人` makes everyone reply; a room with only one agent replies automatically |
+| Round robin `roundrobin` | For every message, all agents speak in turn, and later ones see earlier replies |
+| Parallel `parallel` | All agents answer independently at the same time |
+| Moderated `moderated` | The moderator (a local agent) picks the next speaker each round until it decides END |
 
-- 所有模式下，agent 回覆中的 `@名稱` 會讓被點名者接著發言，形成 agent 之間的對話；**每則訊息最多 N 則 agent 發言**（群組設定 `max_turns`，預設 6）防止無止盡互相點名。agent 沒有要補充時回 `[PASS]`，不會顯示。
-- 每位成員可設定「角色 / 職責」（加到它的提示中）；本機成員可設定群組中的權限模式。智能模式的高風險操作會在主控臺即時跳出核准卡片。
-- 本機成員看得到群組最近的訊息（`KITE_HUB_CONTEXT_MSGS`），共用一個工作區資料夾：`/專案/協作/<群組>·<id>`。
-- 正在發言的 agent 會即時串流顯示（文字、工具呼叫）；■ 停止會中斷目前發言並清空排隊。
+- In every mode, an `@name` in an agent's reply makes the named agent speak next, creating agent-to-agent conversation; **each message allows at most N agent turns** (room setting `max_turns`, default 6) to prevent endless mutual mentions. An agent with nothing to add replies `[PASS]`, which is not shown.
+- Each member can have a "role / responsibilities" (added to its prompt); local members can have a permission mode within the room. High-risk operations in Smart mode pop up approval cards live in the console.
+- Local members see the room's recent messages (`KITE_HUB_CONTEXT_MSGS`) and share one workspace folder: `/專案/協作/<room>·<id>` (`協作` = "collaboration").
+- The agent currently speaking streams live (text, tool calls); ■ Stop interrupts the current turn and clears the queue.
 
-### 任務分派
+### Task assignment
 
-- 在「📋 任務」建立任務並指派給成員：指派給 agent 的任務會**自動執行**，完成後結果貼回群組；可設定前置任務（`depends_on`），前置完成才開始、前置失敗則連帶失敗；可取消 / 重試 / 手動完成。
-- 不指派 = **開放任務**，外部 agent 可以認領（claim）並回報（complete）。
-- 🎯 **目標拆解**：協調者（本機 agent）把目標拆成 2–8 個子任務、依成員專長指派並排好先後順序，全部完成後由協調者彙整成最終成果貼到群組。
-- 同時執行的任務數上限 `KITE_HUB_TASK_WORKERS`（預設 4）。伺服器重新啟動時執行中的任務會標為失敗，可重試。
+- Create tasks in "📋 Tasks" and assign them to members: tasks assigned to an agent **run automatically**, and results are posted back to the room when done; you can set prerequisite tasks (`depends_on`), which must finish first (if a prerequisite fails, dependents fail too); tasks can be cancelled / retried / completed manually.
+- Unassigned = **open task**, which external agents can claim and report back on (complete).
+- 🎯 **Goal breakdown**: a coordinator (a local agent) splits a goal into 2–8 subtasks, assigns them by member expertise in the right order, and once all are done, compiles the final result and posts it to the room.
+- The number of concurrently running tasks is capped by `KITE_HUB_TASK_WORKERS` (default 4). Tasks running when the server restarts are marked failed and can be retried.
 
-### agent 也會協作（hub_* 工具）
+### Agents collaborate too (hub_* tools)
 
-伺服器模式下 agent 多了 5 個工具（一般對話也能用，預設代理「助手」「程式開發」「研究分析」「規劃助理」已啟用）：
+In server mode agents get 5 more tools (also usable in ordinary chats; enabled on the preset agents Assistant, Coder, Researcher and Planner):
 
-| 工具 | 說明 |
+| Tool | Description |
 |---|---|
-| `hub_agents` | 列出可合作的對象：本機 agent、連線（`agent@連線`）、群組與成員 |
-| `hub_ask` | 把問題交給另一個 agent（本機 / 群組成員 / 其他實例）並等它回覆 |
-| `hub_post` | 在群組發言（可 @點名） |
-| `hub_create_task` | 建立並指派任務，`wait=true` 等結果 |
-| `hub_tasks` | 查看任務與結果 |
+| `hub_agents` | Lists who can be worked with: local agents, peers (`agent@peer`), rooms and members |
+| `hub_ask` | Hands a question to another agent (local / room member / another instance) and waits for its reply |
+| `hub_post` | Posts in a room (with @mentions) |
+| `hub_create_task` | Creates and assigns a task; `wait=true` waits for the result |
+| `hub_tasks` | Shows tasks and results |
 
-呼叫鏈有層數上限（`KITE_HUB_MAX_DEPTH`，預設 3，跨實例也會傳遞），避免 A 問 B、B 又問 A 的無限迴圈。
+Call chains have a depth limit (`KITE_HUB_MAX_DEPTH`, default 3, also propagated across instances) to avoid infinite loops where A asks B and B asks A.
 
-### 連接同專案部署的其他實例
+### Connecting other instances deployed from the same project
 
-以「A 連 B」為例（A 呼叫 B 的 agent）：
+Taking "A connects to B" as an example (A calls B's agents):
 
-1. **只有被連的 B** 需要設定 `KITE_HUB_TOKEN`（互連密鑰）；A 不用設。建議兩邊都設 `KITE_HUB_NAME`（顯示名稱）。
-2. 在 A 的主控臺左下「連線 ＋」：類型選「Kite 實例」，網址填 B 的網址、Token 填 **B 的** `KITE_HUB_TOKEN` → 測試連線會列出 B 的 agent。
-3. 在群組「成員」加入「某 agent @ B」，或直接在對話中讓 agent 用 `hub_ask`（`程式開發@B`）。
+1. **Only B, the one being connected to,** needs `KITE_HUB_TOKEN` (the interconnect secret); A doesn't. Setting `KITE_HUB_NAME` (display name) on both is recommended.
+2. In A's console, bottom left "Peers ＋": choose type "Kite instance", enter B's URL and **B's** `KITE_HUB_TOKEN` as the token → Test connection lists B's agents.
+3. Add "some agent @ B" under the room's "Members", or let an agent use `hub_ask` directly in a chat (`Coder@B`).
 
-要雙向互連（B 也能呼叫 A），A 也要設定自己的 `KITE_HUB_TOKEN`，並在 B 新增指向 A 的連線。兩台的值建議不同，任一台的密鑰外洩不會波及另一台。
+For two-way interconnection (B can also call A), A must also set its own `KITE_HUB_TOKEN`, and B needs a peer pointing at A. Using different values on the two is recommended, so a leaked secret on one doesn't affect the other.
 
-B 被呼叫時以 `KITE_HUB_INBOUND_MODE`（預設 smart）執行；因為沒有人能即時核准，**智能模式的高風險操作一律自動拒絕**。`KITE_HUB_AGENTS` 可限制哪些 agent 能被遠端呼叫。呼叫採「建立工作 + 長輪詢」（`/api/hub/v1/invoke` → `/api/hub/v1/jobs/{id}?wait=20`），長任務不會被反向代理逾時切斷。
+When called, B runs with `KITE_HUB_INBOUND_MODE` (default smart); since nobody can approve in real time, **high-risk operations in Smart mode are always denied automatically**. `KITE_HUB_AGENTS` can restrict which agents may be called remotely. Calls use "create job + long poll" (`/api/hub/v1/invoke` → `/api/hub/v1/jobs/{id}?wait=20`), so long tasks aren't cut off by reverse-proxy timeouts.
 
-`docker-compose.yml` 附了兩個實例互連的範例（`kite-b` 服務，預設註解）。
+`docker-compose.yml` includes an example of two interconnected instances (the `kite-b` service, commented out by default).
 
-### 讓外部 agent 加入
+### Letting external agents join
 
-`/mcp/hub`、`/api/hub/v1/room`、`/a2a` 都是**你這台 Kite 提供的服務**，外部 agent 是用戶端。流程：
+`/mcp/hub`, `/api/hub/v1/room` and `/a2a` are all **services provided by your Kite instance**; the external agent is the client. The flow:
 
-1. 你在群組「成員」加入「外部 agent」，系統產生**成員 Token** 與 MCP 設定（Token 只顯示這一次）。
-2. 你把網址與 Token 交給對方；對方把 `<你的網址>/mcp/hub` 加成遠端 MCP（或呼叫 REST）。
-3. 成員 Token 只能存取這一個群組；不需要設定 `KITE_HUB_TOKEN`。要撤銷就從群組移除該成員，或重新產生 Token（舊的立即失效）。
+1. Under the room's "Members", add an "External agent"; the system generates a **member token** and an MCP config (the token is shown only this once).
+2. You give the URL and token to the other party; they add `<your URL>/mcp/hub` as a remote MCP server (or call REST).
+3. A member token can only access that one room; `KITE_HUB_TOKEN` is not needed. To revoke, remove the member from the room, or regenerate the token (the old one stops working immediately).
 
-> 在反向代理、自訂網域或 Docker 埠對應後面時，請設定 `KITE_PUBLIC_URL`（例如 `https://kite.example.com`），否則產生的 MCP / REST / A2A 連結可能是內部網址。
+> Behind a reverse proxy, a custom domain or Docker port mapping, set `KITE_PUBLIC_URL` (e.g. `https://kite.example.com`); otherwise the generated MCP / REST / A2A links may use an internal address.
 
-| 方式 | 怎麼接 |
+| Method | How to connect |
 |---|---|
-| **MCP**（推薦） | 成員 → 加入「外部 agent」，複製產生的 Token 與 MCP 設定。端點 `/mcp/hub`（Streamable HTTP、JSON 回應），標頭 `Authorization: Bearer <成員 Token>`。工具：`hub_room_info`、`hub_read_messages`（`after` + `wait` 長輪詢）、`hub_post_message`、`hub_list_tasks`、`hub_create_task`、`hub_claim_task`、`hub_complete_task`。Claude Code：`claude mcp add --transport http kite-hub <網址>/mcp/hub --header "Authorization: Bearer <Token>"`。另一個 Kite 也可以把它加成遠端 MCP。|
-| **REST** | `GET /api/hub/v1/room`、`GET /api/hub/v1/room/messages?after=&wait=&only_mentions=`、`POST /api/hub/v1/room/messages`、`GET/POST /api/hub/v1/room/tasks`、`POST /api/hub/v1/room/tasks/{id}/claim`、`/complete`（同一個成員 Token）。外部成員可設定被點名時通知的 webhook（`notify_url`）。|
-| **A2A** | 本實例是 A2A server：`/.well-known/agent-card.json`、JSON-RPC `/a2a`（`message/send`、`tasks/get`、`tasks/cancel`，`metadata.agent` 指定 agent），Bearer `KITE_HUB_TOKEN`。也可以把別人的 A2A agent 加成「連線」。|
-| **OpenAI 相容 / Webhook** | 把任何 Chat Completions 端點或自己的 HTTP 服務加成「連線」，就能當群組成員（POST `{message, instructions, sender, room}`，回 `{"reply": "..."}`）。|
+| **MCP** (recommended) | Members → add "External agent", copy the generated token and MCP config. Endpoint `/mcp/hub` (Streamable HTTP, JSON responses), header `Authorization: Bearer <member token>`. Tools: `hub_room_info`, `hub_read_messages` (`after` + `wait` long polling), `hub_post_message`, `hub_list_tasks`, `hub_create_task`, `hub_claim_task`, `hub_complete_task`. Claude Code: `claude mcp add --transport http kite-hub <URL>/mcp/hub --header "Authorization: Bearer <Token>"`. Another Kite can also add it as a remote MCP server. It also serves skills through the MCP Skills extension (see below). |
+| **REST** | `GET /api/hub/v1/room`, `GET /api/hub/v1/room/messages?after=&wait=&only_mentions=`, `POST /api/hub/v1/room/messages`, `GET/POST /api/hub/v1/room/tasks`, `POST /api/hub/v1/room/tasks/{id}/claim`, `/complete` (same member token). External members can set a webhook to be notified when mentioned (`notify_url`). |
+| **A2A** | This instance is an A2A server: `/.well-known/agent-card.json`, JSON-RPC `/a2a` (`message/send`, `tasks/get`, `tasks/cancel`; `metadata.agent` selects the agent), Bearer `KITE_HUB_TOKEN`. Other people's A2A agents can also be added as "peers". |
+| **OpenAI-compatible / Webhook** | Add any Chat Completions endpoint or your own HTTP service as a "peer" and it can be a room member (POST `{message, instructions, sender, room}`, reply `{"reply": "..."}`). |
 
-以 `KITE_HUB_TOKEN` 呼叫 `/mcp/hub` 會得到實例層級工具（`hub_list_agents`、`hub_ask_agent`、`hub_list_rooms`，以及帶 `room_id` 的群組工具）。
+Calling `/mcp/hub` with `KITE_HUB_TOKEN` gives instance-level tools (`hub_list_agents`, `hub_ask_agent`, `hub_list_rooms`, plus the room tools with a `room_id`).
 
-成員 Token 只在建立時顯示一次，資料庫只存雜湊；連線的 Token 在 API 回應中一律遮罩。
+Member tokens are shown only once at creation, and the database stores only a hash; peer tokens are always masked in API responses.
 
-**權限邊界**：被呼叫者的權限不會高於呼叫者——agent 用 `hub_ask` / `hub_create_task` / `hub_post` 觸發的執行以自己的權限模式為上限；外部 agent（成員 Token / 實例 Token）觸發的發言鏈與建立的任務以 `KITE_HUB_INBOUND_MODE` 為上限，且任務只能指派給群組成員（不能借群組呼叫任意本機 agent 或連線）。
+### MCP Skills extension (`/mcp/hub`)
 
-## 快速開始（本機）
+`/mcp/hub` implements the [MCP Skills extension](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) (Beta), so external agents can fetch this Kite instance's skills directly over MCP:
+
+- `initialize` declares the capability `resources` and the extension `io.modelcontextprotocol/skills` (`directoryRead: true`).
+- Implemented methods: `skills/list`, `skills/get`, `resources/list`, `resources/read`, `resources/directory/read`, `server/discover`.
+- Each enabled skill is served as `skill://<name>/SKILL.md` together with its supporting files; every resource carries a sha256 digest and its size.
+- `SKILL.md` is rebuilt from the stored name / description / body, so the frontmatter in the listing always matches the file content.
+- Only skills whose name follows the Agent Skills naming rule (lowercase a-z, 0-9, hyphens, max 64 characters) and that have a description are served; disabled skills are hidden.
+- Available to member tokens and the instance token (`KITE_HUB_TOKEN`).
+- Set `KITE_HUB_SKILLS=off` to stop serving skills over `/mcp/hub` (on by default).
+
+**Permission boundary**: a callee never gets more permission than its caller — runs triggered by an agent via `hub_ask` / `hub_create_task` / `hub_post` are capped at that agent's own permission mode; speaking chains and tasks triggered by external agents (member token / instance token) are capped at `KITE_HUB_INBOUND_MODE`, and tasks can only be assigned to room members (the room can't be used to call arbitrary local agents or peers).
+
+## Quick start (local)
 
 ```bash
 pip install -r requirements.txt
-python web.py                          # http://localhost:8000（瀏覽器模式）
+python web.py                          # http://localhost:8000 (browser mode)
 ```
 
-打開網頁 → 左下角 **⚙️** → 「模型供應商」：
+Open the page → **⚙️** at the bottom left → "Model providers":
 
-1. **＋ 新增供應商** → 名稱、API 位址（如 `https://api.openai.com/v1`）、API Key
-2. **🧪 測試連線**
-3. **📥 拉取模型** → 篩選 → 點一個模型 **設為預設**
+1. **＋ Add provider** → name, API base URL (e.g. `https://api.openai.com/v1`), API key
+2. **🧪 Test connection**
+3. **📥 Fetch models** → filter → click a model and **Set as default**
 
-要在瀏覽器模式使用檔案 / shell / python 工具，啟動時加上密碼：
+To use the file / shell / python tools in browser mode, start with a password:
 
 ```bash
-KITE_PASSWORD=隨便一個密碼 python web.py
+KITE_PASSWORD=any-password-you-like python web.py
 ```
 
-連本機 Ollama（`http://localhost:11434/v1`）時：有設密碼就能直接用；沒設密碼請加 `KITE_ALLOW_PRIVATE_URLS=1`。
+For a local Ollama (`http://localhost:11434/v1`): with a password set it works directly; without one, add `KITE_ALLOW_PRIVATE_URLS=1`.
 
-跑測試（不需金鑰、不連任何外部服務；LLM 與 MCP 使用本機假伺服器）：
+Run the tests (no keys needed, no external services; the LLM and MCP use local fake servers):
 
 ```bash
 python test_smoke.py
 ```
 
-## 部署（Pxxl / 翼龍面板 / Docker）
+## Deployment (Pxxl / Pterodactyl panel / Docker)
 
-- **Pxxl（Python buildpack）**：啟動指令 `python web.py`，埠號用 `PORT` 環境變數。建議用伺服器模式：
+- **Pxxl (Python buildpack)**: start command `python web.py`, port from the `PORT` environment variable. Server mode is recommended:
   ```
   DATABASE_URL=https://<db>.turso.io
   TURSO_AUTH_TOKEN=<token>
-  KITE_PASSWORD=<密碼>
+  KITE_PASSWORD=<password>
   ```
-  或只設 `KITE_PASSWORD`（瀏覽器模式，伺服器不存資料）。
-- **Docker**：`docker compose up -d --build`，只映射一個埠（如 `8000:8000`），可掛 `./data:/data`。
-- **健康檢查**：`GET /api/health`（不需密碼，回 200 JSON）。
+  Or set only `KITE_PASSWORD` (browser mode; the server stores no data).
+- **Docker**: `docker compose up -d --build`, map just one port (e.g. `8000:8000`), optionally mount `./data:/data`.
+- **Health check**: `GET /api/health` (no password, returns 200 JSON).
 
-## 環境變數
+## Environment variables
 
-| 變數 | 預設 | 說明 |
+| Variable | Default | Description |
 |---|---|---|
-| `PORT` / `HOST` | `8000` / `0.0.0.0` | 監聽埠與位址 |
-| `DATABASE_URL` / `TURSO_AUTH_TOKEN` | 空 | 設定＝伺服器模式（Turso HTTP API，不需 libsql） |
-| `KITE_PASSWORD` | 空 | 登入密碼（伺服器模式必填；只有密碼、無使用者名稱，登入後 Cookie 保持 30 天） |
-| `KITE_DISABLE_SHELL` | 空 | `1` = 停用 `run_shell`、`run_python` |
-| `KITE_DISABLE_TOOLS` | 空 | 逗號分隔的工具名稱（可用萬用字元）全部停用 |
-| `KITE_ALLOW_PRIVATE_URLS` | 空 | `1` = 開放式瀏覽器模式也允許 LLM / MCP 連私有網段 |
-| `KITE_MCP_REQUEST_TIMEOUT_SEC` | `60` | 每個 MCP 請求的總時間上限（秒）；`0` = 不限 |
-| `KITE_MCP_USE_ENV_PROXY` | 空 | `1` = MCP 連線使用 `HTTP(S)_PROXY` / `ALL_PROXY` 環境變數（預設直連） |
-| `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT` | 空 | `1` = 跟隨跨來源轉址，但不對新來源送 Token / 自訂標頭（預設拒絕） |
-| `KITE_CONTEXT_CHARS` | `120000` | 上下文字元預算，超過就摘要 |
-| `KITE_LLM_RETRIES` / `KITE_LLM_RETRY_DELAY` | `3` / `1` | LLM 重試次數 / 起始等待秒數 |
-| `KITE_SUBAGENT_DEPTH` | `2` | 子代理最大層數 |
-| `KITE_TOOL_WORKERS` | `8` | 平行工具數量上限 |
-| `KITE_TOOL_OUTPUT_CHARS` | `20000` | 工具結果字數上限 |
-| `KITE_UPLOAD_MAX_MB` | `50` | 上傳大小上限 |
-| `KITE_DOWNLOAD_MAX_MB` | `50` | `download_file` 下載大小上限 |
-| `KITE_ZIP_MAX_MB` | `200` | `zip_files` / `unzip_file` / 資料夾「下載為 ZIP」的內容總大小上限（解壓縮以實際解出的位元組計算） |
-| `KITE_ZIP_MAX_FILES` | `20000` | 同上，檔案數量上限 |
-| `KITE_PREVIEW_MAX_MB` | `2` | 線上預覽讀取的文字上限（超過只顯示前段並提示，不能線上編輯） |
-| `KITE_EDIT_MAX_MB` | `2` | 線上編輯 / 儲存的檔案大小上限 |
-| `KITE_WORKSPACE_TTL_HOURS` | `24` | 瀏覽器模式暫存工作區保留時數 |
-| `KITE_SSE_KEEPALIVE_SEC` | `15` | SSE 閒置時送 keepalive 註解的間隔（秒）；代理閒置逾時很短時可調小 |
-| `KITE_ORPHAN_APPROVAL_SEC` | `600` | 卡在等待核准、且這麼多秒沒有任何用戶端連著 → 視為拒絕並停止 |
-| `KITE_CANCEL_ON_DISCONNECT` | 空 | `1` = 舊行為：最後一個 SSE 連線中斷就停止執行（不建議，會讓續傳失效） |
-| `DATA_DIR` | `./data` | 伺服器模式工作區、`data/skills` 資料夾（`KITE_LOCAL_DB=1` 時資料庫也在這裡：`local.db`） |
-| `KITE_LOCAL_DB` | 空 | `1` = 不用 Turso，用本機 SQLite 的伺服器模式（需設 `KITE_PASSWORD`、掛載持久磁碟） |
-| `KITE_HUB_TOKEN` | 空 | 協作互連密鑰：其他實例 / A2A / 實例層級 MCP 用 `Bearer` 呼叫本實例；空 = 不接受 |
-| `KITE_HUB_NAME` | `Kite` | 本實例在協作中的顯示名稱 |
-| `KITE_PUBLIC_URL` | 空 | 對外網址（產生 MCP / A2A 連結用；預設依請求標頭推算） |
-| `KITE_HUB_INBOUND_MODE` | `smart` | 被遠端呼叫時的權限模式（smart 的高風險操作自動拒絕） |
-| `KITE_HUB_AGENTS` | 空 | 允許遠端呼叫的 agent（id 或名稱，逗號分隔；空 = 全部） |
-| `KITE_HUB_DEFAULT_AGENT` | `builtin` | 遠端沒指定 agent 時使用 |
-| `KITE_HUB_MAX_DEPTH` | `3` | 協作呼叫鏈層數上限（跨實例傳遞） |
-| `KITE_HUB_MAX_TURNS` | `6` | 新群組預設「每則訊息最多 agent 發言數」 |
-| `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | 群組發言時帶給 agent 的最近訊息數 / 字元上限 |
-| `KITE_HUB_TASK_WORKERS` | `4` | 同時執行的任務數 |
-| `KITE_HUB_PEER_TIMEOUT_SEC` | `60` | 呼叫其他實例的單次 HTTP 逾時（長任務以輪詢等待，不受此限） |
-| `CORS_ORIGIN` | 空 | 跨來源 CORS（通常不需要） |
+| `PORT` / `HOST` | `8000` / `0.0.0.0` | Listening port and address |
+| `DATABASE_URL` / `TURSO_AUTH_TOKEN` | empty | Set = server mode (Turso HTTP API, no libsql needed) |
+| `KITE_PASSWORD` | empty | Login password (required in server mode; password only, no username; the login cookie lasts 30 days) |
+| `KITE_DISABLE_SHELL` | empty | `1` = disable `run_shell`, `run_python` |
+| `KITE_DISABLE_TOOLS` | empty | Comma-separated tool names (wildcards allowed), all disabled |
+| `KITE_ALLOW_PRIVATE_URLS` | empty | `1` = let LLM / MCP connect to private networks even in open browser mode |
+| `KITE_MCP_REQUEST_TIMEOUT_SEC` | `60` | Overall time limit for each MCP request (seconds); `0` = unlimited |
+| `KITE_MCP_USE_ENV_PROXY` | empty | `1` = MCP connections use the `HTTP(S)_PROXY` / `ALL_PROXY` environment variables (direct connection by default) |
+| `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT` | empty | `1` = follow cross-origin redirects, without sending the token / custom headers to the new origin (refused by default) |
+| `KITE_CONTEXT_CHARS` | `120000` | Context character budget; summarizes beyond it |
+| `KITE_LLM_RETRIES` / `KITE_LLM_RETRY_DELAY` | `3` / `1` | LLM retry count / initial wait in seconds |
+| `KITE_SUBAGENT_DEPTH` | `2` | Maximum subagent depth |
+| `KITE_TOOL_WORKERS` | `8` | Maximum number of parallel tools |
+| `KITE_TOOL_OUTPUT_CHARS` | `20000` | Tool result character limit |
+| `KITE_UPLOAD_MAX_MB` | `50` | Upload size limit |
+| `KITE_DOWNLOAD_MAX_MB` | `50` | `download_file` size limit |
+| `KITE_ZIP_MAX_MB` | `200` | Total content size limit for `zip_files` / `unzip_file` / folder "Download as ZIP" (extraction counts bytes actually extracted) |
+| `KITE_ZIP_MAX_FILES` | `20000` | Same as above, file count limit |
+| `KITE_PREVIEW_MAX_MB` | `2` | Text read limit for online preview (beyond it only the beginning is shown with a notice, and online editing is unavailable) |
+| `KITE_EDIT_MAX_MB` | `2` | File size limit for online editing / saving |
+| `KITE_WORKSPACE_TTL_HOURS` | `24` | How long browser-mode temporary workspaces are kept (hours) |
+| `KITE_SSE_KEEPALIVE_SEC` | `15` | Interval (seconds) for keepalive comments on idle SSE; lower it if your proxy's idle timeout is short |
+| `KITE_ORPHAN_APPROVAL_SEC` | `600` | Stuck waiting for approval with no client connected for this many seconds → treated as denied and stopped |
+| `KITE_CANCEL_ON_DISCONNECT` | empty | `1` = old behavior: stop the run when the last SSE connection drops (not recommended, breaks resume) |
+| `DATA_DIR` | `./data` | Server-mode workspace and `data/skills` folder (with `KITE_LOCAL_DB=1` the database lives here too: `local.db`) |
+| `KITE_LOCAL_DB` | empty | `1` = server mode using local SQLite instead of Turso (requires `KITE_PASSWORD` and a persistent mounted disk) |
+| `KITE_HUB_TOKEN` | empty | Collaboration interconnect secret: other instances / A2A / instance-level MCP call this instance with `Bearer`; empty = not accepted |
+| `KITE_HUB_NAME` | `Kite` | This instance's display name in collaboration |
+| `KITE_PUBLIC_URL` | empty | Public URL (used to generate MCP / A2A links; derived from request headers by default) |
+| `KITE_HUB_INBOUND_MODE` | `smart` | Permission mode when called remotely (high-risk operations in smart are denied automatically) |
+| `KITE_HUB_AGENTS` | empty | Agents that may be called remotely (ids or names, comma-separated; empty = all) |
+| `KITE_HUB_DEFAULT_AGENT` | `builtin` | Used when a remote caller doesn't specify an agent |
+| `KITE_HUB_MAX_DEPTH` | `3` | Collaboration call-chain depth limit (propagated across instances) |
+| `KITE_HUB_MAX_TURNS` | `6` | Default "max agent turns per message" for new rooms |
+| `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | Number of recent messages / character limit given to an agent when it speaks in a room |
+| `KITE_HUB_TASK_WORKERS` | `4` | Number of tasks run concurrently |
+| `KITE_HUB_SKILLS` | on | `off` = don't serve skills over `/mcp/hub` (MCP Skills extension) |
+| `KITE_HUB_PEER_TIMEOUT_SEC` | `60` | Per-HTTP-call timeout when calling other instances (long tasks wait by polling and aren't bound by this) |
+| `CORS_ORIGIN` | empty | Cross-origin CORS (usually not needed) |
 
-## API 摘要
+## API summary
 
-| Method | Path | 模式 | 說明 |
+| Method | Path | Mode | Description |
 |---|---|---|---|
-| GET | `/api/health` | 兩者 | 健康檢查（不需密碼）：模式、是否有密碼、LLM 狀態 |
-| GET | `/api/mode` | 兩者 | 模式、停用的工具、預設 agent 範本 |
-| GET | `/api/tools` | 兩者 | 內建工具清單與可用狀態 |
-| POST | `/api/chat` | 兩者 | 發訊息 → **SSE 串流**（見下） |
-| POST | `/api/runs/{run_id}/cancel` | 兩者 | 停止執行（中斷 LLM、殺掉子行程、中斷 MCP；等待中的核准視為拒絕） |
-| GET | `/api/runs/{run_id}/events` | 兩者 | 續傳：`?after=<seq>` 或 `Last-Event-ID` 之後的事件。預設 SSE 直到結束；`?format=json&wait=秒` = 長輪詢，回 `{"events": [{"seq", "event"}], "next", "done"}`；紀錄不存在 / 已過期 → `404` |
-| POST | `/api/runs/{run_id}/approve` | 兩者 | 回覆智能模式的核准卡片（見下） |
-| POST | `/api/llm/models`、`/api/llm/test` | 兩者 | 用請求帶來的 base_url / api_key 拉取模型、測試連線 |
-| GET/POST | `/api/agents`、PATCH/DELETE `/api/agents/{id}` | 伺服器 | Agents（含 `enabled_tools`，`null`＝全部；`default_permission_mode`：`readonly` / `smart` / `root`） |
-| GET/POST | `/api/sessions`、DELETE `/api/sessions/{id}` | 伺服器 | 對話（列表含 `permission_mode`） |
-| PATCH | `/api/sessions/{id}` | 伺服器 | 改標題、`permission_mode`、`model` + `provider_id`（`model: ""` = 改回跟隨預設）；`clear_permission_allow: true` 清除「本對話都允許」清單 |
-| GET | `/api/sessions/{id}/history`、`/state`、`/messages` | 伺服器 | OpenAI 格式歷史（另含 `model` 與執行中任務 `active_run: {run_id, resume_after}`）、待辦與摘要、舊版顯示格式 |
-| GET/POST | `/api/providers`、PATCH/DELETE `/api/providers/{id}` | 伺服器 | 供應商（金鑰一律遮罩；PATCH 金鑰留空＝保留，`clear_api_key`＝清除） |
-| POST | `/api/providers/{id}/models`、`/test` | 伺服器 | 拉取模型、測試連線 |
-| GET/PUT | `/api/default` | 伺服器 | 預設供應商 + 模型 |
-| GET | `/api/skills` | 兩者 | 我的 skills（伺服器模式）＋資料夾內建 skills |
-| POST | `/api/skills`、`/api/skills/upload`、`/api/skills/parse` | 兩者 | 新增 / 上傳 .md、.zip / 只解析（瀏覽器模式只解析回傳，不保存） |
-| GET/PATCH/DELETE | `/api/skills/{name}` | 伺服器 | 讀取、編輯（可改名）、啟用 / 停用、刪除 |
-| GET | `/api/skills/builtin/{name}` | 兩者 | 讀取資料夾內建 skill |
-| GET/POST | `/api/mcp`、PATCH/DELETE `/api/mcp/{id}` | 伺服器 | 遠端 MCP 伺服器（`name` / `url` / `transport` / `auth` / `auth_token` / `headers` / `clear_headers` / `trust_readonly_hints`；標頭與 token 遮罩；PATCH 的 token、標頭留空＝保留） |
-| POST | `/api/mcp/test`、`/api/mcp/{id}/test` | 兩者 / 伺服器 | 測試連線並列出工具（`/api/mcp/test` 帶 `id` 時，留空的 token / 標頭沿用已存的值）；成功或失敗都附 `diagnostics`，工具清單被截斷時有 `truncated` / `warning` |
-| GET/POST | `/api/memories`、DELETE `/api/memories/{id}` | 伺服器 | 長期記憶（`?q=` 搜尋） |
-| GET | `/api/files?dir=<資料夾>` | 需工作區 | 只列出一層：`dirs`、`files`；`dir=`（空字串）＝根目錄，另回傳 `root_files`（根目錄舊檔）。不帶 `dir` 則回傳全部檔案的扁平清單（相容舊版）。瀏覽器模式加 `client_id` |
-| POST | `/api/files/upload` | 需工作區 | 上傳（multipart：`files`、`client_id`、`session_id` + `session_title`＝存到該對話資料夾，或 `dir`）；目的地是根目錄 → `400` |
-| POST | `/api/files/mkdir` | 需工作區 | 建立資料夾：`{"path", "client_id"}` |
-| POST | `/api/files/conversation-dir` | 需工作區 | 取得（必要時建立）對話資料夾：`{"session_id", "title", "client_id"}` → `{"path"}` |
-| GET/DELETE | `/api/files/{path}` | 需工作區 | 下載（一律 `attachment`）/ 刪除 |
-| GET | `/api/files/{path}?zip=1` | 需工作區 | 把資料夾（或檔案）打包成 `.zip` 下載（`attachment`、`nosniff`），超過 `KITE_ZIP_MAX_MB` / `KITE_ZIP_MAX_FILES` → `413`。瀏覽器模式加 `client_id`（v2.4.3） |
-| GET | `/api/files/{path}?view=1` | 需工作區 | 預覽 / 編輯用 JSON：`kind`、`text`、`etag`、`editable`、`truncated`、`eol`、`bom`、`inline_url` |
-| GET | `/api/files/{path}?inline=1` | 需工作區 | 安全的內嵌預覽（圖片 / PDF / 音訊 / 視訊用原 MIME，其他文字一律 `text/plain`，支援 Range） |
-| PUT | `/api/files/{path}` | 需工作區 | 儲存文字檔：`{"content", "etag", "overwrite", "eol", "bom", "client_id"}`；`etag` 不符 → `409`（回傳目前 `etag`），`etag` 留空＝建立新檔（已存在 → `409`；在根目錄建立新檔 → `400`，根目錄舊檔仍可儲存），也接受 `If-Match` |
-| PATCH | `/api/files/{path}` | 需工作區 | 重新命名 / 移動檔案或資料夾：`{"to", "client_id"}`；目標已存在 → `409`；把檔案移到根目錄 → `400` |
+| GET | `/api/health` | Both | Health check (no password): mode, whether a password is set, LLM status |
+| GET | `/api/mode` | Both | Mode, disabled tools, default agent templates |
+| GET | `/api/tools` | Both | Built-in tool list and availability |
+| POST | `/api/chat` | Both | Send a message → **SSE stream** (see below) |
+| POST | `/api/runs/{run_id}/cancel` | Both | Stop a run (interrupts the LLM, kills child processes, interrupts MCP; pending approvals count as denied) |
+| GET | `/api/runs/{run_id}/events` | Both | Resume: events after `?after=<seq>` or `Last-Event-ID`. SSE until the end by default; `?format=json&wait=seconds` = long polling, returns `{"events": [{"seq", "event"}], "next", "done"}`; log missing / expired → `404` |
+| POST | `/api/runs/{run_id}/approve` | Both | Answer a Smart-mode approval card (see below) |
+| POST | `/api/llm/models`, `/api/llm/test` | Both | Fetch models / test the connection using the base_url / api_key in the request |
+| GET/POST | `/api/agents`, PATCH/DELETE `/api/agents/{id}` | Server | Agents (including `enabled_tools`, `null` = all; `default_permission_mode`: `readonly` / `smart` / `root`) |
+| GET/POST | `/api/sessions`, DELETE `/api/sessions/{id}` | Server | Chats (list includes `permission_mode`) |
+| PATCH | `/api/sessions/{id}` | Server | Change title, `permission_mode`, `model` + `provider_id` (`model: ""` = back to following the default); `clear_permission_allow: true` clears the "allow for this chat" list |
+| GET | `/api/sessions/{id}/history`, `/state`, `/messages` | Server | OpenAI-format history (also includes `model` and the running task `active_run: {run_id, resume_after}`), to-dos and summary, legacy display format |
+| GET/POST | `/api/providers`, PATCH/DELETE `/api/providers/{id}` | Server | Providers (keys always masked; PATCH with an empty key = keep, `clear_api_key` = clear) |
+| POST | `/api/providers/{id}/models`, `/test` | Server | Fetch models, test connection |
+| GET/PUT | `/api/default` | Server | Default provider + model |
+| GET | `/api/skills` | Both | My skills (server mode) + built-in folder skills |
+| POST | `/api/skills`, `/api/skills/upload`, `/api/skills/parse` | Both | Create / upload .md, .zip / parse only (browser mode only parses and returns, doesn't save) |
+| GET/PATCH/DELETE | `/api/skills/{name}` | Server | Read, edit (including rename), enable / disable, delete |
+| GET | `/api/skills/builtin/{name}` | Both | Read a built-in folder skill |
+| GET/POST | `/api/mcp`, PATCH/DELETE `/api/mcp/{id}` | Server | Remote MCP servers (`name` / `url` / `transport` / `auth` / `auth_token` / `headers` / `clear_headers` / `trust_readonly_hints`; headers and token masked; empty token / headers in PATCH = keep) |
+| POST | `/api/mcp/test`, `/api/mcp/{id}/test` | Both / Server | Test the connection and list tools (when `/api/mcp/test` includes an `id`, empty token / headers reuse the stored values); `diagnostics` attached on success or failure, `truncated` / `warning` when the tool list was truncated |
+| GET/POST | `/api/memories`, DELETE `/api/memories/{id}` | Server | Long-term memory (`?q=` search) |
+| GET | `/api/files?dir=<folder>` | Needs workspace | Lists one level only: `dirs`, `files`; `dir=` (empty string) = root, which also returns `root_files` (old root files). Without `dir`, returns a flat list of all files (legacy-compatible). Browser mode adds `client_id` |
+| POST | `/api/files/upload` | Needs workspace | Upload (multipart: `files`, `client_id`, `session_id` + `session_title` = save to that chat's folder, or `dir`); destination is the root → `400` |
+| POST | `/api/files/mkdir` | Needs workspace | Create a folder: `{"path", "client_id"}` |
+| POST | `/api/files/conversation-dir` | Needs workspace | Get (creating if needed) a chat folder: `{"session_id", "title", "client_id"}` → `{"path"}` |
+| GET/DELETE | `/api/files/{path}` | Needs workspace | Download (always `attachment`) / delete |
+| GET | `/api/files/{path}?zip=1` | Needs workspace | Download a folder (or file) packed as `.zip` (`attachment`, `nosniff`); exceeding `KITE_ZIP_MAX_MB` / `KITE_ZIP_MAX_FILES` → `413`. Browser mode adds `client_id` (v2.4.3) |
+| GET | `/api/files/{path}?view=1` | Needs workspace | JSON for preview / editing: `kind`, `text`, `etag`, `editable`, `truncated`, `eol`, `bom`, `inline_url` |
+| GET | `/api/files/{path}?inline=1` | Needs workspace | Safe inline preview (images / PDF / audio / video with their real MIME, all other text as `text/plain`, Range supported) |
+| PUT | `/api/files/{path}` | Needs workspace | Save a text file: `{"content", "etag", "overwrite", "eol", "bom", "client_id"}`; `etag` mismatch → `409` (returns the current `etag`); empty `etag` = create a new file (already exists → `409`; creating a new file in the root → `400`, old root files can still be saved); `If-Match` is accepted too |
+| PATCH | `/api/files/{path}` | Needs workspace | Rename / move a file or folder: `{"to", "client_id"}`; target exists → `409`; moving a file into the root → `400` |
 
-`/api/chat` 請求：
-- 伺服器模式：`{"agent_id": "...", "session_id": "可選", "message": "...", "permission_mode": "可選", "model": "可選", "provider_id": "可選", "run_id": "可選"}`
-- `model`（伺服器模式）：本對話的模型，覆寫全域預設並記在對話上；`""` = 改回預設；不送 = 沿用對話記住的或全域預設。`provider_id` 不送時用預設供應商。
-- `run_id`（兩種模式，可選）：用戶端自訂的執行 id（`run_` + 16–32 個小寫十六進位字元），格式錯 `400`、重複 `409`。
-- 瀏覽器模式：`{"message", "session_id", "client_id", "agent", "agents", "provider": {"base_url", "api_key"}, "model", "history", "history_offset", "summary", "todos", "memories", "skills", "builtin_skills_off", "mcp_servers", "permission_mode", "approved_categories"}`
-- `permission_mode`：`"readonly"` | `"smart"` | `"root"`。不送或無效值時依序沿用：對話記住的模式（伺服器模式）→ agent 的 `default_permission_mode` → `"smart"`。實際使用的模式會出現在 `run_started.permission_mode`。
+`/api/chat` request:
+- Server mode: `{"agent_id": "...", "session_id": "optional", "message": "...", "permission_mode": "optional", "model": "optional", "provider_id": "optional", "run_id": "optional"}`
+- `model` (server mode): the model for this chat, overrides the global default and is remembered on the chat; `""` = back to the default; omitted = use what the chat remembers or the global default. Without `provider_id`, the default provider is used.
+- `run_id` (both modes, optional): a client-chosen run id (`run_` + 16–32 lowercase hex characters); malformed → `400`, duplicate → `409`.
+- Browser mode: `{"message", "session_id", "client_id", "agent", "agents", "provider": {"base_url", "api_key"}, "model", "history", "history_offset", "summary", "todos", "memories", "skills", "builtin_skills_off", "mcp_servers", "permission_mode", "approved_categories"}`
+- `permission_mode`: `"readonly"` | `"smart"` | `"root"`. When omitted or invalid, falls back in order to: the mode the chat remembers (server mode) → the agent's `default_permission_mode` → `"smart"`. The mode actually used appears in `run_started.permission_mode`.
 
-SSE 事件（每個都有 `id: <seq>`，從 1 起連續編號）：`run_started`（含 `run_id`、`session_id`、`permission_mode`、`model`）→ `message`（要保存的訊息）／`delta`（逐 token）／`tool_call`／`tool_result`／`subagent_event`／`todos`／`memory_saved`／`memory_deleted`／`context_summary`／`retry`／`notice`／`approval_request`／`approval_result`／`approval_remembered` →（可能多輪）→ `done`／`error`／`cancelled` → `stream_end`。閒置時（含等待核准時）送 `: keepalive` 註解。
+SSE events (each has `id: <seq>`, numbered consecutively from 1): `run_started` (with `run_id`, `session_id`, `permission_mode`, `model`) → `message` (a message to save) / `delta` (token by token) / `tool_call` / `tool_result` / `subagent_event` / `todos` / `memory_saved` / `memory_deleted` / `context_summary` / `retry` / `notice` / `approval_request` / `approval_result` / `approval_remembered` → (possibly several rounds) → `done` / `error` / `cancelled` → `stream_end`. When idle (including while waiting for approval), a `: keepalive` comment is sent.
 
-### 核准 API（智能模式）
+### Approval API (Smart mode)
 
-高風險操作會先送出事件，工具執行緒隨即**無逾時**等待：
+A high-risk operation first sends an event, and the tool thread then waits **with no timeout**:
 
 ```json
 {"type": "approval_request", "run_id": "run_…", "call_id": "call_…", "tool": "run_shell",
- "arguments": {"command": "rm -rf /tmp/x/*"}, "reason": "刪除工作區以外的路徑",
- "category": "shell:rm", "depth": 0, "agent": "助手"}
+ "arguments": {"command": "rm -rf /tmp/x/*"}, "reason": "deletes a path outside the workspace",
+ "category": "shell:rm", "depth": 0, "agent": "Assistant"}
 ```
 
-`depth` > 0 表示來自子代理。回覆：
+`depth` > 0 means it came from a subagent. Reply with:
 
 ```
 POST /api/runs/{run_id}/approve
 {"call_id": "call_…", "allow": true, "remember": false}
 ```
 
-- `allow`：`true` 允許、`false` 拒絕（模型會收到「使用者拒絕了這個操作」）
-- `remember`：只在 `allow=true` 時有效；本對話之後同一 `category` 不再詢問（同回合正在等待的同類呼叫也一併允許），並送出 `{"type": "approval_remembered", "category": "shell:rm"}`
-- 回應：`200 {"ok": true, "run_id", "call_id", "allow", "remember"}`；run 不存在或已結束 → `404`；`call_id` 不存在或已處理 → `409`
-- 每個核准都會有一則 `{"type": "approval_result", "call_id", "allow", "remember", "by": "user" | "cancel"}`；`/api/runs/{run_id}/cancel`（或無人接回超過 `KITE_ORPHAN_APPROVAL_SEC`）會以 `by: "cancel"`、`allow: false` 結束所有等待中的核准
+- `allow`: `true` to allow, `false` to deny (the model is told "the user declined this operation")
+- `remember`: only effective with `allow=true`; later calls in the same `category` in this chat are no longer asked about (same-category calls waiting in the current round are allowed too), and `{"type": "approval_remembered", "category": "shell:rm"}` is sent
+- Response: `200 {"ok": true, "run_id", "call_id", "allow", "remember"}`; run missing or finished → `404`; `call_id` missing or already handled → `409`
+- Every approval gets an `{"type": "approval_result", "call_id", "allow", "remember", "by": "user" | "cancel"}`; `/api/runs/{run_id}/cancel` (or nobody reattaching for longer than `KITE_ORPHAN_APPROVAL_SEC`) ends all pending approvals with `by: "cancel"`, `allow: false`
 
-## 檔案結構
+## File structure
 
 ```
-web.py            FastAPI 主程式（單埠：UI + API + 健康檢查、兩種儲存模式、SSE）
-agent.py          agent 核心：迴圈、平行工具、重試、停止、上下文摘要、子代理、儲存介面
-llm.py            OpenAI 相容客戶端（串流 + tool calls 跨 chunk 合併，不設逾時，可取消）
-tools.py          內建工具、工具政策（停用清單、agent 白名單）
-permissions.py    權限模式（只讀 / 智能 / root）：工具篩選、高風險操作分類器（shell / Python / MCP）
-mcp_client.py     遠端 MCP 用戶端（Streamable HTTP / SSE，純 Python 實作 JSON-RPC）
-skills.py         SKILL.md / .zip 解析、資料夾匯入
-netguard.py       SSRF 防護
-runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）、執行中任務登記與可續傳的事件紀錄（RunLog）
-db.py             Turso（HTTP API）/ 本機 SQLite 資料層 + schema（舊資料庫自動補欄位）
-hub.py            協作主控臺核心：群組、發言排程、任務 / 相依 / 目標拆解、跨實例 / A2A / OpenAI / Webhook 呼叫、hub_* 工具
-hub_api.py        協作主控臺 HTTP：主控臺 API、實例互連 /api/hub/v1、MCP 伺服器 /mcp/hub、A2A /a2a
-static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
-static/console.html 協作主控臺前端（/console）
-skills/           隨專案附帶的範例 skill（啟動時自動載入）
-test_smoke.py     冒煙測試（不需金鑰、不連外）
-test_hub.py       協作主控臺測試（啟動兩個實例互連，不需金鑰、不連外）
-fake_llm.py       假的 OpenAI 相容伺服器（測試用，可模擬工具呼叫）
-mock_mcp.py       假的遠端 MCP 伺服器（測試用）
+web.py            FastAPI main app (single port: UI + API + health check, both storage modes, SSE)
+agent.py          Agent core: loop, parallel tools, retries, stop, context summarization, subagents, storage interface
+llm.py            OpenAI-compatible client (streaming + tool calls merged across chunks, no timeout, cancellable)
+tools.py          Built-in tools, tool policy (disabled list, per-agent allowlist)
+permissions.py    Permission modes (Read-only / Smart / root): tool filtering, high-risk operation classifier (shell / Python / MCP)
+mcp_client.py     Remote MCP client (Streamable HTTP / SSE, JSON-RPC implemented in pure Python)
+skills.py         SKILL.md / .zip parsing, folder import
+netguard.py       SSRF protection
+runctl.py         Stop (cancel tokens), approval gate (Smart mode waits for user approval), running-task registry and resumable event log (RunLog)
+db.py             Turso (HTTP API) / local SQLite data layer + schema (adds columns to older databases automatically)
+hub.py            Collaboration console core: rooms, speaking schedule, tasks / dependencies / goal breakdown, cross-instance / A2A / OpenAI / Webhook calls, hub_* tools
+hub_api.py        Collaboration console HTTP: console API, instance interconnect /api/hub/v1, MCP server /mcp/hub, A2A /a2a
+hub_skills.py     MCP Skills extension for /mcp/hub
+static/index.html Frontend (single file, no framework; IndexedDB in browser mode)
+static/console.html Collaboration console frontend (/console)
+skills/           Example skills shipped with the project (loaded automatically on startup)
+test_smoke.py     Smoke tests (no keys, no external connections)
+test_hub.py       Collaboration console tests (starts two interconnected instances, no keys, no external connections)
+fake_llm.py       Fake OpenAI-compatible server (for tests, can simulate tool calls)
+mock_mcp.py       Fake remote MCP server (for tests)
 Dockerfile / docker-compose.yml / .env.example / requirements.txt
 ```
 
-## 授權
+## License
 
-MIT License — 詳見 [LICENSE](LICENSE)。
+PolyForm Noncommercial 1.0.0 — free to use, modify and share for noncommercial purposes. Commercial use requires a separate license: open an issue at https://github.com/heartnathan/kite-agent/issues. Versions released before this change remain under MIT. See [LICENSE](LICENSE).

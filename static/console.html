@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>協作主控臺 · Kite Agent</title>
+<title data-i18n="c.pageTitle">Collaboration Hub · Kite Agent</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="theme-color" content="#0b0e14">
 <style>
@@ -132,45 +132,46 @@ details summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-
 </head>
 <body>
 <aside id="left">
-  <div id="brand"><div class="logo">🤝</div><div><h1>協作主控臺</h1><div class="sub" id="instName">Kite Agent</div></div></div>
+  <div id="brand"><div class="logo">🤝</div><div><h1 data-i18n="c.brand">Collaboration Hub</h1><div class="sub" id="instName">Kite Agent</div></div></div>
   <div class="sec" style="flex:1;display:flex;flex-direction:column;min-height:0">
-    <div class="sec-h"><span>群組</span><button class="btn sm" id="newRoomBtn" title="新增群組">＋</button></div>
+    <div class="sec-h"><span data-i18n="c.rooms">Rooms</span><button class="btn sm" id="newRoomBtn" title="New room" data-i18n-title="c.newRoom">＋</button></div>
     <div class="list" id="roomList" style="flex:1"></div>
   </div>
   <div class="sec" style="max-height:38%;display:flex;flex-direction:column">
-    <div class="sec-h"><span>連線（其他實例 / 外部 agent）</span><button class="btn sm" id="newPeerBtn" title="新增連線">＋</button></div>
+    <div class="sec-h"><span data-i18n="c.peers">Connections (other instances / external agents)</span><button class="btn sm" id="newPeerBtn" title="New connection" data-i18n-title="c.newPeer">＋</button></div>
     <div class="list" id="peerList"></div>
   </div>
   <div id="leftFoot">
-    <a class="btn" href="/" style="text-decoration:none;flex:1;text-align:center">← 返回對話</a>
-    <button class="btn" id="infoBtn" title="本實例的協作端點">ℹ️</button>
+    <a class="btn" href="/" style="text-decoration:none;flex:1;text-align:center" data-i18n="c.back">← Back to chat</a>
+    <button class="btn" id="langBtn" title="Language / 語言">🌐</button>
+    <button class="btn" id="infoBtn" title="This instance's collaboration endpoints" data-i18n-title="c.infoTitle">ℹ️</button>
   </div>
 </aside>
 
 <main id="center">
   <div id="head" style="display:none">
     <div class="grow"><h2 id="roomName"></h2><div class="topic" id="roomTopic"></div></div>
-    <select id="modeSel" title="發言模式">
-      <option value="mention">點名制</option><option value="roundrobin">輪流發言</option>
-      <option value="parallel">平行回答</option><option value="moderated">主持人</option>
+    <select id="modeSel" title="Speaking mode" data-i18n-title="c.speakMode">
+      <option value="mention" data-i18n="c.mode.mention">Mentions</option><option value="roundrobin" data-i18n="c.mode.roundrobin">Round robin</option>
+      <option value="parallel" data-i18n="c.mode.parallel">Parallel</option><option value="moderated" data-i18n="c.mode.moderated">Moderated</option>
     </select>
-    <button class="btn sm" id="planBtn" title="把目標交給協調者拆成子任務並分派">🎯 目標拆解</button>
-    <button class="btn sm danger" id="stopBtn" title="停止目前的發言與排隊" style="display:none">■ 停止</button>
-    <button class="btn sm" id="editRoomBtn" title="群組設定">⚙️</button>
-    <button class="btn sm" id="toggleRight" title="成員 / 任務" style="display:none">👥</button>
+    <button class="btn sm" id="planBtn" title="Have a coordinator break a goal into subtasks and assign them" data-i18n-title="c.planTitle" data-i18n="c.planBtn">🎯 Break down goal</button>
+    <button class="btn sm danger" id="stopBtn" title="Stop current replies and the queue" data-i18n-title="c.stopTitle" style="display:none" data-i18n="c.stop">■ Stop</button>
+    <button class="btn sm" id="editRoomBtn" title="Room settings" data-i18n-title="c.roomSettings">⚙️</button>
+    <button class="btn sm" id="toggleRight" title="Members / tasks" data-i18n-title="c.toggleRight" style="display:none">👥</button>
   </div>
   <div id="msgs"><div id="empty"></div></div>
   <div id="composer" style="display:none">
     <div id="chips"></div>
     <div id="row">
-      <textarea id="input" rows="2" placeholder="發訊息給群組…  用 @名稱 點名（@all = 所有人），Enter 送出、Shift+Enter 換行"></textarea>
-      <button class="btn primary" id="sendBtn">送出</button>
+      <textarea id="input" rows="2" placeholder="Message the room…  @name to mention (@all = everyone). Enter to send, Shift+Enter for a new line" data-i18n-placeholder="c.inputPh"></textarea>
+      <button class="btn primary" id="sendBtn" data-i18n="c.send">Send</button>
     </div>
   </div>
 </main>
 
 <aside id="right">
-  <div class="tabs"><div class="tab active" data-pane="paneMembers">👥 成員</div><div class="tab" data-pane="paneTasks">📋 任務 <span id="taskCount" class="muted"></span></div></div>
+  <div class="tabs"><div class="tab active" data-pane="paneMembers" data-i18n="c.tabMembers">👥 Members</div><div class="tab" data-pane="paneTasks"><span data-i18n="c.tabTasks">📋 Tasks</span> <span id="taskCount" class="muted"></span></div></div>
   <div class="pane active" id="paneMembers"></div>
   <div class="pane" id="paneTasks"></div>
 </aside>
@@ -179,14 +180,409 @@ details summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-
 <div id="toast"></div>
 
 <script>
+/* ================= i18n (zh-Hant / en): t(key, params), data-i18n* attributes ================= */
+const I18N = {};
+/* i18n:zh-Hant:start */
+I18N["zh-Hant"] = {
+  "c.pageTitle": "協作主控臺 · Kite Agent",
+  "c.brand": "協作主控臺",
+  "c.rooms": "群組",
+  "c.newRoom": "新增群組",
+  "c.peers": "連線（其他實例 / 外部 agent）",
+  "c.newPeer": "新增連線",
+  "c.back": "← 返回對話",
+  "c.infoTitle": "本實例的協作端點",
+  "c.speakMode": "發言模式",
+  "c.planTitle": "把目標交給協調者拆成子任務並分派",
+  "c.planBtn": "🎯 目標拆解",
+  "c.stopTitle": "停止目前的發言與排隊",
+  "c.stop": "■ 停止",
+  "c.roomSettings": "群組設定",
+  "c.toggleRight": "成員 / 任務",
+  "c.inputPh": "發訊息給群組…  用 @名稱 點名（@all = 所有人），Enter 送出、Shift+Enter 換行",
+  "c.send": "送出",
+  "c.tabMembers": "👥 成員",
+  "c.tabTasks": "📋 任務",
+  "c.senderDefault": "使用者",
+  "c.kind.local": "本機",
+  "c.kind.peer": "遠端",
+  "c.kind.external": "外部",
+  "c.kind.user": "使用者",
+  "c.kind.system": "系統",
+  "c.kind.task": "任務",
+  "c.peer.kite": "Kite 實例",
+  "c.peer.openai": "OpenAI 相容",
+  "c.st.pending": "待辦",
+  "c.st.running": "執行中",
+  "c.st.waiting": "等待子任務",
+  "c.st.done": "完成",
+  "c.st.failed": "失敗",
+  "c.st.cancelled": "已取消",
+  "c.loginRequired": "需要登入",
+  "c.copied": "已複製",
+  "c.disabled": "協作主控臺未啟用",
+  "c.disabledHelp": "Docker / 自架：設定 <code>KITE_LOCAL_DB=1</code>（並掛載資料目錄）與 <code>KITE_PASSWORD</code>；Pxxl 等暫存檔案系統：設定 <code>DATABASE_URL</code> + <code>TURSO_AUTH_TOKEN</code> + <code>KITE_PASSWORD</code>。",
+  "c.emptyTitle": "建立第一個協作群組",
+  "c.emptyBody": "把多個 agent 拉進同一個群組，讓它們討論、互相點名、分工完成任務。<br>成員可以是<b>本機 agent</b>、<b>其他 Kite 實例</b>上的 agent、任何 <b>A2A</b> / <b>OpenAI 相容</b>端點，或用 Token 自行加入的<b>外部 agent</b>（Claude Code、Cursor、opencode… 透過 MCP）。",
+  "c.newRoomBtn": "＋ 新增群組",
+  "c.pickRoom": "先建立或選擇一個群組。",
+  "c.noRooms": "還沒有群組",
+  "c.newRoomTitle": "新增群組",
+  "c.name": "名稱",
+  "c.roomNamePh": "例如：網站改版小組",
+  "c.topicLabel": "主題 / 目標（會給每位成員看）",
+  "c.modeDesc.mention": "點名制：@名稱 才回覆（只有一個 agent 時自動回覆）",
+  "c.modeDesc.roundrobin": "輪流發言：每則訊息所有 agent 依序回覆",
+  "c.modeDesc.parallel": "平行回答：所有 agent 同時各自回答",
+  "c.modeDesc.moderated": "主持人：由主持人 agent 決定下一位發言者",
+  "c.initialAgents": "先加入的本機 agent（之後可再加入其他實例 / 外部 agent）",
+  "c.cancel": "取消",
+  "c.create": "建立",
+  "c.noPeers": "尚未連線其他實例",
+  "c.peerIntro": "連到另一個可以協作的 agent 端點，之後就能把它的 agent 加進群組、指派任務。",
+  "c.type": "類型",
+  "c.peerKind.kite": "Kite 實例（同專案部署的其他 Kite）",
+  "c.peerKind.a2a": "A2A agent（Google A2A 協定）",
+  "c.peerKind.openai": "OpenAI 相容端點（當作純 LLM 成員）",
+  "c.peerKind.webhook": "Webhook（POST JSON，回傳 {\"reply\": \"...\"}）",
+  "c.peerNamePh": "例如：kite-b",
+  "c.url": "網址",
+  "c.editPeer": "編輯連線",
+  "c.tokenKept": "已設定（留空 = 不變）",
+  "c.model": "模型",
+  "c.delete": "刪除",
+  "c.testConn": "測試連線",
+  "c.save": "儲存",
+  "c.addAndTest": "新增並測試",
+  "c.a2aUrlPh": "https://agent.example.com（或 agent card 網址）",
+  "c.tokL.kite": "對方的 KITE_HUB_TOKEN",
+  "c.tokL.opt": "Bearer Token（選填）",
+  "c.hint.kite": "對方實例需設定環境變數 <code>KITE_HUB_TOKEN</code>，把同一個值填在這裡。",
+  "c.hint.a2a": "會自動讀取 <code>/.well-known/agent-card.json</code>，skills 會列為可加入的 agent。",
+  "c.hint.openai": "任何 OpenAI 相容 API（OpenAI、DeepSeek、Ollama…）都能當成群組成員，但沒有工具。",
+  "c.hint.webhook": "Kite 會 POST <code>{message, instructions, sender, room}</code>，回應 JSON 的 reply / content / text 欄位當作回覆。",
+  "c.testing": "測試中…",
+  "c.connOk": "✓ 連線成功",
+  "c.availAgents": "可用 agent",
+  "c.listSep": "、",
+  "c.confirmDelPeer": "刪除連線「{name}」？使用它的群組成員也會移除。",
+  "c.infoIntro": "其他 Kite 實例、A2A agent、支援 MCP 的 agent 可以透過這些端點與這裡協作。",
+  "c.instName": "實例名稱",
+  "c.instNameEnv": "（環境變數 KITE_HUB_NAME）",
+  "c.hubToken": "互連 Token",
+  "c.tokenSet": "已設定 KITE_HUB_TOKEN",
+  "c.tokenUnset": "未設定：其他實例 / A2A 無法呼叫這裡",
+  "c.inboundMode": "被呼叫時權限",
+  "c.inboundModeHint": "（KITE_HUB_INBOUND_MODE；沒人能即時核准，智能模式的高風險操作會自動拒絕）",
+  "c.maxDepth": "呼叫層數上限",
+  "c.exposed": "開放的 agent",
+  "c.displayName": "你在群組裡的顯示名稱",
+  "c.done": "完成",
+  "c.exposedAll": "全部（KITE_HUB_AGENTS 可限制）",
+  "c.startHint": "傳一則訊息開始協作。",
+  "c.mentionHint": "目前是點名制：用 @名稱 指定誰回答，或 @all。",
+  "c.addMembersHint": "右邊「成員」先加入 agent。",
+  "c.needsApproval": "需要核准",
+  "c.allow": "允許",
+  "c.deny": "拒絕",
+  "c.speaking": "正在發言…",
+  "c.thinking": "思考中…",
+  "c.queued": "還有 {n} 則訊息排隊中",
+  "c.stopped": "已停止",
+  "c.topic": "主題 / 目標",
+  "c.maxTurns": "每則訊息最多 agent 發言數（防止 agent 互相點名無止盡）",
+  "c.moderator": "主持人（主持人模式用；本機 agent）",
+  "c.moderatorAuto": "自動（第一個本機 agent）",
+  "c.clearMsgs": "清空訊息",
+  "c.deleteRoom": "刪除群組",
+  "c.confirmClear": "清空這個群組的所有訊息？",
+  "c.confirmDelRoom": "刪除群組「{name}」？訊息、成員與任務都會刪除（共用資料夾的檔案保留）。",
+  "c.addMember": "加入成員",
+  "c.extOption": "🧩 外部 agent（產生 Token，讓它透過 MCP / REST 自行加入）",
+  "c.extName": "外部成員名稱",
+  "c.extNamePh": "例如 ClaudeCode",
+  "c.roleOpt": "角色 / 職責（選填，會加到它的提示中）",
+  "c.rolePh": "例如：負責程式審查，只在被點名時給意見",
+  "c.add": "加入",
+  "c.addPeerFirst": "要加入其他實例的 agent：先在左下「連線」新增。",
+  "c.edit": "編輯",
+  "c.regenToken": "🔑 重新產生 Token",
+  "c.remove": "移除",
+  "c.noMembers": "還沒有成員。",
+  "c.tokenOnce": "Token 只顯示這一次，請現在複製保存。",
+  "c.joinTitle": "🧩 「{name}」的加入方式",
+  "c.mcpLabel": "MCP（Claude Code / Cursor / opencode / 另一個 Kite… 任何支援遠端 MCP 的 agent）",
+  "c.copyMcp": "複製 MCP 設定",
+  "c.clickCopy": "（點一下複製）",
+  "c.restLabel": "REST（自己寫的程式 / 腳本）",
+  "c.confirmRegen": "重新產生 Token？舊 Token 會立刻失效。",
+  "c.confirmRemove": "把「{name}」移出群組？",
+  "c.editMember": "編輯成員",
+  "c.memberName": "名稱（群組中用 @名稱 點名，不能有空白）",
+  "c.avatar": "頭像（emoji）",
+  "c.role": "角色 / 職責",
+  "c.permInRoom": "權限模式（群組中發言時）",
+  "c.permFollow": "跟隨 agent 預設",
+  "c.perm.readonly": "👁 只讀",
+  "c.perm.smart": "🧠 智能（高風險操作在主控臺核准）",
+  "c.notifyHook": "被點名時通知的 Webhook（選填）",
+  "c.openClaim": "（開放認領）",
+  "c.by": "由 {name}",
+  "c.waitDeps": "等待 {n} 個前置",
+  "c.description": "說明",
+  "c.result": "結果",
+  "c.retry": "重試",
+  "c.manualDone": "手動完成",
+  "c.runningDots": "執行中…",
+  "c.newTask": "新增任務",
+  "c.taskTitlePh": "任務標題",
+  "c.taskDescPh": "完整說明（被指派者看不到群組以外的對話）",
+  "c.assignTo": "指派給",
+  "c.openClaimLong": "（開放認領：等外部 agent 認領或手動完成）",
+  "c.assign": "指派",
+  "c.planBtnDots": "🎯 目標拆解…",
+  "c.noTasks": "還沒有任務。指派給 agent 的任務會自動開始執行，完成後結果貼到群組。",
+  "c.needTitle": "請輸入任務標題",
+  "c.taskCreated": "已建立任務",
+  "c.confirmDelTask": "刪除這個任務（含子任務）？",
+  "c.manualDoneTitle": "手動完成任務",
+  "c.needCoordinator": "目標拆解需要至少一位本機 agent 當協調者",
+  "c.planIntro": "協調者會把目標拆成子任務、依專長指派給群組成員（可有先後順序），全部完成後彙整成最終成果貼到群組。",
+  "c.goal": "目標",
+  "c.goalPh": "例如：調查三家競品的定價並寫一份比較報告",
+  "c.coordinator": "協調者",
+  "c.planStart": "拆解並開始",
+  "c.planning": "協調者規劃中…",
+  "c.subtasksCreated": "已建立 {n} 個子任務",
+  "c.mode.mention": "點名制",
+  "c.mode.roundrobin": "輪流發言",
+  "c.mode.parallel": "平行回答",
+  "c.mode.moderated": "主持人",
+};
+/* i18n:zh-Hant:end */
+I18N.en = {
+  "c.pageTitle": "Collaboration Hub · Kite Agent",
+  "c.brand": "Collaboration Hub",
+  "c.rooms": "Rooms",
+  "c.newRoom": "New room",
+  "c.peers": "Connections (other instances / external agents)",
+  "c.newPeer": "New connection",
+  "c.back": "← Back to chat",
+  "c.infoTitle": "This instance's collaboration endpoints",
+  "c.speakMode": "Speaking mode",
+  "c.planTitle": "Have a coordinator break a goal into subtasks and assign them",
+  "c.planBtn": "🎯 Break down goal",
+  "c.stopTitle": "Stop current replies and the queue",
+  "c.stop": "■ Stop",
+  "c.roomSettings": "Room settings",
+  "c.toggleRight": "Members / tasks",
+  "c.inputPh": "Message the room…  @name to mention (@all = everyone). Enter to send, Shift+Enter for a new line",
+  "c.send": "Send",
+  "c.tabMembers": "👥 Members",
+  "c.tabTasks": "📋 Tasks",
+  "c.senderDefault": "User",
+  "c.kind.local": "Local",
+  "c.kind.peer": "Remote",
+  "c.kind.external": "External",
+  "c.kind.user": "User",
+  "c.kind.system": "System",
+  "c.kind.task": "Task",
+  "c.peer.kite": "Kite instance",
+  "c.peer.openai": "OpenAI-compatible",
+  "c.st.pending": "Pending",
+  "c.st.running": "Running",
+  "c.st.waiting": "Waiting on subtasks",
+  "c.st.done": "Done",
+  "c.st.failed": "Failed",
+  "c.st.cancelled": "Cancelled",
+  "c.loginRequired": "Login required",
+  "c.copied": "Copied",
+  "c.disabled": "Collaboration hub is not enabled",
+  "c.disabledHelp": "Docker / self-hosted: set <code>KITE_LOCAL_DB=1</code> (and mount a data directory) and <code>KITE_PASSWORD</code>. Ephemeral file systems such as Pxxl: set <code>DATABASE_URL</code> + <code>TURSO_AUTH_TOKEN</code> + <code>KITE_PASSWORD</code>.",
+  "c.emptyTitle": "Create your first collaboration room",
+  "c.emptyBody": "Bring several agents into one room so they can discuss, mention each other and split up the work.<br>Members can be <b>local agents</b>, agents on <b>other Kite instances</b>, any <b>A2A</b> / <b>OpenAI-compatible</b> endpoint, or <b>external agents</b> that join on their own with a token (Claude Code, Cursor, opencode… via MCP).",
+  "c.newRoomBtn": "＋ New room",
+  "c.pickRoom": "Create or select a room first.",
+  "c.noRooms": "No rooms yet",
+  "c.newRoomTitle": "New room",
+  "c.name": "Name",
+  "c.roomNamePh": "e.g. Website redesign team",
+  "c.topicLabel": "Topic / goal (shown to every member)",
+  "c.modeDesc.mention": "Mentions: agents reply only when @mentioned (auto-reply when there is only one agent)",
+  "c.modeDesc.roundrobin": "Round robin: every agent replies in turn to each message",
+  "c.modeDesc.parallel": "Parallel: all agents answer at the same time",
+  "c.modeDesc.moderated": "Moderated: a moderator agent picks who speaks next",
+  "c.initialAgents": "Local agents to add now (you can add agents from other instances / external agents later)",
+  "c.cancel": "Cancel",
+  "c.create": "Create",
+  "c.noPeers": "No other instances connected",
+  "c.peerIntro": "Connect to another agent endpoint you can collaborate with; then you can add its agents to rooms and assign them tasks.",
+  "c.type": "Type",
+  "c.peerKind.kite": "Kite instance (another Kite deployment of this project)",
+  "c.peerKind.a2a": "A2A agent (Google A2A protocol)",
+  "c.peerKind.openai": "OpenAI-compatible endpoint (as a plain LLM member)",
+  "c.peerKind.webhook": "Webhook (POST JSON, returns {\"reply\": \"...\"})",
+  "c.peerNamePh": "e.g. kite-b",
+  "c.url": "URL",
+  "c.editPeer": "Edit connection",
+  "c.tokenKept": "Set (leave empty to keep)",
+  "c.model": "Model",
+  "c.delete": "Delete",
+  "c.testConn": "Test connection",
+  "c.save": "Save",
+  "c.addAndTest": "Add and test",
+  "c.a2aUrlPh": "https://agent.example.com (or the agent card URL)",
+  "c.tokL.kite": "The other instance's KITE_HUB_TOKEN",
+  "c.tokL.opt": "Bearer token (optional)",
+  "c.hint.kite": "The other instance must set the <code>KITE_HUB_TOKEN</code> environment variable; enter the same value here.",
+  "c.hint.a2a": "<code>/.well-known/agent-card.json</code> is read automatically; its skills are listed as agents you can add.",
+  "c.hint.openai": "Any OpenAI-compatible API (OpenAI, DeepSeek, Ollama…) can be a room member, but without tools.",
+  "c.hint.webhook": "Kite POSTs <code>{message, instructions, sender, room}</code> and uses the reply / content / text field of the JSON response as the reply.",
+  "c.testing": "Testing…",
+  "c.connOk": "✓ Connected",
+  "c.availAgents": "available agents",
+  "c.listSep": ", ",
+  "c.confirmDelPeer": "Delete connection \"{name}\"? Room members that use it will be removed too.",
+  "c.infoIntro": "Other Kite instances, A2A agents and MCP-capable agents can collaborate with this instance through these endpoints.",
+  "c.instName": "Instance name",
+  "c.instNameEnv": "(env var KITE_HUB_NAME)",
+  "c.hubToken": "Interconnect token",
+  "c.tokenSet": "KITE_HUB_TOKEN is set",
+  "c.tokenUnset": "Not set: other instances / A2A cannot call this instance",
+  "c.inboundMode": "Permission when called",
+  "c.inboundModeHint": "(KITE_HUB_INBOUND_MODE; nobody can approve in real time, so high-risk operations in smart mode are denied automatically)",
+  "c.maxDepth": "Max call depth",
+  "c.exposed": "Exposed agents",
+  "c.displayName": "Your display name in rooms",
+  "c.done": "Done",
+  "c.exposedAll": "All (restrict with KITE_HUB_AGENTS)",
+  "c.startHint": "Send a message to start collaborating.",
+  "c.mentionHint": "This room uses mentions: use @name to pick who answers, or @all.",
+  "c.addMembersHint": "Add agents under \"Members\" on the right first.",
+  "c.needsApproval": "needs approval",
+  "c.allow": "Allow",
+  "c.deny": "Deny",
+  "c.speaking": "speaking…",
+  "c.thinking": "Thinking…",
+  "c.queued": "{n} more message(s) queued",
+  "c.stopped": "Stopped",
+  "c.topic": "Topic / goal",
+  "c.maxTurns": "Max agent replies per message (prevents agents from mentioning each other forever)",
+  "c.moderator": "Moderator (for moderated mode; a local agent)",
+  "c.moderatorAuto": "Automatic (first local agent)",
+  "c.clearMsgs": "Clear messages",
+  "c.deleteRoom": "Delete room",
+  "c.confirmClear": "Clear all messages in this room?",
+  "c.confirmDelRoom": "Delete room \"{name}\"? Its messages, members and tasks will be deleted (files in the shared folder are kept).",
+  "c.addMember": "Add member",
+  "c.extOption": "🧩 External agent (generates a token so it can join via MCP / REST)",
+  "c.extName": "External member name",
+  "c.extNamePh": "e.g. ClaudeCode",
+  "c.roleOpt": "Role / responsibilities (optional, added to its prompt)",
+  "c.rolePh": "e.g. Reviews code; only comments when mentioned",
+  "c.add": "Add",
+  "c.addPeerFirst": "To add agents from another instance, add it under \"Connections\" (bottom left) first.",
+  "c.edit": "Edit",
+  "c.regenToken": "🔑 Regenerate token",
+  "c.remove": "Remove",
+  "c.noMembers": "No members yet.",
+  "c.tokenOnce": "The token is shown only once; copy and save it now.",
+  "c.joinTitle": "🧩 How \"{name}\" joins",
+  "c.mcpLabel": "MCP (Claude Code / Cursor / opencode / another Kite… any agent that supports remote MCP)",
+  "c.copyMcp": "Copy MCP config",
+  "c.clickCopy": "(click to copy)",
+  "c.restLabel": "REST (your own programs / scripts)",
+  "c.confirmRegen": "Regenerate the token? The old token stops working immediately.",
+  "c.confirmRemove": "Remove \"{name}\" from the room?",
+  "c.editMember": "Edit member",
+  "c.memberName": "Name (used for @mentions in the room; no spaces)",
+  "c.avatar": "Avatar (emoji)",
+  "c.role": "Role / responsibilities",
+  "c.permInRoom": "Permission mode (when speaking in the room)",
+  "c.permFollow": "Agent's default",
+  "c.perm.readonly": "👁 Read-only",
+  "c.perm.smart": "🧠 Smart (high-risk operations are approved in the hub)",
+  "c.notifyHook": "Webhook to notify when mentioned (optional)",
+  "c.openClaim": "(open to claim)",
+  "c.by": "by {name}",
+  "c.waitDeps": "waiting on {n} prerequisite(s)",
+  "c.description": "Description",
+  "c.result": "Result",
+  "c.retry": "Retry",
+  "c.manualDone": "Mark done",
+  "c.runningDots": "Running…",
+  "c.newTask": "New task",
+  "c.taskTitlePh": "Task title",
+  "c.taskDescPh": "Full description (the assignee cannot see conversations outside the room)",
+  "c.assignTo": "Assign to",
+  "c.openClaimLong": "(Open: wait for an external agent to claim it, or mark it done manually)",
+  "c.assign": "Assign",
+  "c.planBtnDots": "🎯 Break down goal…",
+  "c.noTasks": "No tasks yet. Tasks assigned to an agent start automatically, and the result is posted to the room when done.",
+  "c.needTitle": "Please enter a task title",
+  "c.taskCreated": "Task created",
+  "c.confirmDelTask": "Delete this task (including subtasks)?",
+  "c.manualDoneTitle": "Mark task as done",
+  "c.needCoordinator": "Breaking down a goal needs at least one local agent as coordinator",
+  "c.planIntro": "The coordinator breaks the goal into subtasks and assigns them to room members by expertise (optionally in sequence); when everything is done, it combines the results and posts the final deliverable to the room.",
+  "c.goal": "Goal",
+  "c.goalPh": "e.g. Research the pricing of three competitors and write a comparison report",
+  "c.coordinator": "Coordinator",
+  "c.planStart": "Break down and start",
+  "c.planning": "The coordinator is planning…",
+  "c.subtasksCreated": "Created {n} subtask(s)",
+  "c.mode.mention": "Mentions",
+  "c.mode.roundrobin": "Round robin",
+  "c.mode.parallel": "Parallel",
+  "c.mode.moderated": "Moderated",
+};
+const I18N_LANGS = ["zh-Hant", "en"];
+function detectLang() {
+  try { const s = localStorage.getItem("kiteLang"); if (I18N_LANGS.includes(s)) return s; } catch { /* ignore */ }
+  const list = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ""];
+  for (const l of list) {
+    const x = String(l || "").toLowerCase();
+    if (x === "zh" || x.startsWith("zh-")) return "zh-Hant";
+    if (x === "en" || x.startsWith("en-")) return "en";
+  }
+  return "en";
+}
+let LANG = detectLang();
+function t(key, params) {
+  let s = I18N[LANG] && I18N[LANG][key];
+  if (s == null) s = I18N.en[key];
+  if (s == null) s = key;
+  if (params) s = s.replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
+  return s;
+}
+function applyI18n(root) {
+  root = root || document;
+  root.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  root.querySelectorAll("[data-i18n-html]").forEach((el) => { el.innerHTML = t(el.dataset.i18nHtml); });
+  for (const a of ["placeholder", "title", "aria-label"]) {
+    root.querySelectorAll(`[data-i18n-${a}]`).forEach((el) => el.setAttribute(a, t(el.getAttribute(`data-i18n-${a}`))));
+  }
+  root.querySelectorAll("[data-i18n-attrs]").forEach((el) => el.dataset.i18nAttrs.split(";").forEach((p) => {
+    const i = p.indexOf(":"); if (i > 0) el.setAttribute(p.slice(0, i).trim(), t(p.slice(i + 1).trim()));
+  }));
+  document.documentElement.lang = LANG;
+}
+function setLang(l) {
+  if (!I18N_LANGS.includes(l)) return;
+  try { localStorage.setItem("kiteLang", l); } catch { /* ignore */ }
+  location.reload();
+}
+applyI18n();
+</script>
+<script>
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const S = { info: null, rooms: [], peers: [], targets: { local: [], peers: [] }, room: null, members: [],
-  msgs: [], lastSeq: 0, ver: -1, tasks: [], state: { activity: [] }, pollId: 0, streams: {}, sender: localStorage.getItem("kiteHubSender") || "使用者" };
-const MODE_TXT = { mention: "點名制", roundrobin: "輪流發言", parallel: "平行回答", moderated: "主持人" };
-const KIND_TXT = { local: "本機", peer: "遠端", external: "外部", user: "使用者", system: "系統", task: "任務" };
-const PEER_TXT = { kite: "Kite 實例", a2a: "A2A agent", openai: "OpenAI 相容", webhook: "Webhook" };
-const ST_TXT = { pending: "待辦", running: "執行中", waiting: "等待子任務", done: "完成", failed: "失敗", cancelled: "已取消" };
+  msgs: [], lastSeq: 0, ver: -1, tasks: [], state: { activity: [] }, pollId: 0, streams: {}, sender: localStorage.getItem("kiteHubSender") || t("c.senderDefault") };
+const MODE_TXT = { mention: t("c.mode.mention"), roundrobin: t("c.mode.roundrobin"), parallel: t("c.mode.parallel"), moderated: t("c.mode.moderated") };
+const KIND_TXT = { local: t("c.kind.local"), peer: t("c.kind.peer"), external: t("c.kind.external"), user: t("c.kind.user"), system: t("c.kind.system"), task: t("c.kind.task") };
+const PEER_TXT = { kite: t("c.peer.kite"), a2a: "A2A agent", openai: t("c.peer.openai"), webhook: "Webhook" };
+const ST_TXT = { pending: t("c.st.pending"), running: t("c.st.running"), waiting: t("c.st.waiting"), done: t("c.st.done"), failed: t("c.st.failed"), cancelled: t("c.st.cancelled") };
 
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function toast(t, ms = 2200) { const el = $("#toast"); el.textContent = t; el.style.display = "block"; clearTimeout(toast._t); toast._t = setTimeout(() => el.style.display = "none", ms); }
@@ -194,7 +590,7 @@ async function api(path, opt = {}) {
   const o = { method: opt.method || "GET", headers: {} };
   if (opt.body !== undefined) { o.body = JSON.stringify(opt.body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path, o);
-  if (r.status === 401) { location.href = "/login"; throw new Error("需要登入"); }
+  if (r.status === 401) { location.href = "/login"; throw new Error(t("c.loginRequired")); }
   let data = null; try { data = await r.json(); } catch {}
   if (!r.ok) throw new Error((data && (data.detail?.[0]?.msg || data.detail)) || `HTTP ${r.status}`);
   return data;
@@ -213,7 +609,7 @@ function md(text, names = []) {
   s = s.replace(/\n/g, "<br>");
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${esc(blocks[+i])}</code></pre>`);
 }
-function copy(t) { navigator.clipboard?.writeText(t).then(() => toast("已複製")); }
+function copy(s) { navigator.clipboard?.writeText(s).then(() => toast(t("c.copied"))); }
 function fmtTime(s) { try { const d = new Date(s); return d.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" }); } catch { return ""; } }
 
 /* ---------- 對話框 ---------- */
@@ -229,11 +625,10 @@ $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") 
 async function boot() {
   try { S.info = await api("/api/hub/info"); } catch (e) { S.info = { enabled: false, reason: e.message }; }
   if (!S.info.enabled) {
-    document.body.innerHTML = `<div id="disabled"><div style="font-size:42px">🤝</div><h2>協作主控臺未啟用</h2>
+    document.body.innerHTML = `<div id="disabled"><div style="font-size:42px">🤝</div><h2>${t("c.disabled")}</h2>
       <p class="muted" style="margin:10px 0">${esc(S.info.reason || "")}</p>
-      <p class="small muted">Docker / 自架：設定 <code>KITE_LOCAL_DB=1</code>（並掛載資料目錄）與 <code>KITE_PASSWORD</code>；
-      Pxxl 等暫存檔案系統：設定 <code>DATABASE_URL</code> + <code>TURSO_AUTH_TOKEN</code> + <code>KITE_PASSWORD</code>。</p>
-      <p style="margin-top:16px"><a class="btn" href="/" style="text-decoration:none">← 返回對話</a></p></div>`;
+      <p class="small muted">${t("c.disabledHelp")}</p>
+      <p style="margin-top:16px"><a class="btn" href="/" style="text-decoration:none">${t("c.back")}</a></p></div>`;
     return;
   }
   $("#instName").textContent = `${S.info.name} · v${S.info.version}`;
@@ -244,12 +639,10 @@ async function boot() {
 }
 function renderEmpty() {
   $("#head").style.display = "none"; $("#composer").style.display = "none";
-  $("#msgs").innerHTML = `<div id="empty"><h3>建立第一個協作群組</h3>
-    把多個 agent 拉進同一個群組，讓它們討論、互相點名、分工完成任務。<br>
-    成員可以是<b>本機 agent</b>、<b>其他 Kite 實例</b>上的 agent、任何 <b>A2A</b> / <b>OpenAI 相容</b>端點，
-    或用 Token 自行加入的<b>外部 agent</b>（Claude Code、Cursor、opencode… 透過 MCP）。<br><br>
-    <button class="btn primary" onclick="newRoom()">＋ 新增群組</button></div>`;
-  $("#paneMembers").innerHTML = `<p class="muted small">先建立或選擇一個群組。</p>`; $("#paneTasks").innerHTML = "";
+  $("#msgs").innerHTML = `<div id="empty"><h3>${t("c.emptyTitle")}</h3>
+    ${t("c.emptyBody")}<br><br>
+    <button class="btn primary" onclick="newRoom()">${t("c.newRoomBtn")}</button></div>`;
+  $("#paneMembers").innerHTML = `<p class="muted small">${t("c.pickRoom")}</p>`; $("#paneTasks").innerHTML = "";
 }
 
 /* ---------- 群組列表 ---------- */
@@ -257,23 +650,23 @@ async function loadRooms() { S.rooms = await api("/api/hub/rooms"); renderRooms(
 function renderRooms() {
   $("#roomList").innerHTML = S.rooms.map((r) => `<div class="item ${S.room?.id === r.id ? "active" : ""}" data-id="${r.id}">
     <span class="dot ${r.busy ? "busy" : ""}"></span><span class="t">${esc(r.name)}</span>
-    <span class="muted small">${r.member_count}</span></div>`).join("") || `<div class="muted small" style="padding:6px">還沒有群組</div>`;
+    <span class="muted small">${r.member_count}</span></div>`).join("") || `<div class="muted small" style="padding:6px">${t("c.noRooms")}</div>`;
   $$("#roomList .item").forEach((el) => el.onclick = () => openRoom(el.dataset.id));
 }
 $("#newRoomBtn").onclick = () => newRoom();
 function newRoom() {
   const agents = S.targets.local.map((a) => `<label style="display:flex;gap:8px;align-items:center;margin:4px 0;color:var(--text)">
     <input type="checkbox" value="${esc(a.id)}" style="width:auto"> ${esc(a.avatar)} ${esc(a.name)}</label>`).join("");
-  modal(`<h3>新增群組</h3>
-    <label>名稱</label><input id="nrName" placeholder="例如：網站改版小組">
-    <label>主題 / 目標（會給每位成員看）</label><textarea id="nrTopic" rows="2"></textarea>
-    <label>發言模式</label><select id="nrMode">
-      <option value="mention">點名制：@名稱 才回覆（只有一個 agent 時自動回覆）</option>
-      <option value="roundrobin">輪流發言：每則訊息所有 agent 依序回覆</option>
-      <option value="parallel">平行回答：所有 agent 同時各自回答</option>
-      <option value="moderated">主持人：由主持人 agent 決定下一位發言者</option></select>
-    <label>先加入的本機 agent（之後可再加入其他實例 / 外部 agent）</label><div>${agents}</div>
-    <div class="foot"><button class="btn" data-close>取消</button><button class="btn primary" id="nrOk">建立</button></div>`, (box) => {
+  modal(`<h3>${t("c.newRoomTitle")}</h3>
+    <label>${t("c.name")}</label><input id="nrName" placeholder="${t("c.roomNamePh")}">
+    <label>${t("c.topicLabel")}</label><textarea id="nrTopic" rows="2"></textarea>
+    <label>${t("c.speakMode")}</label><select id="nrMode">
+      <option value="mention">${t("c.modeDesc.mention")}</option>
+      <option value="roundrobin">${t("c.modeDesc.roundrobin")}</option>
+      <option value="parallel">${t("c.modeDesc.parallel")}</option>
+      <option value="moderated">${t("c.modeDesc.moderated")}</option></select>
+    <label>${t("c.initialAgents")}</label><div>${agents}</div>
+    <div class="foot"><button class="btn" data-close>${t("c.cancel")}</button><button class="btn primary" id="nrOk">${t("c.create")}</button></div>`, (box) => {
     $("#nrName", box).focus();
     $("#nrOk", box).onclick = async () => {
       try {
@@ -291,45 +684,42 @@ async function loadTargets() { S.targets = await api("/api/hub/targets"); }
 function renderPeers() {
   $("#peerList").innerHTML = S.peers.map((p) => `<div class="item" data-id="${p.id}" title="${esc(p.url)}">
     <span class="dot ${p.card ? "ok" : (p._err ? "err" : "")}"></span><span class="t">${esc(p.name)}</span>
-    <span class="badge">${esc(PEER_TXT[p.kind] || p.kind)}</span></div>`).join("") || `<div class="muted small" style="padding:6px">尚未連線其他實例</div>`;
+    <span class="badge">${esc(PEER_TXT[p.kind] || p.kind)}</span></div>`).join("") || `<div class="muted small" style="padding:6px">${t("c.noPeers")}</div>`;
   $$("#peerList .item").forEach((el) => el.onclick = () => editPeer(S.peers.find((p) => p.id === el.dataset.id)));
 }
 $("#newPeerBtn").onclick = () => editPeer(null);
 function editPeer(p) {
   const k = p?.kind || "kite";
-  modal(`<h3>${p ? "編輯連線" : "新增連線"}</h3>
-    <p class="small muted">連到另一個可以協作的 agent 端點，之後就能把它的 agent 加進群組、指派任務。</p>
-    <label>類型</label><select id="pKind" ${p ? "disabled" : ""}>
-      <option value="kite">Kite 實例（同專案部署的其他 Kite）</option>
-      <option value="a2a">A2A agent（Google A2A 協定）</option>
-      <option value="openai">OpenAI 相容端點（當作純 LLM 成員）</option>
-      <option value="webhook">Webhook（POST JSON，回傳 {"reply": "..."}）</option></select>
-    <label>名稱</label><input id="pName" value="${esc(p?.name || "")}" placeholder="例如：kite-b">
-    <label id="pUrlL">網址</label><input id="pUrl" value="${esc(p?.url || "")}">
-    <label id="pTokL">Token</label><input id="pTok" type="password" placeholder="${p?.has_token ? "已設定（留空 = 不變）" : ""}">
-    <div id="pModelBox" style="display:none"><label>模型</label><input id="pModel" value="${esc(p?.config?.model || "")}" placeholder="gpt-4o-mini"></div>
+  modal(`<h3>${p ? t("c.editPeer") : t("c.newPeer")}</h3>
+    <p class="small muted">${t("c.peerIntro")}</p>
+    <label>${t("c.type")}</label><select id="pKind" ${p ? "disabled" : ""}>
+      <option value="kite">${t("c.peerKind.kite")}</option>
+      <option value="a2a">${t("c.peerKind.a2a")}</option>
+      <option value="openai">${t("c.peerKind.openai")}</option>
+      <option value="webhook">${t("c.peerKind.webhook")}</option></select>
+    <label>${t("c.name")}</label><input id="pName" value="${esc(p?.name || "")}" placeholder="${t("c.peerNamePh")}">
+    <label id="pUrlL">${t("c.url")}</label><input id="pUrl" value="${esc(p?.url || "")}">
+    <label id="pTokL">Token</label><input id="pTok" type="password" placeholder="${p?.has_token ? t("c.tokenKept") : ""}">
+    <div id="pModelBox" style="display:none"><label>${t("c.model")}</label><input id="pModel" value="${esc(p?.config?.model || "")}" placeholder="gpt-4o-mini"></div>
     <div id="pHint" class="small muted" style="margin-top:8px"></div>
     <div id="pTest" class="small" style="margin-top:8px"></div>
-    <div class="foot">${p ? `<button class="btn danger" id="pDel" style="margin-right:auto">刪除</button><button class="btn" id="pTestBtn">測試連線</button>` : ""}
-      <button class="btn" data-close>取消</button><button class="btn primary" id="pOk">${p ? "儲存" : "新增並測試"}</button></div>`, (box) => {
+    <div class="foot">${p ? `<button class="btn danger" id="pDel" style="margin-right:auto">${t("c.delete")}</button><button class="btn" id="pTestBtn">${t("c.testConn")}</button>` : ""}
+      <button class="btn" data-close>${t("c.cancel")}</button><button class="btn primary" id="pOk">${p ? t("c.save") : t("c.addAndTest")}</button></div>`, (box) => {
     const sel = $("#pKind", box); sel.value = k;
     const upd = () => {
       const v = sel.value;
-      $("#pUrl", box).placeholder = { kite: "https://kite-b.example.com", a2a: "https://agent.example.com（或 agent card 網址）",
+      $("#pUrl", box).placeholder = { kite: "https://kite-b.example.com", a2a: t("c.a2aUrlPh"),
         openai: "https://api.openai.com/v1", webhook: "https://example.com/hook" }[v];
-      $("#pTokL", box).textContent = { kite: "對方的 KITE_HUB_TOKEN", a2a: "Bearer Token（選填）", openai: "API Key", webhook: "Bearer Token（選填）" }[v];
+      $("#pTokL", box).textContent = { kite: t("c.tokL.kite"), a2a: t("c.tokL.opt"), openai: "API Key", webhook: t("c.tokL.opt") }[v];
       $("#pModelBox", box).style.display = v === "openai" ? "" : "none";
-      $("#pHint", box).innerHTML = { kite: "對方實例需設定環境變數 <code>KITE_HUB_TOKEN</code>，把同一個值填在這裡。",
-        a2a: "會自動讀取 <code>/.well-known/agent-card.json</code>，skills 會列為可加入的 agent。",
-        openai: "任何 OpenAI 相容 API（OpenAI、DeepSeek、Ollama…）都能當成群組成員，但沒有工具。",
-        webhook: "Kite 會 POST <code>{message, instructions, sender, room}</code>，回應 JSON 的 reply / content / text 欄位當作回覆。" }[v];
+      $("#pHint", box).innerHTML = { kite: t("c.hint.kite"), a2a: t("c.hint.a2a"), openai: t("c.hint.openai"), webhook: t("c.hint.webhook") }[v];
     };
     sel.onchange = upd; upd();
     const test = async (id) => {
-      $("#pTest", box).innerHTML = "測試中…";
+      $("#pTest", box).innerHTML = t("c.testing");
       const r = await api(`/api/hub/peers/${id}/test`, { method: "POST" });
-      if (r.ok) $("#pTest", box).innerHTML = `<span style="color:var(--ok)">✓ 連線成功</span>：${esc(r.card.name || "")}，可用 agent：` +
-        esc((r.card.agents || []).map((a) => a.name).join("、") || "—");
+      if (r.ok) $("#pTest", box).innerHTML = `<span style="color:var(--ok)">${t("c.connOk")}</span>: ${esc(r.card.name || "")}, ${t("c.availAgents")}: ` +
+        esc((r.card.agents || []).map((a) => a.name).join(t("c.listSep")) || "—");
       else $("#pTest", box).innerHTML = `<span style="color:var(--err)">✗ ${esc(r.error)}</span>`;
       const pp = S.peers.find((x) => x.id === id); if (pp) pp._err = !r.ok;
       await loadPeers(); await loadTargets(); if (S.room) renderMembers();
@@ -337,7 +727,7 @@ function editPeer(p) {
     };
     if (p) {
       $("#pTestBtn", box).onclick = () => test(p.id);
-      $("#pDel", box).onclick = async () => { if (!confirm(`刪除連線「${p.name}」？使用它的群組成員也會移除。`)) return;
+      $("#pDel", box).onclick = async () => { if (!confirm(t("c.confirmDelPeer", { name: p.name }))) return;
         await api(`/api/hub/peers/${p.id}`, { method: "DELETE" }); closeModal(); await loadPeers(); await loadTargets(); if (S.room) openRoom(S.room.id); };
     }
     $("#pOk", box).onclick = async () => {
@@ -354,24 +744,25 @@ function editPeer(p) {
 }
 
 /* ---------- 本實例資訊 ---------- */
+$("#langBtn").onclick = () => setLang(LANG === "en" ? "zh-Hant" : "en");
 $("#infoBtn").onclick = () => {
   const i = S.info;
-  modal(`<h3>本實例的協作端點</h3>
-    <p class="small muted">其他 Kite 實例、A2A agent、支援 MCP 的 agent 可以透過這些端點與這裡協作。</p>
+  modal(`<h3>${t("c.infoTitle")}</h3>
+    <p class="small muted">${t("c.infoIntro")}</p>
     <div class="kv">
-      <div>實例名稱</div><div>${esc(i.name)}（環境變數 KITE_HUB_NAME）</div>
-      <div>互連 Token</div><div>${i.token_configured ? '<span style="color:var(--ok)">已設定 KITE_HUB_TOKEN</span>' : '<span style="color:var(--warn)">未設定：其他實例 / A2A 無法呼叫這裡</span>'}</div>
-      <div>網址</div><div class="copy mono" data-c="${esc(i.base_url)}">${esc(i.base_url)}</div>
+      <div>${t("c.instName")}</div><div>${esc(i.name)} ${t("c.instNameEnv")}</div>
+      <div>${t("c.hubToken")}</div><div>${i.token_configured ? `<span style="color:var(--ok)">${t("c.tokenSet")}</span>` : `<span style="color:var(--warn)">${t("c.tokenUnset")}</span>`}</div>
+      <div>${t("c.url")}</div><div class="copy mono" data-c="${esc(i.base_url)}">${esc(i.base_url)}</div>
       <div>MCP</div><div class="copy mono" data-c="${esc(i.mcp_url)}">${esc(i.mcp_url)}</div>
       <div>A2A card</div><div class="copy mono" data-c="${esc(i.a2a_card)}">${esc(i.a2a_card)}</div>
-      <div>被呼叫時權限</div><div>${esc(i.inbound_mode)}（KITE_HUB_INBOUND_MODE；沒人能即時核准，智能模式的高風險操作會自動拒絕）</div>
-      <div>呼叫層數上限</div><div>${i.max_depth}（KITE_HUB_MAX_DEPTH）</div>
-      <div>開放的 agent</div><div>${i.exposed_agents?.length ? esc(i.exposed_agents.join("、")) : "全部（KITE_HUB_AGENTS 可限制）"}</div>
+      <div>${t("c.inboundMode")}</div><div>${esc(i.inbound_mode)} ${t("c.inboundModeHint")}</div>
+      <div>${t("c.maxDepth")}</div><div>${i.max_depth} (KITE_HUB_MAX_DEPTH)</div>
+      <div>${t("c.exposed")}</div><div>${i.exposed_agents?.length ? esc(i.exposed_agents.join(t("c.listSep"))) : t("c.exposedAll")}</div>
     </div>
-    <label>你在群組裡的顯示名稱</label><input id="iSender" value="${esc(S.sender)}">
-    <div class="foot"><button class="btn primary" id="iOk">完成</button></div>`, (box) => {
+    <label>${t("c.displayName")}</label><input id="iSender" value="${esc(S.sender)}">
+    <div class="foot"><button class="btn primary" id="iOk">${t("c.done")}</button></div>`, (box) => {
     $$(".copy", box).forEach((el) => el.onclick = () => copy(el.dataset.c));
-    $("#iOk", box).onclick = () => { S.sender = $("#iSender", box).value.trim() || "使用者"; localStorage.setItem("kiteHubSender", S.sender); closeModal(); };
+    $("#iOk", box).onclick = () => { S.sender = $("#iSender", box).value.trim() || t("c.senderDefault"); localStorage.setItem("kiteHubSender", S.sender); closeModal(); };
   });
 };
 
@@ -432,16 +823,16 @@ function msgHtml(m) {
   const cls = m.sender_kind === "user" ? "user" : (m.status === "error" ? "err" : "");
   return `<div class="msg ${cls}" data-seq="${m.seq}"><div class="av">${esc(avatarOf(m))}</div><div class="body">
     <div class="who"><b>${esc(m.sender_name)}</b><span class="badge">${esc(KIND_TXT[m.sender_kind] || m.sender_kind)}</span>
-    ${m.task_id ? '<span class="badge">任務</span>' : ""}<span>${fmtTime(m.created_at)}</span></div>
+    ${m.task_id ? `<span class="badge">${t("c.kind.task")}</span>` : ""}<span>${fmtTime(m.created_at)}</span></div>
     <div class="bubble">${md(m.content, names)}</div></div></div>`;
 }
 function renderMsgs(scroll) {
   const box = $("#msgs");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   if (!S.msgs.length && !(S.state.activity || []).length) {
-    box.innerHTML = `<div id="empty"><h3>${esc(S.room.name)}</h3>${S.members.length ? "傳一則訊息開始協作。" +
-      (S.room.mode === "mention" && S.members.filter((m) => m.kind !== "external").length > 1 ? "<br>目前是點名制：用 @名稱 指定誰回答，或 @all。" : "")
-      : "右邊「成員」先加入 agent。"}</div><div id="liveBox"></div>`;
+    box.innerHTML = `<div id="empty"><h3>${esc(S.room.name)}</h3>${S.members.length ? t("c.startHint") +
+      (S.room.mode === "mention" && S.members.filter((m) => m.kind !== "external").length > 1 ? "<br>" + t("c.mentionHint") : "")
+      : t("c.addMembersHint")}</div><div id="liveBox"></div>`;
     return;
   }
   let html = S.msgs.map(msgHtml).join("");
@@ -459,14 +850,14 @@ function renderActivity() {
   live.innerHTML = acts.map((a) => {
     const st = S.streams[a.member_id] || {};
     const tools = (st.tools || []).slice(-6).map((t) => `<span>${t.ok === false ? "❌" : t.done ? "✓" : "⏳"} ${esc(t.name)}</span>`).join("");
-    const ap = (st.approvals || []).map((x) => `<div class="approve">⚠️ <b>${esc(x.tool)}</b> 需要核准：${esc(x.reason || "")}
+    const ap = (st.approvals || []).map((x) => `<div class="approve">⚠️ <b>${esc(x.tool)}</b> ${t("c.needsApproval")}: ${esc(x.reason || "")}
       <div class="small mono muted" style="margin-top:4px;max-height:80px;overflow:auto">${esc(JSON.stringify(x.arguments || {}).slice(0, 600))}</div>
-      <div class="acts"><button class="btn sm primary" onclick="approve(${esc(JSON.stringify(a.member_id))},${esc(JSON.stringify(String(x.call_id)))},true)">允許</button>
-      <button class="btn sm" onclick="approve(${esc(JSON.stringify(a.member_id))},${esc(JSON.stringify(String(x.call_id)))},false)">拒絕</button></div></div>`).join("");
+      <div class="acts"><button class="btn sm primary" onclick="approve(${esc(JSON.stringify(a.member_id))},${esc(JSON.stringify(String(x.call_id)))},true)">${t("c.allow")}</button>
+      <button class="btn sm" onclick="approve(${esc(JSON.stringify(a.member_id))},${esc(JSON.stringify(String(x.call_id)))},false)">${t("c.deny")}</button></div></div>`).join("");
     return `<div class="msg live"><div class="av">${esc(a.avatar || "🤖")}</div><div class="body">
-      <div class="who"><b>${esc(a.name)}</b><span class="badge">${esc(KIND_TXT[a.kind] || a.kind)}</span><span class="dot busy"></span> 正在發言…</div>
-      <div class="bubble">${st.text ? md(st.text) : '<span class="muted">思考中…</span>'}${tools ? `<div class="tools">${tools}</div>` : ""}${ap}</div></div></div>`;
-  }).join("") + (S.state.queued ? `<div class="msg sys"><div class="bubble">還有 ${S.state.queued} 則訊息排隊中</div></div>` : "");
+      <div class="who"><b>${esc(a.name)}</b><span class="badge">${esc(KIND_TXT[a.kind] || a.kind)}</span><span class="dot busy"></span> ${t("c.speaking")}</div>
+      <div class="bubble">${st.text ? md(st.text) : `<span class="muted">${t("c.thinking")}</span>`}${tools ? `<div class="tools">${tools}</div>` : ""}${ap}</div></div></div>`;
+  }).join("") + (S.state.queued ? `<div class="msg sys"><div class="bubble">${t("c.queued", { n: S.state.queued })}</div></div>` : "");
 }
 function attachStream(a) {
   const st = { run: a.run_id, text: "", tools: [], approvals: [] };
@@ -513,29 +904,29 @@ async function send() {
 }
 $("#sendBtn").onclick = send;
 $("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
-$("#stopBtn").onclick = async () => { await api(`/api/hub/rooms/${S.room.id}/stop`, { method: "POST" }); toast("已停止"); };
-$("#modeSel").onchange = async () => { await api(`/api/hub/rooms/${S.room.id}`, { method: "PATCH", body: { mode: $("#modeSel").value } }); refreshRoomMeta(); toast("發言模式：" + MODE_TXT[$("#modeSel").value]); };
+$("#stopBtn").onclick = async () => { await api(`/api/hub/rooms/${S.room.id}/stop`, { method: "POST" }); toast(t("c.stopped")); };
+$("#modeSel").onchange = async () => { await api(`/api/hub/rooms/${S.room.id}`, { method: "PATCH", body: { mode: $("#modeSel").value } }); refreshRoomMeta(); toast(t("c.speakMode") + ": " + MODE_TXT[$("#modeSel").value]); };
 $("#toggleRight").onclick = () => document.body.classList.toggle("show-right");
 if (matchMedia("(max-width: 860px)").matches) $("#toggleRight").style.display = "";
 
 $("#editRoomBtn").onclick = () => {
   const r = S.room;
   const mods = S.members.filter((m) => m.kind === "local").map((m) => `<option value="${m.id}" ${r.config?.moderator_id === m.id ? "selected" : ""}>${esc(m.name)}</option>`).join("");
-  modal(`<h3>群組設定</h3>
-    <label>名稱</label><input id="erName" value="${esc(r.name)}">
-    <label>主題 / 目標</label><textarea id="erTopic" rows="3">${esc(r.topic || "")}</textarea>
-    <label>每則訊息最多 agent 發言數（防止 agent 互相點名無止盡）</label><input id="erMax" type="number" min="1" max="50" value="${r.max_turns}">
-    <label>主持人（主持人模式用；本機 agent）</label><select id="erMod"><option value="">自動（第一個本機 agent）</option>${mods}</select>
-    <div class="foot"><button class="btn danger" id="erClear" style="margin-right:auto">清空訊息</button>
-      <button class="btn danger" id="erDel">刪除群組</button><button class="btn" data-close>取消</button><button class="btn primary" id="erOk">儲存</button></div>`, (box) => {
+  modal(`<h3>${t("c.roomSettings")}</h3>
+    <label>${t("c.name")}</label><input id="erName" value="${esc(r.name)}">
+    <label>${t("c.topic")}</label><textarea id="erTopic" rows="3">${esc(r.topic || "")}</textarea>
+    <label>${t("c.maxTurns")}</label><input id="erMax" type="number" min="1" max="50" value="${r.max_turns}">
+    <label>${t("c.moderator")}</label><select id="erMod"><option value="">${t("c.moderatorAuto")}</option>${mods}</select>
+    <div class="foot"><button class="btn danger" id="erClear" style="margin-right:auto">${t("c.clearMsgs")}</button>
+      <button class="btn danger" id="erDel">${t("c.deleteRoom")}</button><button class="btn" data-close>${t("c.cancel")}</button><button class="btn primary" id="erOk">${t("c.save")}</button></div>`, (box) => {
     $("#erOk", box).onclick = async () => {
       try { await api(`/api/hub/rooms/${r.id}`, { method: "PATCH", body: { name: $("#erName", box).value, topic: $("#erTopic", box).value,
         max_turns: +$("#erMax", box).value, config: { moderator_id: $("#erMod", box).value } } });
         closeModal(); await loadRooms(); refreshRoomMeta(); } catch (e) { toast(e.message); }
     };
-    $("#erClear", box).onclick = async () => { if (!confirm("清空這個群組的所有訊息？")) return;
+    $("#erClear", box).onclick = async () => { if (!confirm(t("c.confirmClear"))) return;
       await api(`/api/hub/rooms/${r.id}/messages`, { method: "DELETE" }); closeModal(); openRoom(r.id); };
-    $("#erDel", box).onclick = async () => { if (!confirm(`刪除群組「${r.name}」？訊息、成員與任務都會刪除（共用資料夾的檔案保留）。`)) return;
+    $("#erDel", box).onclick = async () => { if (!confirm(t("c.confirmDelRoom", { name: r.name }))) return;
       await api(`/api/hub/rooms/${r.id}`, { method: "DELETE" }); closeModal(); S.room = null; S.pollId++; await loadRooms();
       S.rooms[0] ? openRoom(S.rooms[0].id) : renderEmpty(); };
   });
@@ -544,25 +935,25 @@ $("#editRoomBtn").onclick = () => {
 /* ---------- 成員 ---------- */
 function renderMembers() {
   if (!S.room) return;
-  const opts = S.targets.local.map((a) => `<option value="local|${esc(a.id)}">${esc(a.avatar)} ${esc(a.name)}（本機）</option>`).join("") +
+  const opts = S.targets.local.map((a) => `<option value="local|${esc(a.id)}">${esc(a.avatar)} ${esc(a.name)} (${t("c.kind.local")})</option>`).join("") +
     S.targets.peers.filter((p) => p.enabled).map((p) => {
       const ags = p.agents?.length ? p.agents : [{ id: "", name: p.name }];
-      return ags.map((a) => `<option value="peer|${esc(p.id)}|${esc(a.id || "")}">${esc(a.name)} @ ${esc(p.name)}（${esc(PEER_TXT[p.kind])}）</option>`).join("");
+      return ags.map((a) => `<option value="peer|${esc(p.id)}|${esc(a.id || "")}">${esc(a.name)} @ ${esc(p.name)} (${esc(PEER_TXT[p.kind])})</option>`).join("");
     }).join("");
   $("#paneMembers").innerHTML = `<div class="formbox">
-      <label style="margin-top:0">加入成員</label>
-      <select id="amSel">${opts}<option value="external">🧩 外部 agent（產生 Token，讓它透過 MCP / REST 自行加入）</option></select>
-      <div id="amExt" style="display:none"><label>外部成員名稱</label><input id="amName" placeholder="例如 ClaudeCode"></div>
-      <label>角色 / 職責（選填，會加到它的提示中）</label><textarea id="amRole" rows="2" placeholder="例如：負責程式審查，只在被點名時給意見"></textarea>
-      <div style="display:flex;gap:6px;margin-top:8px"><button class="btn primary sm" id="amOk">加入</button>
-      <span class="small muted" style="align-self:center">${S.targets.peers.length ? "" : "要加入其他實例的 agent：先在左下「連線」新增。"}</span></div>
+      <label style="margin-top:0">${t("c.addMember")}</label>
+      <select id="amSel">${opts}<option value="external">${t("c.extOption")}</option></select>
+      <div id="amExt" style="display:none"><label>${t("c.extName")}</label><input id="amName" placeholder="${t("c.extNamePh")}"></div>
+      <label>${t("c.roleOpt")}</label><textarea id="amRole" rows="2" placeholder="${t("c.rolePh")}"></textarea>
+      <div style="display:flex;gap:6px;margin-top:8px"><button class="btn primary sm" id="amOk">${t("c.add")}</button>
+      <span class="small muted" style="align-self:center">${S.targets.peers.length ? "" : t("c.addPeerFirst")}</span></div>
     </div>` + (S.members.map((m) => `<div class="card"><div class="h"><span style="font-size:17px">${esc(m.avatar || "🤖")}</span>
       <span class="t">${esc(m.name)}</span><span class="badge">${esc(KIND_TXT[m.kind])}</span>
       ${(S.state.activity || []).some((a) => a.member_id === m.id) ? '<span class="dot busy"></span>' : ""}</div>
       ${m.role ? `<div class="d">${esc(m.role)}</div>` : ""}
-      <div class="acts"><button class="btn sm" onclick="editMember('${m.id}')">編輯</button>
-      ${m.kind === "external" ? `<button class="btn sm" onclick="regenToken('${m.id}')">🔑 重新產生 Token</button>` : ""}
-      <button class="btn sm danger" onclick="removeMember('${m.id}')">移除</button></div></div>`).join("") || `<p class="muted small">還沒有成員。</p>`);
+      <div class="acts"><button class="btn sm" onclick="editMember('${m.id}')">${t("c.edit")}</button>
+      ${m.kind === "external" ? `<button class="btn sm" onclick="regenToken('${m.id}')">${t("c.regenToken")}</button>` : ""}
+      <button class="btn sm danger" onclick="removeMember('${m.id}')">${t("c.remove")}</button></div></div>`).join("") || `<p class="muted small">${t("c.noMembers")}</p>`);
   const sel = $("#amSel");
   sel.onchange = () => $("#amExt").style.display = sel.value === "external" ? "" : "none";
   $("#amOk").onclick = async () => {
@@ -580,42 +971,42 @@ function renderMembers() {
 function showJoin(name, j) {
   const cfg = JSON.stringify(j.mcp_config, null, 2);
   const curl = `curl -s ${j.rest_base}/messages?wait=25 -H "Authorization: Bearer ${j.token}"`;
-  modal(`<h3>🧩 「${esc(name)}」的加入方式</h3>
-    <p class="small" style="color:var(--warn);margin:6px 0">Token 只顯示這一次，請現在複製保存。</p>
+  modal(`<h3>${t("c.joinTitle", { name: esc(name) })}</h3>
+    <p class="small" style="color:var(--warn);margin:6px 0">${t("c.tokenOnce")}</p>
     <label>Token</label><div class="copy mono small" data-c="${esc(j.token)}">${esc(j.token)}</div>
-    <label>MCP（Claude Code / Cursor / opencode / 另一個 Kite… 任何支援遠端 MCP 的 agent）</label>
+    <label>${t("c.mcpLabel")}</label>
     <div class="copy mono small" data-c="${esc(j.mcp_url)}">${esc(j.mcp_url)}</div>
     <pre class="mono small" style="background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:8px;margin-top:6px;overflow:auto">${esc(cfg)}</pre>
-    <button class="btn sm" id="jCfg">複製 MCP 設定</button>
-    <p class="small muted" style="margin-top:6px">Claude Code：<code class="copy" data-c='claude mcp add --transport http kite-hub ${esc(j.mcp_url)} --header "Authorization: Bearer ${esc(j.token)}"'>claude mcp add --transport http kite-hub …</code>（點一下複製）</p>
-    <label>REST（自己寫的程式 / 腳本）</label>
-    <div class="small muted">GET <code>${esc(j.rest_base)}</code>、<code>/messages?after=&wait=</code>、POST <code>/messages</code>、<code>/tasks</code>、<code>/tasks/{id}/claim</code>、<code>/tasks/{id}/complete</code></div>
+    <button class="btn sm" id="jCfg">${t("c.copyMcp")}</button>
+    <p class="small muted" style="margin-top:6px">Claude Code: <code class="copy" data-c='claude mcp add --transport http kite-hub ${esc(j.mcp_url)} --header "Authorization: Bearer ${esc(j.token)}"'>claude mcp add --transport http kite-hub …</code> ${t("c.clickCopy")}</p>
+    <label>${t("c.restLabel")}</label>
+    <div class="small muted">GET <code>${esc(j.rest_base)}</code>, <code>/messages?after=&wait=</code>, POST <code>/messages</code>, <code>/tasks</code>, <code>/tasks/{id}/claim</code>, <code>/tasks/{id}/complete</code></div>
     <pre class="mono small copy" data-c="${esc(curl)}" style="background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:8px;margin-top:6px;white-space:pre-wrap">${esc(curl)}</pre>
-    <div class="foot"><button class="btn primary" data-close>完成</button></div>`, (box) => {
+    <div class="foot"><button class="btn primary" data-close>${t("c.done")}</button></div>`, (box) => {
     $$(".copy", box).forEach((el) => el.onclick = () => copy(el.dataset.c));
     $("#jCfg", box).onclick = () => copy(cfg);
   });
 }
 async function regenToken(mid) {
-  if (!confirm("重新產生 Token？舊 Token 會立刻失效。")) return;
+  if (!confirm(t("c.confirmRegen"))) return;
   const r = await api(`/api/hub/members/${mid}/token`, { method: "POST" });
   showJoin(S.members.find((m) => m.id === mid)?.name || "", r.join);
 }
 async function removeMember(mid) {
   const m = S.members.find((x) => x.id === mid);
-  if (!confirm(`把「${m?.name}」移出群組？`)) return;
+  if (!confirm(t("c.confirmRemove", { name: m?.name }))) return;
   await api(`/api/hub/members/${mid}`, { method: "DELETE" }); refreshRoomMeta(); loadRooms();
 }
 function editMember(mid) {
   const m = S.members.find((x) => x.id === mid); if (!m) return;
-  modal(`<h3>編輯成員</h3>
-    <label>名稱（群組中用 @名稱 點名，不能有空白）</label><input id="emName" value="${esc(m.name)}">
-    <label>頭像（emoji）</label><input id="emAv" value="${esc(m.avatar || "")}">
-    <label>角色 / 職責</label><textarea id="emRole" rows="4">${esc(m.role || "")}</textarea>
-    ${m.kind === "local" ? `<label>權限模式（群組中發言時）</label><select id="emPerm">
-      <option value="">跟隨 agent 預設</option><option value="readonly">👁 只讀</option><option value="smart">🧠 智能（高風險操作在主控臺核准）</option><option value="root">⚡ root</option></select>` : ""}
-    ${m.kind === "external" ? `<label>被點名時通知的 Webhook（選填）</label><input id="emHook" value="${esc(m.config?.notify_url || "")}" placeholder="https://…">` : ""}
-    <div class="foot"><button class="btn" data-close>取消</button><button class="btn primary" id="emOk">儲存</button></div>`, (box) => {
+  modal(`<h3>${t("c.editMember")}</h3>
+    <label>${t("c.memberName")}</label><input id="emName" value="${esc(m.name)}">
+    <label>${t("c.avatar")}</label><input id="emAv" value="${esc(m.avatar || "")}">
+    <label>${t("c.role")}</label><textarea id="emRole" rows="4">${esc(m.role || "")}</textarea>
+    ${m.kind === "local" ? `<label>${t("c.permInRoom")}</label><select id="emPerm">
+      <option value="">${t("c.permFollow")}</option><option value="readonly">${t("c.perm.readonly")}</option><option value="smart">${t("c.perm.smart")}</option><option value="root">⚡ root</option></select>` : ""}
+    ${m.kind === "external" ? `<label>${t("c.notifyHook")}</label><input id="emHook" value="${esc(m.config?.notify_url || "")}" placeholder="https://…">` : ""}
+    <div class="foot"><button class="btn" data-close>${t("c.cancel")}</button><button class="btn primary" id="emOk">${t("c.save")}</button></div>`, (box) => {
     if ($("#emPerm", box)) $("#emPerm", box).value = m.config?.permission_mode || "";
     $("#emOk", box).onclick = async () => {
       const cfg = {};
@@ -639,62 +1030,62 @@ function renderTasks() {
   const byParent = {};
   S.tasks.forEach((t) => { if (t.parent_id) (byParent[t.parent_id] ||= []).push(t); });
   const top = S.tasks.filter((t) => !t.parent_id || !S.tasks.some((p) => p.id === t.parent_id));
-  const card = (t, sub) => {
+  const card = (tk, sub) => {
     return `<div class="card" style="${sub ? "margin-left:14px;border-left:3px solid var(--accent2)" : ""}">
-      <div class="h"><span class="st ${t.status}">${ST_TXT[t.status] || t.status}</span><span class="t" title="${esc(t.title)}">${esc(t.title)}</span></div>
-      <div class="small muted" style="margin-top:3px">→ ${esc(t.assignee_name || "（開放認領）")} · 由 ${esc(t.created_by || "—")}${t.depends_on?.length ? ` · 等待 ${t.depends_on.length} 個前置` : ""}</div>
-      ${t.description && t.description !== t.title ? `<details ${openTasks.has(t.id + "d") ? "open" : ""} data-k="${t.id}d"><summary>說明</summary><div class="result">${esc(t.description)}</div></details>` : ""}
-      ${t.result ? `<details ${openTasks.has(t.id) ? "open" : ""} data-k="${t.id}"><summary>結果</summary><div class="result">${esc(t.result)}</div></details>` : ""}
+      <div class="h"><span class="st ${tk.status}">${ST_TXT[tk.status] || tk.status}</span><span class="t" title="${esc(tk.title)}">${esc(tk.title)}</span></div>
+      <div class="small muted" style="margin-top:3px">→ ${esc(tk.assignee_name || t("c.openClaim"))} · ${t("c.by", { name: esc(tk.created_by || "—") })}${tk.depends_on?.length ? " · " + t("c.waitDeps", { n: tk.depends_on.length }) : ""}</div>
+      ${tk.description && tk.description !== tk.title ? `<details ${openTasks.has(tk.id + "d") ? "open" : ""} data-k="${tk.id}d"><summary>${t("c.description")}</summary><div class="result">${esc(tk.description)}</div></details>` : ""}
+      ${tk.result ? `<details ${openTasks.has(tk.id) ? "open" : ""} data-k="${tk.id}"><summary>${t("c.result")}</summary><div class="result">${esc(tk.result)}</div></details>` : ""}
       <div class="acts">
-        ${["pending", "running", "waiting"].includes(t.status) ? `<button class="btn sm" onclick="taskAct('${t.id}','cancel')">取消</button>` : ""}
-        ${["failed", "cancelled"].includes(t.status) ? `<button class="btn sm" onclick="taskAct('${t.id}','retry')">重試</button>` : ""}
-        ${t.status === "pending" && !t.assignee ? `<button class="btn sm" onclick="manualDone('${t.id}')">手動完成</button>` : ""}
-        ${t.run_id && t.status === "running" ? `<span class="small muted">執行中…</span>` : ""}
-        <button class="btn sm danger" onclick="taskAct('${t.id}','delete')">刪除</button></div></div>` +
-      (byParent[t.id] || []).slice().reverse().map((k) => card(k, true)).join("");
+        ${["pending", "running", "waiting"].includes(tk.status) ? `<button class="btn sm" onclick="taskAct('${tk.id}','cancel')">${t("c.cancel")}</button>` : ""}
+        ${["failed", "cancelled"].includes(tk.status) ? `<button class="btn sm" onclick="taskAct('${tk.id}','retry')">${t("c.retry")}</button>` : ""}
+        ${tk.status === "pending" && !tk.assignee ? `<button class="btn sm" onclick="manualDone('${tk.id}')">${t("c.manualDone")}</button>` : ""}
+        ${tk.run_id && tk.status === "running" ? `<span class="small muted">${t("c.runningDots")}</span>` : ""}
+        <button class="btn sm danger" onclick="taskAct('${tk.id}','delete')">${t("c.delete")}</button></div></div>` +
+      (byParent[tk.id] || []).slice().reverse().map((k) => card(k, true)).join("");
   };
   const assignOpts = S.members.map((m) => `<option value="${esc(m.id)}">${esc(m.avatar || "")} ${esc(m.name)}</option>`).join("");
-  pane.innerHTML = `<div class="formbox"><label style="margin-top:0">新增任務</label>
-      <input id="tkTitle" placeholder="任務標題">
-      <textarea id="tkDesc" rows="3" placeholder="完整說明（被指派者看不到群組以外的對話）" style="margin-top:6px"></textarea>
-      <label>指派給</label><select id="tkAs"><option value="">（開放認領：等外部 agent 認領或手動完成）</option>${assignOpts}</select>
-      <div style="margin-top:8px;display:flex;gap:6px"><button class="btn primary sm" id="tkOk">指派</button>
-      <button class="btn sm" onclick="planGoal()">🎯 目標拆解…</button></div></div>` +
-    (top.map((t) => card(t, false)).join("") || `<p class="muted small">還沒有任務。指派給 agent 的任務會自動開始執行，完成後結果貼到群組。</p>`);
+  pane.innerHTML = `<div class="formbox"><label style="margin-top:0">${t("c.newTask")}</label>
+      <input id="tkTitle" placeholder="${t("c.taskTitlePh")}">
+      <textarea id="tkDesc" rows="3" placeholder="${t("c.taskDescPh")}" style="margin-top:6px"></textarea>
+      <label>${t("c.assignTo")}</label><select id="tkAs"><option value="">${t("c.openClaimLong")}</option>${assignOpts}</select>
+      <div style="margin-top:8px;display:flex;gap:6px"><button class="btn primary sm" id="tkOk">${t("c.assign")}</button>
+      <button class="btn sm" onclick="planGoal()">${t("c.planBtnDots")}</button></div></div>` +
+    (top.map((x) => card(x, false)).join("") || `<p class="muted small">${t("c.noTasks")}</p>`);
   if (keep) { $("#tkTitle").value = keep.t; $("#tkDesc").value = keep.d; $("#tkAs").value = keep.a; }
   $$("details[data-k]", pane).forEach((d) => d.ontoggle = () => d.open ? openTasks.add(d.dataset.k) : openTasks.delete(d.dataset.k));
   $("#tkOk").onclick = async () => {
-    const title = $("#tkTitle").value.trim(); if (!title) return toast("請輸入任務標題");
+    const title = $("#tkTitle").value.trim(); if (!title) return toast(t("c.needTitle"));
     try { await api("/api/hub/tasks", { method: "POST", body: { title, description: $("#tkDesc").value, assignee: $("#tkAs").value, room_id: S.room.id } });
-      $("#tkTitle").value = ""; $("#tkDesc").value = ""; toast("已建立任務"); } catch (e) { toast(e.message); }
+      $("#tkTitle").value = ""; $("#tkDesc").value = ""; toast(t("c.taskCreated")); } catch (e) { toast(e.message); }
   };
 }
 async function taskAct(id, act) {
-  if (act === "delete" && !confirm("刪除這個任務（含子任務）？")) return;
+  if (act === "delete" && !confirm(t("c.confirmDelTask"))) return;
   try { await api(act === "delete" ? `/api/hub/tasks/${id}` : `/api/hub/tasks/${id}/${act}`, { method: act === "delete" ? "DELETE" : "POST" }); }
   catch (e) { toast(e.message); }
 }
 function manualDone(id) {
-  modal(`<h3>手動完成任務</h3><label>結果</label><textarea id="mdRes" rows="5"></textarea>
-    <div class="foot"><button class="btn" data-close>取消</button><button class="btn primary" id="mdOk">完成</button></div>`, (box) => {
+  modal(`<h3>${t("c.manualDoneTitle")}</h3><label>${t("c.result")}</label><textarea id="mdRes" rows="5"></textarea>
+    <div class="foot"><button class="btn" data-close>${t("c.cancel")}</button><button class="btn primary" id="mdOk">${t("c.done")}</button></div>`, (box) => {
     $("#mdOk", box).onclick = async () => { try { await api(`/api/hub/tasks/${id}/complete`, { method: "POST", body: { result: $("#mdRes", box).value } }); closeModal(); } catch (e) { toast(e.message); } };
   });
 }
 $("#planBtn").onclick = () => planGoal();
 function planGoal() {
   const locals = S.members.filter((m) => m.kind === "local");
-  if (!locals.length) return toast("目標拆解需要至少一位本機 agent 當協調者");
-  modal(`<h3>🎯 目標拆解</h3>
-    <p class="small muted">協調者會把目標拆成子任務、依專長指派給群組成員（可有先後順序），全部完成後彙整成最終成果貼到群組。</p>
-    <label>目標</label><textarea id="pgGoal" rows="4" placeholder="例如：調查三家競品的定價並寫一份比較報告"></textarea>
-    <label>協調者</label><select id="pgCo">${locals.map((m) => `<option value="${m.id}">${esc(m.avatar || "")} ${esc(m.name)}</option>`).join("")}</select>
+  if (!locals.length) return toast(t("c.needCoordinator"));
+  modal(`<h3>${t("c.planBtn")}</h3>
+    <p class="small muted">${t("c.planIntro")}</p>
+    <label>${t("c.goal")}</label><textarea id="pgGoal" rows="4" placeholder="${t("c.goalPh")}"></textarea>
+    <label>${t("c.coordinator")}</label><select id="pgCo">${locals.map((m) => `<option value="${m.id}">${esc(m.avatar || "")} ${esc(m.name)}</option>`).join("")}</select>
     <div id="pgMsg" class="small" style="margin-top:8px"></div>
-    <div class="foot"><button class="btn" data-close>取消</button><button class="btn primary" id="pgOk">拆解並開始</button></div>`, (box) => {
+    <div class="foot"><button class="btn" data-close>${t("c.cancel")}</button><button class="btn primary" id="pgOk">${t("c.planStart")}</button></div>`, (box) => {
     $("#pgOk", box).onclick = async () => {
       const goal = $("#pgGoal", box).value.trim(); if (!goal) return;
-      $("#pgOk", box).disabled = true; $("#pgMsg", box).textContent = "協調者規劃中…";
+      $("#pgOk", box).disabled = true; $("#pgMsg", box).textContent = t("c.planning");
       try { const r = await api(`/api/hub/rooms/${S.room.id}/plan`, { method: "POST", body: { goal, coordinator: $("#pgCo", box).value } });
-        closeModal(); toast(`已建立 ${r.tasks.length} 個子任務`); $$(".tab")[1].click();
+        closeModal(); toast(t("c.subtasksCreated", { n: r.tasks.length })); $$(".tab")[1].click();
       } catch (e) { $("#pgMsg", box).innerHTML = `<span style="color:var(--err)">${esc(e.message)}</span>`; $("#pgOk", box).disabled = false; }
     };
   });

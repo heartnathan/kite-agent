@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 import hub as hub_mod
+import hub_skills
 from hub import Hub, HubError
 
 PUBLIC_PREFIXES = ("/api/hub/v1/", "/.well-known/agent")
@@ -159,13 +160,13 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         m = hub.member_by_token(_bearer(request))
         if m:
             return "member", m
-        raise HTTPException(401, "需要 Bearer Token：實例互連用 KITE_HUB_TOKEN，外部 agent 用成員 Token")
+        raise HTTPException(401, "Bearer token required: KITE_HUB_TOKEN for instance-to-instance calls, a member token for external agents")
 
     def need_instance(request: Request):
         if not instance_ok(request):
             if not hub.token:
-                raise HTTPException(403, "此實例未設定 KITE_HUB_TOKEN，不接受其他實例 / A2A 呼叫")
-            raise HTTPException(401, "需要 Bearer KITE_HUB_TOKEN")
+                raise HTTPException(403, "KITE_HUB_TOKEN is not set on this instance; calls from other instances / A2A are not accepted")
+            raise HTTPException(401, "Bearer KITE_HUB_TOKEN required")
 
     def depth_of(request: Request, body_depth: int = 0) -> int:
         try:
@@ -207,7 +208,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     @r.delete("/api/hub/peers/{pid}")
     def del_peer(pid: str):
         if not hub.delete_peer(pid):
-            raise HTTPException(404, "連線不存在")
+            raise HTTPException(404, "Connection not found")
         return {"ok": True}
 
     @r.post("/api/hub/peers/{pid}/test")
@@ -247,7 +248,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     def get_room(rid: str):
         room = hub.get_room(rid)
         if not room:
-            raise HTTPException(404, "群組不存在")
+            raise HTTPException(404, "Room not found")
         return {**room, "members": hub.members(rid), "state": hub.room_state(rid), "folder": hub.room_dir(rid)}
 
     @r.patch("/api/hub/rooms/{rid}")
@@ -260,7 +261,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     @r.delete("/api/hub/rooms/{rid}")
     def del_room(rid: str):
         if not hub.delete_room(rid):
-            raise HTTPException(404, "群組不存在")
+            raise HTTPException(404, "Room not found")
         return {"ok": True}
 
     @r.post("/api/hub/rooms/{rid}/members", status_code=201)
@@ -297,7 +298,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     @r.delete("/api/hub/members/{mid}")
     def del_member(mid: str):
         if not hub.remove_member(mid):
-            raise HTTPException(404, "成員不存在")
+            raise HTTPException(404, "Member not found")
         return {"ok": True}
 
     @r.get("/api/hub/rooms/{rid}/messages")
@@ -324,7 +325,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     def poll(rid: str, after: int = 0, v: int = -1, wait: float = 25.0):
         """長輪詢：有新訊息 / 發言狀態 / 任務變化就回傳（最多等 wait 秒）。"""
         if not hub.get_room(rid):
-            raise HTTPException(404, "群組不存在")
+            raise HTTPException(404, "Room not found")
         cur = hub.version_counter
         if v >= cur:
             cur = hub.wait_change(v, max(0.0, min(wait, 55.0)))
@@ -403,7 +404,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         need_instance(request)
         job = hub.wait_job(jid, wait)
         if not job:
-            raise HTTPException(404, "工作不存在或已過期")
+            raise HTTPException(404, "Job not found or expired")
         return hub.public_job(job)
 
     @r.post("/api/hub/v1/jobs/{jid}/cancel")
@@ -411,7 +412,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         need_instance(request)
         job = hub.jobs.get(jid)
         if not job:
-            raise HTTPException(404, "工作不存在或已過期")
+            raise HTTPException(404, "Job not found or expired")
         job["cancel"].cancel()
         return {"ok": True}
 
@@ -422,7 +423,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
             return hub.get_room(m["room_id"]), m
         room = hub.find_room(room_id) if room_id else None
         if not room:
-            raise HTTPException(400, "實例 Token 需要指定 room_id")
+            raise HTTPException(400, "The instance token requires room_id")
         return room, None
 
     def room_view(room, me):
@@ -498,7 +499,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     def v1_claim(tid: str, request: Request):
         kind, me = scope(request)
         if kind != "member":
-            raise HTTPException(400, "認領任務需要成員 Token")
+            raise HTTPException(400, "Claiming a task requires a member token")
         try:
             return task_view(hub.claim_task(tid, me), me)
         except HubError as e:
@@ -509,9 +510,9 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         kind, me = scope(request)
         t = hub.get_task(tid)
         if not t:
-            raise HTTPException(404, "任務不存在")
+            raise HTTPException(404, "Task not found")
         if kind == "member" and (t["room_id"] != me["room_id"] or (t["assignee"] and t["assignee"] != me["id"])):
-            raise HTTPException(403, "這不是指派給你的任務")
+            raise HTTPException(403, "This task is not assigned to you")
         try:
             return task_view(hub.complete_task(tid, body.result, body.failed,
                                                by=me["name"] if me else "外部 agent"), me)
@@ -523,23 +524,23 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         S = {"type": "string"}
         I = {"type": "integer"}
         room_tools = [
-            ("hub_room_info", "查看你所在的協作群組：名稱、主題、成員。", {}, []),
-            ("hub_read_messages", "讀取群組訊息（after = 上次讀到的 seq；wait 秒數可長輪詢等待新訊息，最多 55）。",
+            ("hub_room_info", "Show the collaboration room you are in: name, topic and members.", {}, []),
+            ("hub_read_messages", "Read room messages (after = the last seq you read; wait = seconds to long-poll for new messages, max 55).",
              {"after": I, "wait": I, "only_mentions": {"type": "boolean"}}, []),
-            ("hub_post_message", "在群組發言；用 @名稱 點名成員（被點名的 agent 會回覆）。", {"content": S}, ["content"]),
-            ("hub_list_tasks", "列出群組任務（可篩選 status：pending/running/waiting/done/failed/cancelled）。",
+            ("hub_post_message", "Post a message in the room; mention members with @name (mentioned agents will reply).", {"content": S}, ["content"]),
+            ("hub_list_tasks", "List the room's tasks (optionally filter by status: pending/running/waiting/done/failed/cancelled).",
              {"status": S}, []),
-            ("hub_create_task", "建立任務並指派給成員（留空 = 開放認領）；指派給 agent 會自動執行。",
+            ("hub_create_task", "Create a task and assign it to a member (empty = open for anyone to claim); tasks assigned to an agent run automatically.",
              {"title": S, "description": S, "assignee": S}, ["title"]),
-            ("hub_claim_task", "認領一個開放的任務。", {"task_id": S}, ["task_id"]),
-            ("hub_complete_task", "回報任務完成（或 failed=true 表示失敗），result 是完整成果。",
+            ("hub_claim_task", "Claim an open task.", {"task_id": S}, ["task_id"]),
+            ("hub_complete_task", "Report a task as done (or failed=true if it failed); result is the complete output.",
              {"task_id": S, "result": S, "failed": {"type": "boolean"}}, ["task_id", "result"]),
         ]
         inst_tools = [
-            ("hub_list_agents", "列出這個 Kite 實例可被呼叫的 agent。", {}, []),
-            ("hub_ask_agent", "請這個 Kite 實例上的某個 agent 處理一則訊息並等待回覆。",
+            ("hub_list_agents", "List the agents on this Kite instance that can be called.", {}, []),
+            ("hub_ask_agent", "Ask an agent on this Kite instance to handle a message and wait for its reply.",
              {"agent": S, "message": S}, ["message"]),
-            ("hub_list_rooms", "列出協作群組。", {}, []),
+            ("hub_list_rooms", "List collaboration rooms.", {}, []),
         ]
         lst = list(room_tools)
         if kind == "instance":
@@ -561,7 +562,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
             job["event"].wait()
             return {"ok": job["status"] == "done", "agent": job["agent"], "reply": job["reply"] or job["error"]}
         if not room:
-            raise HubError("找不到群組（實例 Token 需要 room_id）")
+            raise HubError("Room not found (the instance token requires room_id)")
         if name == "hub_room_info":
             return room_view(room, me)
         if name == "hub_read_messages":
@@ -585,12 +586,40 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         if name == "hub_complete_task":
             t = hub.get_task(str(args.get("task_id") or ""))
             if not t or t["room_id"] != room["id"]:
-                raise HubError("任務不存在")
+                raise HubError("Task not found")
             if me and t["assignee"] and t["assignee"] != me["id"]:
-                raise HubError("這不是指派給你的任務")
+                raise HubError("This task is not assigned to you")
             return task_view(hub.complete_task(t["id"], str(args.get("result") or ""), bool(args.get("failed")),
                                                by=me["name"] if me else "外部 agent"), me)
-        raise HubError(f"未知工具：{name}")
+        raise HubError(f"Unknown tool: {name}")
+
+    INSTRUCTIONS = ("You have joined a Kite collaboration room. Start with hub_room_info to learn about the room and its members, "
+                    "keep reading new messages with hub_read_messages (pass after and wait), "
+                    "post with hub_post_message (@name to mention someone), and use the task tools to claim and report work.")
+    SKILL_METHODS = {"skills/list", "skills/get", "resources/list", "resources/read",
+                     "resources/directory/read", "resources/templates/list"}
+
+    def capabilities() -> dict:
+        caps: dict = {"tools": {"listChanged": False}}
+        if hub_skills.enabled():
+            caps["resources"] = {"listChanged": False}
+            caps["extensions"] = {hub_skills.EXT_ID: {"directoryRead": True}}
+        return caps
+
+    def skill_call(method: str, params: dict) -> dict:
+        cat = hub_skills.SkillCatalog(hub.folder_skills, hub.db.list_skills())
+        cursor = params.get("cursor")
+        if method == "skills/list":
+            return cat.list(cursor)
+        if method == "skills/get":
+            return cat.get(str(params.get("uri") or ""))
+        if method == "resources/list":
+            return {"resources": cat.resources()}
+        if method == "resources/templates/list":
+            return {"resourceTemplates": []}
+        if method == "resources/read":
+            return cat.read(str(params.get("uri") or ""))
+        return cat.read_dir(str(params.get("uri") or ""), cursor)
 
     @r.get("/mcp/hub")
     def mcp_get():
@@ -626,12 +655,10 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
                 if method == "initialize":
                     want = params.get("protocolVersion")
                     ver = want if want in MCP_VERSIONS else MCP_VERSIONS[1]
-                    res = {"protocolVersion": ver, "capabilities": {"tools": {"listChanged": False}},
-                           "serverInfo": {"name": "kite-hub", "title": f"Kite 協作主控臺（{hub.public_name()}）",
+                    res = {"protocolVersion": ver, "capabilities": capabilities(),
+                           "serverInfo": {"name": "kite-hub", "title": f"Kite collaboration hub ({hub.public_name()})",
                                           "version": hub.version},
-                           "instructions": ("你加入了 Kite 協作群組。先用 hub_room_info 了解群組與成員，"
-                                            "用 hub_read_messages（帶 after 與 wait）持續讀取新訊息，"
-                                            "用 hub_post_message 發言（@名稱 點名），用任務工具認領 / 回報工作。")}
+                           "instructions": INSTRUCTIONS}
                 elif method == "ping":
                     res = {}
                 elif method == "tools/list":
@@ -643,8 +670,20 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
                         res = {"content": [{"type": "text", "text": text}], "isError": False}
                     except HubError as e:
                         res = {"content": [{"type": "text", "text": str(e)}], "isError": True}
-                elif method in ("resources/list", "prompts/list"):
-                    res = {method.split("/")[0]: []}
+                elif method == "server/discover":
+                    res = {"resultType": "complete", "supportedVersions": list(MCP_VERSIONS),
+                           "capabilities": capabilities(),
+                           "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "kite-hub",
+                                                                            "version": hub.version}},
+                           "instructions": INSTRUCTIONS, "ttlMs": 60000, "cacheScope": "private"}
+                elif hub_skills.enabled() and method in SKILL_METHODS:
+                    try:
+                        res = skill_call(method, params)
+                    except hub_skills.SkillsError as e:
+                        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": str(e)}}
+                elif method in ("resources/list", "resources/templates/list", "prompts/list"):
+                    key = {"resources/templates/list": "resourceTemplates"}.get(method, method.split("/")[0])
+                    res = {key: []}
                 else:
                     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
                 return {"jsonrpc": "2.0", "id": mid, "result": res}
@@ -668,8 +707,8 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         b = base_url(request)
         return {
             "protocolVersion": "0.3.0", "name": f"Kite Agent · {hub.public_name()}",
-            "description": "Kite Agent 實例：可呼叫的 agent 以 skills 列出（message.metadata.agent 指定，預設 "
-                           f"{hub_mod.DEFAULT_AGENT}）。",
+            "description": "Kite Agent instance: callable agents are listed as skills (choose one with message.metadata.agent; default "
+                           f"{hub_mod.DEFAULT_AGENT}).",
             "url": b + "/a2a", "preferredTransport": "JSONRPC", "version": hub.version,
             "capabilities": {"streaming": False, "pushNotifications": False, "stateTransitionHistory": False},
             "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
@@ -682,7 +721,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
     @r.get("/.well-known/agent-card.json")
     def card1(request: Request):
         if not hub.token:
-            raise HTTPException(404, "A2A 未啟用（未設定 KITE_HUB_TOKEN）")
+            raise HTTPException(404, "A2A is not enabled (KITE_HUB_TOKEN is not set)")
         return agent_card(request)
 
     @r.get("/.well-known/agent.json")
@@ -709,7 +748,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
         if not instance_ok(request):
             code = 403 if not hub.token else 401
             return JSONResponse({"jsonrpc": "2.0", "id": None,
-                                 "error": {"code": -32001, "message": "需要 Bearer KITE_HUB_TOKEN"}}, status_code=code)
+                                 "error": {"code": -32001, "message": "Bearer KITE_HUB_TOKEN required"}}, status_code=code)
         try:
             msg = await request.json()
         except ValueError:
@@ -723,7 +762,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
                 m = params.get("message") or {}
                 text = Hub.a2a_text(m)
                 if not text:
-                    return {"error": {"code": -32602, "message": "message 沒有文字內容"}}
+                    return {"error": {"code": -32602, "message": "message has no text content"}}
                 meta = {**(params.get("metadata") or {}), **(m.get("metadata") or {})}
                 agent = str(meta.get("agent") or meta.get("skill") or "")
                 job = hub.start_job(agent, text, origin="a2a", context_id=m.get("contextId") or "",

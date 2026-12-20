@@ -320,9 +320,10 @@ def resolve_default(db) -> tuple[dict | None, str]:
 
 
 SUMMARY_PROMPT = (
-    "你是對話摘要器。請把以下較早的對話（含工具呼叫與結果）濃縮成條列摘要，"
-    "保留：使用者的目標與要求、已確認的事實與數據、做過的決定、已建立或修改的檔案、"
-    "尚未完成的事項。使用正體中文，最多 800 字，不要加入新內容。"
+    "You are a conversation summarizer. Condense the earlier conversation below (including tool calls and results) "
+    "into a bulleted summary. Keep: the user's goals and requirements, confirmed facts and figures, decisions made, "
+    "files created or modified, and unfinished items. Write in the language the conversation is in, "
+    "at most about 500 words, and do not add anything new."
 )
 
 
@@ -359,12 +360,12 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     msgs.append(user_msg)
 
     if not provider:
-        err = "尚未設定 LLM 供應商：請到左下角「🔌」新增供應商並設定預設模型"
+        err = "No LLM provider configured: open 🔌 (bottom left) to add a provider and set a default model"
         store.add_message({"role": "assistant", "content": "⚠️ " + err}, "error")
         emit({"type": "error", "error": err})
         return {"ok": False, "content": err, "status": "error"}
     if not model:
-        err = "尚未選擇預設模型：請到左下角「🔌」拉取模型並設為預設"
+        err = "No default model selected: open 🔌 (bottom left) to fetch models and set one as default"
         store.add_message({"role": "assistant", "content": "⚠️ " + err}, "error")
         emit({"type": "error", "error": err})
         return {"ok": False, "content": err, "status": "error"}
@@ -403,15 +404,15 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     if not workspace:
         for name, t in tools_mod.TOOL_INDEX.items():
             if t["group"] in tools_mod.WORKSPACE_GROUPS:
-                disabled.setdefault(name, "沒有工作區")
+                disabled.setdefault(name, "No workspace")
     if not skills_map:
-        disabled.setdefault("load_skill", "沒有可用的 skill")
+        disabled.setdefault("load_skill", "No skills available")
     if not (hub_ctx or {}).get("hub") and not tools_mod.hub_available():
         for name, t in tools_mod.TOOL_INDEX.items():
             if t["group"] == "hub":
-                disabled.setdefault(name, "協作主控臺只在伺服器模式可用")
+                disabled.setdefault(name, "The collaboration hub is only available in server mode")
     if depth + 1 > SUBAGENT_DEPTH:
-        disabled.setdefault("spawn_subagent", "子代理層數上限")
+        disabled.setdefault("spawn_subagent", "Subagent depth limit")
     # 權限模式：只讀時不提供會修改東西的工具（執行時另外再檢查一次）
     perm_hidden: dict[str, str] = {}
     builtin_names = []
@@ -435,10 +436,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             return _cancelled(store, emit, None)
         for name, err in mcp.errors.items():
             emit({"type": "notice", "level": "warn",
-                  "text": f"MCP 伺服器「{name}」無法使用：{err}"})
+                  "text": f"MCP server \"{name}\" is unavailable: {err}"})
         for name, warn in mcp.warnings.items():
             emit({"type": "notice", "level": "warn",
-                  "text": f"MCP 伺服器「{name}」：{warn}"})
+                  "text": f"MCP server \"{name}\": {warn}"})
         mcp_specs = []
         for s in mcp.specs:
             fn = s["function"]["name"]
@@ -457,35 +458,35 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         if agent.get("system_prompt"):
             parts.append(agent["system_prompt"].strip())
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        env = [f"目前時間：{now}"]
+        env = [f"Current time: {now}"]
         if workspace and any(n in allowed for n in ("write_file", "read_file", "run_shell")):
             if workspace_cwd:
-                env.append(f"你有一個工作區。本對話的資料夾是 /{workspace_cwd}：檔案工具的相對路徑、"
-                           "run_shell / run_python 的工作目錄都是它，產出的檔案請放在這裡。"
-                           f"以 / 開頭的路徑代表工作區根目錄（例如 /{tools_mod.PROJ_DIR}/<名稱>/ 是跨對話共用的專案資料夾）。"
-                           "工作區根目錄只能放資料夾，不能直接放檔案。")
+                env.append(f"You have a workspace. This conversation's folder is /{workspace_cwd}: relative paths in file tools "
+                           "and the working directory of run_shell / run_python both point to it, so put the files you produce here. "
+                           f"Paths starting with / refer to the workspace root (e.g. /{tools_mod.PROJ_DIR}/<name>/ is a project folder shared across conversations). "
+                           "The workspace root may only contain folders, not files.")
             else:
-                env.append("你有一個工作區資料夾，檔案工具與 run_shell / run_python 都以它為根目錄；"
-                           f"根目錄只能放資料夾，檔案請放在資料夾內（例如 /{tools_mod.PROJ_DIR}/<名稱>/）。")
+                env.append("You have a workspace folder; file tools and run_shell / run_python use it as their root. "
+                           f"The root may only contain folders, so put files inside a folder (e.g. /{tools_mod.PROJ_DIR}/<name>/).")
             if "zip_files" in allowed:
-                env.append("打包 / 壓縮檔案或資料夾用 zip_files，解壓縮用 unzip_file；不要用 shell 的 zip / unzip"
-                           "（執行環境不一定有安裝）。工具回報「不存在」時，請看錯誤裡的實際解析路徑與建議路徑再重試。")
-            env.append("使用者可從下載連結取得檔案，格式："
-                       f"{(file_url or (lambda r: '/api/files/' + r))('工作區路徑')}")
+                env.append("Use zip_files to pack / compress files or folders and unzip_file to extract; do not use the shell's zip / unzip "
+                           "(they may not be installed). When a tool reports that a path does not exist, check the resolved path and the suggested path in the error before retrying.")
+            env.append("The user can get files through download links of the form: "
+                       f"{(file_url or (lambda r: '/api/files/' + r))('<workspace-path>')}")
         env.append(perm_mod.prompt_note(mode))
         if depth:
-            env.append(f"你是子代理（第 {depth} 層），完成交代的任務後直接回報結果。")
-        parts.append("## 執行環境\n" + "\n".join("- " + e for e in env))
+            env.append(f"You are a subagent (depth {depth}). When the assigned task is done, report the result directly.")
+        parts.append("## Environment\n" + "\n".join("- " + e for e in env))
         if skills_map and "load_skill" in allowed:
             lines, total = [], 0
             for s in sorted(skills_map.values(), key=lambda x: x["name"]):
-                line = f"- {s['name']}：{(s.get('description') or '')[:300]}"
+                line = f"- {s['name']}: {(s.get('description') or '')[:300]}"
                 total += len(line)
                 if total > 8000:
-                    lines.append("- …（還有更多，可用 load_skill 試名稱）")
+                    lines.append("- … (more available; try a name with load_skill)")
                     break
                 lines.append(line)
-            parts.append("## 可用 Skills\n符合任務時，先呼叫 load_skill(name) 讀取完整說明再照做。\n"
+            parts.append("## Available skills\nWhen one fits the task, call load_skill(name) first to read its full instructions, then follow them.\n"
                          + "\n".join(lines))
         if any(n.startswith("memory_") for n in allowed):
             mems = store.list_memories()
@@ -500,14 +501,14 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                     if total > 3000:
                         break
                     lines.append(line)
-                parts.append("## 長期記憶（相關片段；可用 memory_search 查更多）\n" + "\n".join(lines))
+                parts.append("## Long-term memory (relevant excerpts; use memory_search for more)\n" + "\n".join(lines))
         todos = store.get_todos()
         if todos and "todo_write" in allowed:
             mark = {"completed": "✅", "in_progress": "🔄", "pending": "⬜"}
-            parts.append("## 目前待辦清單\n" + "\n".join(
+            parts.append("## Current to-do list\n" + "\n".join(
                 f"{mark.get(t['status'], '⬜')} {t['content']}" for t in todos))
         if state["summary"]:
-            parts.append("## 先前對話摘要（較早的訊息已濃縮）\n" + state["summary"])
+            parts.append("## Summary of earlier conversation (older messages condensed)\n" + state["summary"])
         return "\n\n".join(parts)
 
     def shrink_tools(lst, keep_last: int, limit: int):
@@ -515,7 +516,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         n = len(lst)
         for i, m in enumerate(lst):
             if m["role"] == "tool" and i < n - keep_last and len(m["content"]) > limit:
-                m = {**m, "content": m["content"][:limit] + f"…（舊的工具輸出已截斷，原長 {len(m['content'])} 字）"}
+                m = {**m, "content": m["content"][:limit] + f"… (old tool output truncated; original length {len(m['content'])} chars)"}
             out.append(m)
         return out
 
@@ -554,20 +555,20 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     def summarize(head: list[dict]) -> str:
         lines = []
         if state["summary"]:
-            lines.append("【更早的摘要】\n" + state["summary"])
+            lines.append("[Earlier summary]\n" + state["summary"])
         for m in head:
             if m["role"] == "tool":
-                lines.append(f"[工具結果] {m['content'][:800]}")
+                lines.append(f"[Tool result] {m['content'][:800]}")
             elif m.get("tool_calls"):
                 calls = ", ".join(f"{tc['function']['name']}({tc['function']['arguments'][:200]})"
                                   for tc in m["tool_calls"])
-                lines.append(f"[助理呼叫工具] {m.get('content') or ''} {calls}")
+                lines.append(f"[Assistant tool call] {m.get('content') or ''} {calls}")
             else:
-                lines.append(f"[{'使用者' if m['role'] == 'user' else '助理'}] {m.get('content') or ''}")
+                lines.append(f"[{'User' if m['role'] == 'user' else 'Assistant'}] {m.get('content') or ''}")
         transcript = "\n".join(lines)
         if len(transcript) > CONTEXT_CHARS * 0.8:
             transcript = transcript[-int(CONTEXT_CHARS * 0.8):]
-        emit({"type": "notice", "level": "info", "text": "對話過長，正在摘要較早的內容…"})
+        emit({"type": "notice", "level": "info", "text": "Conversation is long; summarizing earlier messages…"})
         try:
             r = run_cancellable(lambda: llm_mod.chat_once(provider, model, [
                 {"role": "system", "content": SUMMARY_PROMPT},
@@ -578,8 +579,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         except Cancelled:
             raise
         except Exception as exc:  # noqa: BLE001
-            emit({"type": "notice", "level": "warn", "text": f"摘要失敗，改為直接省略較早訊息：{exc}"})
-        return (state["summary"] + "\n" if state["summary"] else "") + "（更早的對話內容已省略）"
+            emit({"type": "notice", "level": "warn", "text": f"Summarization failed; dropping earlier messages instead: {exc}"})
+        return (state["summary"] + "\n" if state["summary"] else "") + "(earlier conversation omitted)"
 
     def check_permission(call: dict) -> str | None:
         """依權限模式檢查；回傳拒絕訊息（JSON 字串）或 None（可以執行）。"""
@@ -605,7 +606,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                                           depth=depth, agent=agent.get("name", ""))
         except Exception as exc:  # noqa: BLE001
             allow = False
-            reason = f"{reason}；核准流程失敗：{exc}"
+            reason = f"{reason}; approval flow failed: {exc}"
         if allow:
             return None
         if cancel.is_set():
@@ -669,7 +670,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 except Exception as exc:  # noqa: BLE001
                     retryable = getattr(exc, "retryable", True) if isinstance(exc, llm_mod.LLMError) else True
                     if not retryable or attempt >= LLM_RETRIES:
-                        msg = str(exc) if isinstance(exc, llm_mod.LLMError) else f"內部錯誤：{exc}"
+                        msg = str(exc) if isinstance(exc, llm_mod.LLMError) else f"Internal error: {exc}"
                         return _fail(store, emit, msg, round_text)
                     attempt += 1
                     delay = min(_retry_delay() * (2 ** (attempt - 1)), 30)
@@ -683,7 +684,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 if round_text:
                     store.add_message({"role": "assistant", "content": round_text})
                 else:
-                    store.add_message({"role": "assistant", "content": "（模型沒有回傳內容）"}, "empty")
+                    store.add_message({"role": "assistant", "content": "(the model returned no content)"}, "empty")
                 emit({"type": "done", "content": round_text})
                 return {"ok": True, "content": round_text, "status": "ok"}
 
@@ -738,7 +739,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             pending_calls = []
             cancel.raise_if()
 
-        note = f"（已達到最大工具輪數 {max_iter}，停止。可回覆「繼續」接著做。）"
+        note = f"(Reached the maximum of {max_iter} tool rounds; stopped. Reply \"continue\" to keep going.)"
         store.add_message({"role": "assistant", "content": note}, "stopped")
         emit({"type": "done", "content": note, "reason": "max_iterations"})
         return {"ok": True, "content": note, "status": "max_iterations"}
@@ -761,9 +762,9 @@ def _cancelled(store, emit, pending_calls):
     for c in pending_calls or []:
         store.add_message({"role": "tool", "tool_call_id": c["id"], "name": c["name"],
                            "content": '{"ok": false, "error": "已被使用者停止"}'})
-    store.add_message({"role": "assistant", "content": "（已停止）"}, "cancelled")
+    store.add_message({"role": "assistant", "content": "(stopped)"}, "cancelled")
     emit({"type": "cancelled"})
-    return {"ok": False, "content": "（已停止）", "status": "cancelled"}
+    return {"ok": False, "content": "(stopped)", "status": "cancelled"}
 
 
 # ---------------------------------------------------------------- 伺服器模式組裝
@@ -810,7 +811,7 @@ def run_agent_stream(db, agent: dict, session_id: str, user_message: str,
             _auto_title(db, session_id, user_message)
             db.touch_session(session_id)
         except Exception as exc:  # noqa: BLE001
-            q.put({"type": "error", "error": f"內部錯誤：{exc}"})
+            q.put({"type": "error", "error": f"Internal error: {exc}"})
         finally:
             q.put(None)
 
