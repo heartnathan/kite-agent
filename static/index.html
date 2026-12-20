@@ -41,6 +41,11 @@
   --inline-code: rgba(255,255,255,.08);
   --user-bubble: #141413;
   --shadow: 0 1px 2px rgba(0,0,0,.25), 0 6px 24px rgba(0,0,0,.22);
+  /* primary buttons + focus ring (v2.9.2): white on these stays >= 4.5:1 (WCAG AA) */
+  --primary-bg: #b5522f;
+  --primary-bg2: #a94c2b;
+  --on-primary: #ffffff;
+  --focus-ring: #8fb3ff;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -65,6 +70,10 @@
   --inline-code: rgba(0,0,0,.06);
   --user-bubble: #efece3;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 6px 24px rgba(0,0,0,.06);
+  --primary-bg: #b5522f;
+  --primary-bg2: #a94c2b;
+  --on-primary: #ffffff;
+  --focus-ring: #2f5fb3;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
@@ -123,7 +132,7 @@ body {
   transition: .15s;
 }
 .btn:hover { border-color: var(--accent); }
-.btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2));
+.btn.primary { background: linear-gradient(135deg, var(--primary-bg), var(--primary-bg2));
   border: none; font-weight: 600; }
 #statusDot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted);
   align-self: center; }
@@ -572,7 +581,7 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 
 /* ================= claude.ai-style layout / theme (light + dark) ================= */
 body { background: var(--bg); }
-.btn.primary { color: #fff; }
+.btn.primary { color: var(--on-primary); }
 :root[data-theme="light"] .hl-k { color: #8839c4; } :root[data-theme="light"] .hl-s { color: #2f7d32; }
 :root[data-theme="light"] .hl-c { color: #8a8880; } :root[data-theme="light"] .hl-n { color: #b3541e; }
 :root[data-theme="light"] .hl-t { color: #c4352b; } :root[data-theme="light"] .hl-a { color: #946200; }
@@ -781,6 +790,21 @@ body.artDrag iframe { pointer-events: none; }
   #artResize { display: none; }
   .artChip { max-width: 100%; }
 }
+/* sidebar footer (v2.9.2). v2.8/v2.9 grew this row from 2-3 items to 6-7 (console, language, theme, sign-out),
+   all in one non-wrapping flex row with the default align-items: stretch. "New chat" (flex: 1) got squeezed to its
+   min-content width, wrapped onto several lines, and every sibling was stretched to that height: tall bars that also
+   overflowed the 280px sidebar. Layout now: "New chat" on its own single-line row, compact square icon buttons below. */
+#sidebarFoot { flex-wrap: wrap; align-items: center; gap: 8px 4px; }
+#sidebarFoot #newChatBtn { flex: 1 1 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  display: flex; align-items: center; justify-content: center; gap: 6px; }
+#sidebarFoot .btn:not(.primary) { flex: 0 0 auto; width: 32px; min-width: 0; height: 32px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1;
+  background: transparent; border-color: transparent; color: var(--text); }
+#sidebarFoot .btn:not(.primary):hover { background: var(--hover2); border-color: var(--accent); }
+#sidebarFoot .btn.primary:hover { filter: brightness(1.08); }
+#sidebarFoot .btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#sidebarFoot #statusDot { margin-left: auto; margin-right: 4px; flex: 0 0 auto; }
+.btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -816,7 +840,7 @@ body.artDrag iframe { pointer-events: none; }
   <div id="sessSearchWrap"><input id="sessSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search chats (Ctrl+K)" data-i18n-placeholder="side.searchPh" aria-label="Search chats" data-i18n-aria-label="side.searchPh"></div>
   <div id="sessionList"></div>
   <div id="sidebarFoot">
-    <button class="btn primary" id="newChatBtn" style="flex:1" data-i18n="side.newChat">＋ New chat</button>
+    <button class="btn primary" id="newChatBtn" data-i18n="side.newChat">＋ New chat</button>
     <button class="btn" id="settingsBtn" title="Settings: models / skills / MCP / memory / data" data-i18n-title="side.settingsTitle">⚙️</button>
     <a class="btn" id="consoleBtn" href="/console" title="Collaboration hub: multi-agent group chat, task assignment, cross-instance collaboration" data-i18n-title="side.consoleTitle" style="text-decoration:none">🤝</a>
     <button class="btn" id="langBtn" title="Language / 語言">🌐</button>

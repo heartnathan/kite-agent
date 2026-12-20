@@ -3429,7 +3429,7 @@ check("run_agent passes hub depth + 1 to MCP (hub run at depth 2 → 3; plain ch
 
 section("Single version constant")
 import version as _ver  # noqa: E402
-check("version.py VERSION is 2.9.1", _ver.VERSION == "2.9.1", _ver.VERSION)
+check("version.py VERSION is 2.9.2", _ver.VERSION == "2.9.2", _ver.VERSION)
 check("mcp_client CLIENT_VERSION / clientInfo / User-Agent come from version.py",
       mcp_client.CLIENT_VERSION == _ver.VERSION and mcp_client.CLIENT_INFO["version"] == _ver.VERSION
       and _ver.VERSION in mcp_client.user_agent())
@@ -3438,6 +3438,134 @@ _msrc = open(os.path.join(ROOT, "mcp_client.py"), encoding="utf-8").read()
 check("no stale version literals in web.py / mcp_client.py",
       "from version import VERSION" in _wsrc and not re.search(r'^VERSION\s*=\s*"', _wsrc, re.M)
       and not re.search(r'^CLIENT_VERSION\s*=\s*"', _msrc, re.M))
+
+section("Frontend: sidebar footer layout + contrast (v2.9.2)")
+_ihtml = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+_icss = _ihtml[_ihtml.index("<style>") + 7:_ihtml.index("</style>")]
+
+
+def _theme_vars(theme):
+    m = re.search(r':root\[data-theme="%s"\]\s*\{(.*?)\}' % theme, _icss, re.S)
+    return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", m.group(1))) if m else {}
+
+
+def _lum(h):
+    h = h.strip().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    c = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def _contrast(a, b):
+    la, lb = _lum(a), _lum(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+for _th in ("dark", "light"):
+    _v = _theme_vars(_th)
+    _need = ["--primary-bg", "--primary-bg2", "--on-primary", "--focus-ring", "--text", "--muted", "--panel", "--panel2", "--hover2"]
+    check(f"{_th} theme defines the footer / primary-button variables", all(k in _v for k in _need),
+          [k for k in _need if k not in _v])
+    if all(k in _v for k in _need):
+        _pairs = {"on-primary / primary-bg": (_v["--on-primary"], _v["--primary-bg"]),
+                  "on-primary / primary-bg2": (_v["--on-primary"], _v["--primary-bg2"]),
+                  "text / panel (sidebar)": (_v["--text"], _v["--panel"]),
+                  "text / hover2 (hovered icon button)": (_v["--text"], _v["--hover2"]),
+                  "muted / panel": (_v["--muted"], _v["--panel"])}
+        _low = {k: round(_contrast(*ab), 2) for k, ab in _pairs.items() if _contrast(*ab) < 4.5}
+        check(f"{_th} theme: sidebar / primary button text contrast >= 4.5:1 (WCAG AA)", not _low, _low)
+        check(f"{_th} theme: focus ring >= 3:1 against the sidebar", _contrast(_v["--focus-ring"], _v["--panel"]) >= 3,
+              round(_contrast(_v["--focus-ring"], _v["--panel"]), 2))
+check(".btn.primary uses the theme's primary variables (no hard-coded #fff on the light accent)",
+      "var(--on-primary)" in _icss and "linear-gradient(135deg, var(--primary-bg), var(--primary-bg2))" in _icss
+      and ".btn.primary { color: #fff; }" not in _icss)
+check("sidebar footer has visible hover + focus-visible states",
+      re.search(r"#sidebarFoot \.btn:not\(\.primary\):hover\s*\{[^}]*background", _icss) is not None
+      and re.search(r"#sidebarFoot \.btn:focus-visible\s*\{[^}]*outline:\s*2px", _icss) is not None)
+
+_jsdom_dir = None
+for _cand in [os.environ.get("KITE_JSDOM", ""), os.path.join(ROOT, "node_modules"), "/workspace/work/pan/node_modules"]:
+    if _cand and os.path.isfile(os.path.join(_cand, "jsdom", "package.json")):
+        _jsdom_dir = _cand
+        break
+if node and _jsdom_dir:
+    _jsprog = r"""
+const { JSDOM } = require(process.argv[1] + "/jsdom");
+const html = require("fs").readFileSync(process.argv[2], "utf8");
+const dom = new JSDOM(html, { pretendToBeVisual: true });
+const { document: d } = dom.window;
+const out = {};
+const rules = [];
+(function walk(list, media) {
+  for (const r of list) {
+    if (r.selectorText !== undefined) rules.push({ sel: r.selectorText, style: r.style, media });
+    else if (r.cssRules) walk(r.cssRules, (r.media && r.media.mediaText) || media);
+  }
+})(d.styleSheets[0].cssRules, "");
+const matches = (el, sel) => { try { return el.matches(sel); } catch { return false; } };
+const rulesFor = (el) => rules.filter((r) => matches(el, r.sel));
+const foot = d.getElementById("sidebarFoot");
+const kids = foot ? [...foot.children] : [];
+out.footIds = kids.map((e) => e.id);
+out.footParent = foot && foot.parentElement.id;
+// no rule anywhere gives a footer button width:100% (the "full-width bar" symptom)
+out.fullWidth = [];
+for (const el of kids) for (const r of rulesFor(el)) if (/^100%/.test(r.style.width) || /^100%/.test(r.style.minWidth)) out.fullWidth.push(el.id + " <- " + r.sel);
+const decl = (el, prop) => { let v = ""; for (const r of rulesFor(el)) if (!r.media && r.style.getPropertyValue(prop)) v = r.style.getPropertyValue(prop); return v; };
+out.footAlign = decl(foot, "align-items");
+out.footWrap = decl(foot, "flex-wrap");
+const nc = d.getElementById("newChatBtn");
+out.newChatWs = decl(nc, "white-space");
+out.newChatInlineFlex = nc.getAttribute("style") || "";
+out.icons = kids.filter((e) => e.classList.contains("btn") && !e.classList.contains("primary"))
+  .map((e) => ({ id: e.id, width: decl(e, "width"), height: decl(e, "height"), padding: decl(e, "padding"), flex: decl(e, "flex") }));
+// project / agent picker buttons keep their own compact .btn.sm look and are not hit by full-width rules
+out.pickerFull = [];
+for (const id of ["projEditBtn", "projNewBtn", "agentEditBtn", "agentNewBtn"]) {
+  const el = d.getElementById(id);
+  if (!el) { out.pickerFull.push(id + " missing"); continue; }
+  for (const r of rulesFor(el)) if (/^100%/.test(r.style.width)) out.pickerFull.push(id + " <- " + r.sel);
+  if (!el.classList.contains("sm")) out.pickerFull.push(id + " lost .sm");
+}
+// footer rules must not leak onto the session "..." menu or the picker rows
+const sb = d.createElement("button"); const menu = d.createElement("div"); menu.id = "sessMenu"; menu.appendChild(sb); d.body.appendChild(menu);
+out.menuHitByFoot = rulesFor(sb).filter((r) => /sidebarFoot/.test(r.sel)).map((r) => r.sel);
+out.menuFull = rulesFor(sb).some((r) => r.style.width === "100%");
+out.pickerHitByFoot = ["projEditBtn", "agentNewBtn"].flatMap((id) => rulesFor(d.getElementById(id)).filter((r) => /sidebarFoot/.test(r.sel)).map((r) => r.sel));
+// mobile drawer rules intact
+out.drawer = rules.some((r) => /768px/.test(r.media) && r.sel === "#sidebar" && /translateX\(-100%\)/.test(r.style.transform))
+  && rules.some((r) => /768px/.test(r.media) && r.sel === "#sidebar.open")
+  && rules.some((r) => /768px/.test(r.media) && /body\.sideOpen #sideScrim/.test(r.sel));
+console.log(JSON.stringify(out));
+"""
+    _pr = subprocess.run([node, "-e", _jsprog, _jsdom_dir, os.path.join(ROOT, "static", "index.html")],
+                         capture_output=True, text=True, timeout=60)
+    try:
+        _o = json.loads(_pr.stdout.strip().splitlines()[-1])
+    except Exception:
+        _o = None
+    check("jsdom: sidebar footer harness ran", _o is not None, (_pr.stderr or _pr.stdout)[-300:])
+    if _o:
+        check("jsdom: footer sits directly in #sidebar with New chat first",
+              _o["footParent"] == "sidebar" and _o["footIds"][:2] == ["newChatBtn", "settingsBtn"], _o["footIds"])
+        check("jsdom: no CSS rule gives a sidebar footer button width:100%", not _o["fullWidth"], _o["fullWidth"])
+        check("jsdom: footer does not stretch its buttons (align-items: center, wraps instead of overflowing)",
+              _o["footAlign"] == "center" and _o["footWrap"] == "wrap", (_o["footAlign"], _o["footWrap"]))
+        check("jsdom: New chat label stays on one line", _o["newChatWs"] == "nowrap", _o["newChatWs"])
+        check("jsdom: New chat has no inline flex that would override the footer layout (flex-basis 100%)",
+              "flex" not in _o["newChatInlineFlex"], _o["newChatInlineFlex"])
+        _bad = [i for i in _o["icons"] if i["width"] != "32px" or i["height"] != "32px" or not i["flex"].startswith("0 0")]
+        check("jsdom: footer icon buttons are compact 32px squares that do not grow",
+              len(_o["icons"]) >= 5 and not _bad, _bad or _o["icons"])
+        check("jsdom: agent / project picker buttons keep .btn.sm and are not full width", not _o["pickerFull"], _o["pickerFull"])
+        check("jsdom: footer rules do not leak onto the session menu or picker buttons",
+              not _o["menuHitByFoot"] and not _o["pickerHitByFoot"] and _o["menuFull"],
+              (_o["menuHitByFoot"], _o["pickerHitByFoot"], _o["menuFull"]))
+        check("jsdom: mobile drawer rules (768px) intact", _o["drawer"])
+else:
+    print("SKIP jsdom sidebar footer checks (node or jsdom not found; set KITE_JSDOM to a node_modules dir)")
 
 print("\n" + "=" * 40)
 if fails:
