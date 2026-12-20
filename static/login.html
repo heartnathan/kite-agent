@@ -5,24 +5,38 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title data-i18n="login.pageTitle">Sign in · Kite Agent</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/theme.css">
+<script>/* theme: follow localStorage "kiteTheme" (system / light / dark) */
+(function () {
+  var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function apply() {
+    var p = "system";
+    try { p = localStorage.getItem("kiteTheme") || "system"; } catch (e) { /* ignore */ }
+    var dark = p === "dark" || (p !== "light" && (!mq || mq.matches));
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  }
+  apply();
+  if (mq && mq.addEventListener) mq.addEventListener("change", apply);
+})();
+</script>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
-body { display: flex; align-items: center; justify-content: center; background: #0b0e14; color: #e6e9f0;
+body { display: flex; align-items: center; justify-content: center; background: var(--bg, #0b0e14); color: var(--text, #e6e9f0);
   font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
-form { width: min(340px, 90vw); background: #11151f; border: 1px solid #232a3b; border-radius: 16px; padding: 28px; }
+form { width: min(340px, 90vw); background: var(--panel, #11151f); border: 1px solid var(--border, #232a3b); border-radius: 16px; padding: 28px; }
 h1 { font-size: 20px; margin-bottom: 18px; display: flex; align-items: center; gap: 10px; }
 h1 img { width: 28px; height: 28px; }
-input { width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #232a3b; background: #0b0e14;
-  color: #e6e9f0; font-size: 15px; outline: none; }
-input:focus { border-color: #4f7cff; }
+input { width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border, #232a3b); background: var(--bg, #0b0e14);
+  color: var(--text, #e6e9f0); font-size: 15px; outline: none; }
+input:focus { border-color: var(--accent, #4f7cff); }
 button { width: 100%; margin-top: 14px; padding: 12px; border: 0; border-radius: 10px; color: #fff; font-size: 15px;
-  cursor: pointer; background: linear-gradient(135deg, #4f7cff, #7c5cff); }
+  cursor: pointer; background: linear-gradient(135deg, var(--accent, #4f7cff), var(--accent2, #7c5cff)); }
 button:disabled { opacity: .5; cursor: default; }
-#err { color: #ff5d5d; font-size: 13px; min-height: 18px; margin-top: 10px; }
-#lang { margin-top: 14px; text-align: center; font-size: 12px; color: #8a93a8; }
-#lang a { color: #8a93a8; text-decoration: none; }
-#lang a.on, #lang a:hover { color: #e6e9f0; }
+#err { color: var(--err, #ff5d5d); font-size: 13px; min-height: 18px; margin-top: 10px; }
+#lang { margin-top: 14px; text-align: center; font-size: 12px; color: var(--muted, #8a93a8); }
+#lang a { color: var(--muted, #8a93a8); text-decoration: none; }
+#lang a.on, #lang a:hover { color: var(--text, #e6e9f0); }
 </style>
 </head>
 <body>

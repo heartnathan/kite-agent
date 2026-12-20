@@ -6,21 +6,65 @@
 <title>Kite Agent</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="mask-icon" href="/favicon.svg" color="#4f7cff">
-<meta name="theme-color" content="#0b0e14">
+<meta name="theme-color" content="#262624">
+<script>/* theme: data-theme from localStorage "kiteTheme" (system / light / dark), before first paint */
+(function () {
+  var p = "system";
+  try { p = localStorage.getItem("kiteTheme") || "system"; } catch (e) { /* ignore */ }
+  var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  var dark = p === "dark" || (p !== "light" && (!mq || mq.matches));
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+})();
+</script>
 <style>
-:root {
-  --bg: #0b0e14;
-  --panel: #11151f;
-  --panel2: #161b28;
-  --border: #232a3b;
-  --text: #e6e9f0;
-  --muted: #8a93a8;
-  --accent: #4f7cff;
-  --accent2: #7c5cff;
-  --ok: #2fbf71;
-  --err: #ff5d5d;
-  --warn: #ffb020;
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #262624;
+  --panel: #1f1e1d;
+  --panel2: #30302e;
+  --border: #3e3e3a;
+  --text: #ece9e0;
+  --muted: #a3a199;
+  --accent: #d97757;
+  --accent2: #c96442;
+  --ok: #4caf7a;
+  --err: #f07167;
+  --warn: #e5a643;
   --mono: "SF Mono", "Cascadia Code", Consolas, monospace;
+  --card: #1f1e1d;
+  --hover: rgba(255,255,255,.05);
+  --hover2: #3a3a37;
+  --code-bg: #1a1a18;
+  --code-text: #e6e3da;
+  --link: #8fb3ff;
+  --soft: #c2bfb6;
+  --inline-code: rgba(255,255,255,.08);
+  --user-bubble: #141413;
+  --shadow: 0 1px 2px rgba(0,0,0,.25), 0 6px 24px rgba(0,0,0,.22);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #faf9f5;
+  --panel: #f3f1ea;
+  --panel2: #ffffff;
+  --border: #e1ddd2;
+  --text: #1f1e1d;
+  --muted: #6f6d66;
+  --accent: #c96442;
+  --accent2: #d97757;
+  --ok: #1f8a4c;
+  --err: #c4352b;
+  --warn: #a86a00;
+  --card: #ffffff;
+  --hover: rgba(0,0,0,.04);
+  --hover2: #ece9e0;
+  --code-bg: #f6f4ee;
+  --code-text: #2b2a27;
+  --link: #2f5fb3;
+  --soft: #55534d;
+  --inline-code: rgba(0,0,0,.06);
+  --user-bubble: #efece3;
+  --shadow: 0 1px 2px rgba(0,0,0,.05), 0 6px 24px rgba(0,0,0,.06);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
@@ -30,7 +74,7 @@ body {
   display: flex; overflow: hidden;
 }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: #2a3245; border-radius: 4px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 
 /* ---------- 側欄 ---------- */
 #sidebar {
@@ -112,26 +156,26 @@ body {
 .msg.assistant .bubble { background: var(--panel2); border: 1px solid var(--border);
   border-bottom-left-radius: 4px; }
 .msg.error .bubble { border-color: var(--err); color: var(--err); }
-.bubble code { font-family: var(--mono); font-size: 12.5px; background: rgba(255,255,255,.08);
+.bubble code { font-family: var(--mono); font-size: 12.5px; background: var(--inline-code);
   padding: 1px 5px; border-radius: 4px; }
-.bubble pre { background: #0a0d13; border: 1px solid var(--border); border-radius: 8px;
+.bubble pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
   padding: 12px; overflow-x: auto; margin: 8px 0; font-size: 12.5px; }
 .bubble pre code { background: none; padding: 0; }
-.bubble a { color: #7aa2ff; }
+.bubble a { color: var(--link); }
 
 /* tool call 卡片（2.4.0：精簡可收合卡片，連續呼叫自動分組） */
 .toolcard {
   margin: 6px 0; border: 1px solid var(--border); border-radius: 10px;
-  background: #0d1119; font-size: 12.5px; overflow: hidden; white-space: normal;
+  background: var(--card); font-size: 12.5px; overflow: hidden; white-space: normal;
   transition: border-color .2s;
 }
 .toolcard .head {
   padding: 7px 10px; display: flex; align-items: center; gap: 8px; min-width: 0;
   background: var(--panel2); cursor: pointer; user-select: none; line-height: 1.4;
 }
-.toolcard .head:hover { background: #1a2030; }
+.toolcard .head:hover { background: var(--hover2); }
 .toolcard .head .ic { font-size: 14px; width: 18px; text-align: center; flex: none; }
-.toolcard .head .name { color: #c9d4f2; font-weight: 600; white-space: nowrap; flex: none; }
+.toolcard .head .name { color: var(--text); font-weight: 600; white-space: nowrap; flex: none; }
 .toolcard .head .mcp { font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px;
   padding: 0 6px; flex: none; }
 .toolcard .head .args { color: var(--muted); font-family: var(--mono); font-size: 11.5px; flex: 1; min-width: 0;
@@ -162,8 +206,8 @@ body {
 .tcSecHead button { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 6px;
   font-size: 11px; padding: 1px 7px; cursor: pointer; font-family: inherit; }
 .tcSecHead button:hover { color: var(--text); border-color: var(--accent); }
-.tcPre { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #d5dbea; white-space: pre-wrap;
-  word-break: break-word; background: #090c12; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+.tcPre { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--code-text); white-space: pre-wrap;
+  word-break: break-word; background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
   max-height: 340px; overflow: auto; }
 .tcPre.full { max-height: 70vh; }
 .tcTerm { background: #05070a; color: #cfe3cf; border-color: #1c2a1f; }
@@ -174,15 +218,15 @@ body {
 .tcFoot.bad { color: var(--err); }
 .tcErr { color: var(--err); background: rgba(255,93,93,.08); border: 1px solid rgba(255,93,93,.35); border-radius: 8px;
   padding: 7px 10px; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; margin-bottom: 8px; }
-.tcMore { margin-top: 4px; background: none; border: 1px dashed var(--border); color: #9fb4e8; border-radius: 6px;
+.tcMore { margin-top: 4px; background: none; border: 1px dashed var(--border); color: var(--link); border-radius: 6px;
   padding: 2px 10px; font-size: 11.5px; cursor: pointer; font-family: inherit; }
 .tcLinks { display: flex; flex-direction: column; gap: 6px; }
-.tcLinks a { color: #9fb4e8; text-decoration: none; font-size: 12.5px; }
+.tcLinks a { color: var(--link); text-decoration: none; font-size: 12.5px; }
 .tcLinks a:hover { text-decoration: underline; }
 .tcLinks .u { color: var(--muted); font-size: 11px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tcLinks .s { color: #aeb7cc; font-size: 12px; }
+.tcLinks .s { color: var(--soft); font-size: 12px; }
 .toolcard .sub { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 3px; }
-.toolcard .sub .subrow { display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: #9aa6c2; min-width: 0; }
+.toolcard .sub .subrow { display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--soft); min-width: 0; }
 .toolcard .sub .subrow .a { font-family: var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .toolcard .sub .subrow .s.ok { color: var(--ok); } .toolcard .sub .subrow .s.err { color: var(--err); } .toolcard .sub .subrow .s.run { color: var(--warn); }
 /* 連續的工具呼叫分成一組 */
@@ -326,7 +370,7 @@ body {
 #modeBadge { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
   color: var(--muted); margin-left: auto; white-space: nowrap; }
 #modeBadge.server { color: var(--ok); border-color: rgba(47,191,113,.5); }
-#modeBadge.browser { color: #7aa2ff; border-color: rgba(122,162,255,.5); }
+#modeBadge.browser { color: var(--link); border-color: rgba(122,162,255,.5); }
 #chatHead .hbtn { padding: 5px 10px; font-size: 12px; }
 #bodyRow { flex: 1; display: flex; min-height: 0; }
 #centerCol { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -342,14 +386,14 @@ body {
 .todo.in_progress span.t { color: var(--warn); }
 .fileItem { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 4px 4px calc(4px + var(--d, 0) * 14px);
   font-family: var(--mono); border-radius: 6px; min-width: 0; }
-.fileItem:hover { background: rgba(255,255,255,.04); }
+.fileItem:hover { background: var(--hover); }
 .fileItem .fic { flex: none; font-size: 13px; }
 .ftDir { cursor: pointer; user-select: none; font-family: inherit; }
 .ftDir .chev { color: var(--muted); width: 10px; flex: none; transition: transform .15s; font-family: var(--mono); }
 .ftDir.open .chev { transform: rotate(90deg); }
 .ftDir .dn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.ftDir.cur .dn { color: #9fb4e8; font-weight: 600; }
-.ftDir .tag { font-size: 10px; margin-left: 6px; padding: 0 6px; border-radius: 999px; border: 1px solid rgba(122,162,255,.5); color: #9fb4e8; font-weight: 400; }
+.ftDir.cur .dn { color: var(--link); font-weight: 600; }
+.ftDir .tag { font-size: 10px; margin-left: 6px; padding: 0 6px; border-radius: 999px; border: 1px solid rgba(122,162,255,.5); color: var(--link); font-weight: 400; }
 .ftLegacy .dn { color: var(--warn); }
 .ftFile { padding-left: calc(18px + var(--d, 0) * 14px); }
 .fileItem .acts { display: inline-flex; gap: 4px; align-items: center; flex: none; opacity: .35; }
@@ -360,7 +404,7 @@ body {
 .ftLegacy + .ftFile .ftAct, .ftFile .ftAct[data-a="mv"] { color: var(--warn); border-color: rgba(255,176,32,.5); }
 .ftEmpty, .ftLoading { font-size: 11.5px; color: var(--muted); padding: 2px 4px 2px calc(22px + var(--d, 0) * 14px); }
 @media (hover: none) { .fileItem .acts { opacity: 1; } }
-.fileItem a { color: #9fb4e8; text-decoration: none; flex: 1; overflow: hidden;
+.fileItem a { color: var(--link); text-decoration: none; flex: 1; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .fileItem .sz { color: var(--muted); font-size: 11px; }
 .fileItem .x { cursor: pointer; opacity: .5; }
@@ -369,7 +413,7 @@ body {
   background: var(--panel2); color: var(--text); cursor: pointer; flex-shrink: 0; font-size: 16px; }
 #sendBtn.stop { background: var(--err); }
 .notice { font-size: 12px; color: var(--muted); margin: 6px 0; padding: 6px 10px;
-  border-left: 3px solid var(--border); background: rgba(255,255,255,.02); border-radius: 4px; }
+  border-left: 3px solid var(--border); background: var(--hover); border-radius: 4px; }
 .notice.warn { border-color: var(--warn); color: var(--warn); }
 .notice.err { border-color: var(--err); color: var(--err); }
 .bubble h1, .bubble h2, .bubble h3 { font-size: 15px; margin: 6px 0 2px; }
@@ -389,7 +433,7 @@ body {
 @media (max-width: 640px) { #modelSelect { max-width: 110px; } }
 #permBadge { font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border);
   color: var(--muted); white-space: nowrap; cursor: default; }
-#permBadge.readonly { color: #7aa2ff; border-color: rgba(122,162,255,.5); }
+#permBadge.readonly { color: var(--link); border-color: rgba(122,162,255,.5); }
 #permBadge.smart { color: var(--ok); border-color: rgba(47,191,113,.5); }
 #permBadge.root { color: var(--err); border-color: rgba(255,93,93,.5); }
 .toolcard.approvalcard { border-color: rgba(255,176,32,.55); }
@@ -471,10 +515,10 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 .vNotice .btn { color: var(--text); }
 #vBody { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .vCode { display: flex; min-height: 100%; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; }
-.vGutter { padding: 10px 8px 10px 12px; text-align: right; color: #4d5770; user-select: none; background: #0d1119;
+.vGutter { padding: 10px 8px 10px 12px; text-align: right; color: var(--muted); user-select: none; background: var(--card);
   border-right: 1px solid var(--border); white-space: pre; flex-shrink: 0; min-width: 44px; margin: 0;
   font: inherit; }
-.vSrc { padding: 10px 14px; white-space: pre; margin: 0; flex: 1; font: inherit; color: #d5dbea; tab-size: 4; }
+.vSrc { padding: 10px 14px; white-space: pre; margin: 0; flex: 1; font: inherit; color: var(--code-text); tab-size: 4; }
 .vSrc.wrap { white-space: pre-wrap; word-break: break-all; }
 .hl-k { color: #c792ea; } .hl-s { color: #c3e88d; } .hl-c { color: #637089; font-style: italic; }
 .hl-n { color: #f78c6c; } .hl-t { color: #f07178; } .hl-a { color: #ffcb6b; } .hl-p { color: #89ddff; }
@@ -491,10 +535,10 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 .vMd p { margin: 8px 0; } .vMd ul, .vMd ol { padding-left: 24px; margin: 6px 0; }
 .vMd li.task { list-style: none; margin-left: -20px; }
 .vMd blockquote { border-left: 3px solid var(--accent); padding: 2px 12px; color: var(--muted); margin: 8px 0; }
-.vMd code { font-family: var(--mono); font-size: 12.5px; background: rgba(255,255,255,.08); padding: 1px 5px; border-radius: 4px; }
-.vMd pre { background: #0a0d13; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; margin: 10px 0; }
+.vMd code { font-family: var(--mono); font-size: 12.5px; background: var(--inline-code); padding: 1px 5px; border-radius: 4px; }
+.vMd pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; margin: 10px 0; }
 .vMd pre code { background: none; padding: 0; }
-.vMd a { color: #7aa2ff; } .vMd img { max-width: 100%; }
+.vMd a { color: var(--link); } .vMd img { max-width: 100%; }
 .vMd hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 .vMd table, .vTable { border-collapse: collapse; margin: 10px 0; font-size: 13px; }
 .vMd th, .vMd td, .vTable th, .vTable td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; vertical-align: top; }
@@ -502,12 +546,12 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 .vTableWrap { padding: 12px; }
 .vTable { font-family: var(--mono); font-size: 12px; margin: 0; }
 .vTable td { white-space: pre-wrap; max-width: 420px; }
-.vTable th.rn, .vTable td.rn { color: #4d5770; text-align: right; background: #0d1119; }
+.vTable th.rn, .vTable td.rn { color: var(--muted); text-align: right; background: var(--card); }
 .vTable thead th { position: sticky; top: 0; }
 .vFrame { width: 100%; height: 100%; border: none; background: #fff; display: block; }
 .vMedia { display: flex; align-items: center; justify-content: center; min-height: 100%; padding: 16px; }
 .vMedia img { max-width: 100%; max-height: 100%; object-fit: contain;
-  background: repeating-conic-gradient(#1a2030 0% 25%, #121722 0% 50%) 50% / 20px 20px; }
+  background: repeating-conic-gradient(var(--hover2) 0% 25%, var(--panel) 0% 50%) 50% / 20px 20px; }
 .vMedia video { max-width: 100%; max-height: 100%; }
 .vInfo { padding: 40px; text-align: center; color: var(--muted); line-height: 2; }
 .vInfo .big { font-size: 48px; }
@@ -522,9 +566,140 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 .fileChip { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-top: 1px solid var(--border);
   font-family: var(--mono); font-size: 12px; background: rgba(79,124,255,.06); flex-wrap: wrap; }
 .fileChip .btn.sm { padding: 2px 8px; font-size: 11.5px; }
-.fileChip .fp { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9fb4e8; cursor: pointer; }
+.fileChip .fp { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--link); cursor: pointer; }
 .fileChip a.btn { text-decoration: none; }
 @media (max-width: 760px) { #viewer { width: 100vw; height: 100vh; border-radius: 0; } .vMd { padding: 14px; } }
+
+/* ================= claude.ai-style layout / theme (light + dark) ================= */
+body { background: var(--bg); }
+.btn.primary { color: #fff; }
+:root[data-theme="light"] .hl-k { color: #8839c4; } :root[data-theme="light"] .hl-s { color: #2f7d32; }
+:root[data-theme="light"] .hl-c { color: #8a8880; } :root[data-theme="light"] .hl-n { color: #b3541e; }
+:root[data-theme="light"] .hl-t { color: #c4352b; } :root[data-theme="light"] .hl-a { color: #946200; }
+:root[data-theme="light"] .hl-p { color: #1f6f8b; } :root[data-theme="light"] .hl-b { color: #2f5fb3; }
+:root[data-theme="light"] .toolcard .st.run { border-color: rgba(168,106,0,.35); }
+:root[data-theme="light"] #modalBg, :root[data-theme="light"] #settingsBg, :root[data-theme="light"] #viewerBg { background: rgba(20,20,19,.35); }
+#sidebar { background: var(--panel); }
+#brand { border-bottom: none; }
+#sessSearchWrap { padding: 6px 12px 2px; }
+#sessSearch { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px;
+  color: var(--text); font-size: 13px; outline: none; font-family: inherit; }
+#sessSearch:focus { border-color: var(--accent); }
+.sessGroup { font-size: 11.5px; color: var(--muted); padding: 12px 10px 4px; font-weight: 600; }
+.sess-item.active { background: var(--hover2); border-color: transparent; }
+.sess-item:hover { background: var(--hover); }
+#chatHead { background: var(--bg); border-bottom: 1px solid transparent; }
+#messages { padding: 24px 20px 12px; }
+#messages > * { max-width: 780px; margin-left: auto; margin-right: auto; }
+.msg { flex-direction: column; gap: 0; margin-bottom: 26px; }
+.msg .avatar { display: none; }
+.msg .bubble { max-width: 100%; white-space: normal; font-size: 15.5px; line-height: 1.7; }
+.msg.user { align-items: flex-end; }
+.msg.user .bubble { background: var(--user-bubble); color: var(--text); border-radius: 18px; padding: 10px 16px;
+  max-width: 85%; white-space: pre-wrap; border: none; }
+.msg.assistant .bubble { background: none; border: none; padding: 0; width: 100%; border-radius: 0; }
+.msg.error .bubble { color: var(--err); }
+.bubble .text p { margin: 0 0 12px; }
+.bubble .text > :last-child, .bubble .text p:last-child { margin-bottom: 0; }
+.bubble .text { margin: 2px 0 8px; }
+.bubble .text ul, .bubble .text ol { padding-left: 24px; margin: 4px 0 12px; }
+.bubble .text li { margin: 3px 0; }
+.bubble .text li.task { list-style: none; margin-left: -20px; }
+.bubble .text h1 { font-size: 21px; margin: 16px 0 8px; } .bubble .text h2 { font-size: 18px; margin: 14px 0 6px; }
+.bubble .text h3, .bubble .text h4, .bubble .text h5, .bubble .text h6 { font-size: 16px; margin: 12px 0 4px; }
+.bubble .text blockquote { border-left: 3px solid var(--border); padding: 2px 14px; color: var(--muted); margin: 8px 0 12px; }
+.bubble .text hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+.bubble .text table { border-collapse: collapse; margin: 8px 0 14px; font-size: 14px; display: block; overflow-x: auto; }
+.bubble .text th, .bubble .text td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; vertical-align: top; }
+.bubble .text th { background: var(--hover); }
+.bubble .text img { max-width: 100%; }
+.bubble .text a { color: var(--link); }
+.bubble code { background: var(--inline-code); }
+.msg.user .bubble .text { margin: 0; }
+/* code blocks: header with language + copy */
+.cb { border: 1px solid var(--border); border-radius: 10px; margin: 10px 0 14px; overflow: hidden; background: var(--code-bg); }
+.cbHead { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font-size: 12px;
+  color: var(--muted); border-bottom: 1px solid var(--border); font-family: var(--mono); background: var(--hover); }
+.cbHead button { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 12px; padding: 3px 8px;
+  border-radius: 6px; font-family: inherit; display: inline-flex; align-items: center; gap: 5px; }
+.cbHead button:hover { color: var(--text); background: var(--hover2); }
+.cbHead button svg { width: 13px; height: 13px; }
+.bubble .cb pre { margin: 0; border: none; border-radius: 0; background: none; padding: 12px 14px; color: var(--code-text);
+  white-space: pre; overflow-x: auto; font-size: 13px; line-height: 1.55; }
+/* message actions (copy / edit / regenerate) */
+.msgActs { display: flex; gap: 2px; margin-top: 4px; opacity: 0; transition: opacity .15s; }
+.msg:hover .msgActs, .msg.lastA .msgActs, .msgActs:focus-within { opacity: 1; }
+.msg.user .msgActs { justify-content: flex-end; }
+.msgActs button { background: none; border: none; color: var(--muted); width: 30px; height: 28px; border-radius: 7px;
+  cursor: pointer; display: grid; place-items: center; }
+.msgActs button:hover { background: var(--hover2); color: var(--text); }
+.msgActs button.ok { color: var(--ok); }
+.msgActs button svg { width: 15px; height: 15px; }
+.msgActs [data-a="regen"] { display: none; }
+.msg.lastA .msgActs [data-a="regen"] { display: grid; }
+body.streaming .msgActs [data-a="regen"], body.streaming .msgActs [data-a="edit"] { display: none; }
+.msg.live .msgActs { display: none; }
+@media (hover: none) { .msgActs { opacity: 1; } }
+.msg.user.editing { align-items: stretch; }
+.msg.user.editing > .bubble, .msg.user.editing > .msgActs { display: none; }
+.editBox { background: var(--panel2); border: 1px solid var(--accent); border-radius: 16px; padding: 10px 12px; }
+.editBox textarea { width: 100%; background: none; border: none; outline: none; color: var(--text); font: inherit;
+  font-size: 15px; line-height: 1.6; resize: none; min-height: 48px; max-height: 320px; }
+.editBox .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+/* thinking */
+.think { margin: 0 0 10px; }
+.think > summary { cursor: pointer; color: var(--muted); font-size: 13.5px; list-style: none; user-select: none;
+  display: inline-flex; gap: 6px; align-items: center; padding: 3px 8px 3px 4px; border-radius: 7px; }
+.think > summary:hover { color: var(--text); background: var(--hover); }
+.think > summary::-webkit-details-marker { display: none; }
+.think > summary .chev { transition: transform .15s; display: inline-block; }
+.think[open] > summary .chev { transform: rotate(90deg); }
+.think.live > summary .lbl { animation: thinkPulse 1.6s ease-in-out infinite; }
+@keyframes thinkPulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+.think .thinkBody { color: var(--muted); font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-word;
+  margin: 6px 0 4px 6px; padding-left: 12px; border-left: 2px solid var(--border); max-height: 360px; overflow: auto; }
+/* plan card */
+.planCard { border: 1px solid var(--accent); border-radius: 12px; background: var(--panel2); margin: 10px 0; overflow: hidden; }
+.planHead { padding: 8px 14px; font-size: 13px; font-weight: 600; color: var(--accent); border-bottom: 1px solid var(--border);
+  display: flex; gap: 8px; align-items: center; }
+.planHead .planState { margin-left: auto; font-weight: 400; color: var(--muted); font-size: 12px; }
+.planCard .planBody { padding: 10px 16px; max-height: 520px; overflow: auto; margin: 0; }
+.planActs { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.planCard.done .planActs { display: none; }
+/* tool groups: collapsed by default with a one-line summary */
+.tgroup { margin: 4px 0 8px; }
+.tgroup > .tgHead { display: flex; width: fit-content; max-width: 100%; font-size: 13px; padding: 3px 8px 3px 4px;
+  border-radius: 7px; min-width: 0; }
+.tgroup > .tgHead:hover { background: var(--hover); color: var(--text); }
+.tgroup > .tgHead .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tgroup > .tgHead .cnt { flex: none; font-size: 12px; }
+.tgroup > .tgHead .icons { flex: none; }
+.tgroup > .tgList { border-left: 2px solid var(--border); padding-left: 10px; margin-left: 10px; }
+.toolcard { background: var(--card); }
+.toolcard .head { background: var(--panel2); }
+/* composer */
+#composer { background: var(--bg); border-top: none; padding: 6px 20px 14px; }
+#composerWrap { position: relative; max-width: 780px; margin: 0 auto; }
+#composerBox { border-radius: 20px; background: var(--panel2); box-shadow: var(--shadow); padding: 10px 10px 10px 12px; }
+#composerBox:focus-within { border-color: var(--muted); }
+#sendBtn { background: var(--accent); }
+#sendBtn.stop { background: var(--text); color: var(--bg); }
+#hint { max-width: 780px; margin: 8px auto 0; }
+#slashMenu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; background: var(--panel2); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow); padding: 4px; z-index: 25; max-height: 320px; overflow: auto; }
+.slashItem { display: flex; gap: 12px; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13.5px; align-items: baseline; }
+.slashItem .cmd { font-family: var(--mono); color: var(--text); min-width: 84px; }
+.slashItem .ds { color: var(--muted); font-size: 12.5px; }
+.slashItem.on, .slashItem:hover { background: var(--hover2); }
+.sysnote { border: 1px dashed var(--border); border-radius: 10px; padding: 10px 14px; color: var(--muted); font-size: 13px;
+  margin-bottom: 20px; line-height: 1.7; position: relative; }
+.sysnote.err { color: var(--err); border-color: var(--err); }
+.sysnote code { font-family: var(--mono); color: var(--text); }
+.sysnote .x { position: absolute; top: 6px; right: 10px; cursor: pointer; opacity: .6; }
+#permSelect.plan { border-color: var(--accent); }
+#permBadge.plan { color: var(--accent); border-color: var(--accent); }
+#themeBtn { min-width: 38px; }
+@media (max-width: 760px) { #messages { padding: 16px 4% 8px; } #composer { padding: 6px 3% 10px; } }
 </style>
 </head>
 <body>
@@ -547,12 +722,14 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
     </div>
     <div id="agentInfo"></div>
   </div>
+  <div id="sessSearchWrap"><input id="sessSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search chats (Ctrl+K)" data-i18n-placeholder="side.searchPh" aria-label="Search chats" data-i18n-aria-label="side.searchPh"></div>
   <div id="sessionList"></div>
   <div id="sidebarFoot">
     <button class="btn primary" id="newChatBtn" style="flex:1" data-i18n="side.newChat">＋ New chat</button>
     <button class="btn" id="settingsBtn" title="Settings: models / skills / MCP / memory / data" data-i18n-title="side.settingsTitle">⚙️</button>
     <a class="btn" id="consoleBtn" href="/console" title="Collaboration hub: multi-agent group chat, task assignment, cross-instance collaboration" data-i18n-title="side.consoleTitle" style="text-decoration:none">🤝</a>
     <button class="btn" id="langBtn" title="Language / 語言">🌐</button>
+    <button class="btn" id="themeBtn" title="Theme" data-i18n-title="theme.btn">🖥</button>
     <button class="btn" id="logoutBtn" title="Sign out" data-i18n-title="side.logout" style="display:none">⎋</button>
     <div id="statusDot" title="Connection status" data-i18n-title="side.status"></div>
   </div>
@@ -582,6 +759,8 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
         </div>
       </div>
       <div id="composer">
+        <div id="composerWrap">
+        <div id="slashMenu" class="hidden" role="listbox"></div>
         <div id="composerBox">
           <button id="attachBtn" title="Upload files to the workspace" data-i18n-title="composer.attach">📎</button>
           <input type="file" id="fileInput" multiple style="display:none">
@@ -591,8 +770,10 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
             <option value="readonly" title="Read-only: can only search, read and query; cannot write or delete files or run code" data-i18n-title="perm.tip.readonly" data-i18n="perm.readonly">👁 Read-only</option>
             <option value="smart" title="Smart: normal operations run automatically; high-risk ones (deleting files outside the workspace, sudo, force-push…) ask you first" data-i18n-title="perm.tipSel.smart" selected data-i18n="perm.smart">🧠 Smart</option>
             <option value="root" title="root: every tool runs immediately without asking (tools disabled by the server stay disabled)" data-i18n-title="perm.tip.root">⚡ root</option>
+            <option value="plan" title="Plan: read-only exploration, then a plan for you to approve" data-i18n-title="perm.tip.plan" data-i18n="perm.plan">📋 Plan</option>
           </select>
           <button id="sendBtn" title="Send" data-i18n-title="composer.send">➤</button>
+        </div>
         </div>
         <div id="hint" data-i18n="composer.hint">Enter to send · Shift+Enter for a new line · ■ stops a running task · tool cards expand</div>
       </div>
@@ -895,6 +1076,8 @@ I18N["zh-Hant"] = {
   "tool.unzip_file": "解壓縮",
   "tool.run_shell": "執行指令",
   "tool.run_python": "執行 Python",
+  "tool.shell_output": "讀取背景輸出",
+  "tool.kill_shell": "停止背景指令",
   "tool.todo_write": "更新待辦",
   "tool.memory_save": "存入記憶",
   "tool.memory_search": "搜尋記憶",
@@ -1153,7 +1336,7 @@ I18N["zh-Hant"] = {
   "perm.tipSel.smart": "智能：一般操作自動執行，高風險操作（刪除工作區外檔案、sudo、強制推送…）先問你",
   "perm.tip.root": "root：所有工具直接執行、不詢問（伺服器停用的工具仍停用）",
   "composer.send": "送出",
-  "composer.hint": "Enter 送出 · Shift+Enter 換行 · 執行中可按 ■ 停止 · 工具卡片可展開",
+  "composer.hint": "Enter 送出 · Shift+Enter 換行 · 輸入 / 看指令 · Esc 停止 · Ctrl/⌘+K 搜尋",
   "todo.title": "📝 待辦清單",
   "todo.empty": "（尚無待辦：agent 處理多步驟任務時會自動建立）",
   "files.title": "📁 工作區檔案",
@@ -1235,6 +1418,69 @@ I18N["zh-Hant"] = {
   "files.renameMove": "重新命名 / 移動",
   "common.delete": "刪除",
   "v.close": "關閉（Esc）",
+  "common.close": "關閉",
+  "msg.copy": "複製",
+  "msg.edit": "編輯",
+  "msg.regen": "重試（重新產生這則回覆）",
+  "msg.saveSend": "儲存並送出",
+  "msg.truncFailed": "無法回到這則訊息：{msg}",
+  "msg.notFound": "找不到這則訊息",
+  "think.live": "思考中…",
+  "think.label": "思考過程",
+  "think.done": "思考了 {dur}",
+  "plan.title": "計畫",
+  "plan.keep": "繼續規劃",
+  "plan.approve": "核准並執行",
+  "plan.approved": "已核准",
+  "plan.kept": "繼續規劃中",
+  "plan.approveMsg": "計畫已核准，請開始實作。",
+  "plan.keepPh": "計畫要怎麼調整？",
+  "plan.on": "已開啟計畫模式：代理只讀探索，提出計畫讓你核准。",
+  "plan.off": "已關閉計畫模式：回到 {mode}。",
+  "perm.plan": "📋 計畫",
+  "perm.tip.plan": "計畫：只讀探索，先提出計畫，經你核准後才執行",
+  "perm.planUnsupported": "這台伺服器尚未支援計畫模式",
+  "slash.new": "開始新對話",
+  "slash.clear": "清除：開始新對話",
+  "slash.compact": "摘要這段對話以騰出上下文空間",
+  "slash.plan": "切換計畫模式",
+  "slash.model": "選擇模型",
+  "slash.help": "顯示指令與快捷鍵",
+  "slash.compactNothing": "還沒有可以壓縮的內容：請先開始對話。",
+  "slash.compacting": "正在壓縮對話…",
+  "slash.compacted": "✓ 已壓縮對話：較早的訊息已整理成摘要。",
+  "slash.compactFailed": "壓縮失敗：{msg}",
+  "help.cmds": "指令",
+  "help.keys": "快捷鍵",
+  "help.kEnter": "Enter — 送出",
+  "help.kShiftEnter": "Shift+Enter — 換行",
+  "help.kSearch": "Ctrl/⌘+K — 搜尋對話",
+  "help.kNew": "Ctrl/⌘+Shift+O — 新對話",
+  "help.kEsc": "Esc — 停止產生",
+  "theme.btn": "主題",
+  "theme.title": "主題：{mode}（點一下切換）",
+  "theme.system": "跟隨系統",
+  "theme.light": "淺色",
+  "theme.dark": "深色",
+  "side.searchPh": "搜尋對話（Ctrl+K）",
+  "side.noMatch": "沒有符合的對話",
+  "side.today": "今天",
+  "side.yesterday": "昨天",
+  "side.week": "過去 7 天",
+  "side.month": "過去 30 天",
+  "side.older": "更早",
+  "tg.read1": "讀取 1 個檔案",
+  "tg.read": "讀取 {n} 個檔案",
+  "tg.edit1": "編輯 1 個檔案",
+  "tg.edit": "編輯 {n} 個檔案",
+  "tg.cmd1": "執行 1 個指令",
+  "tg.cmd": "執行 {n} 個指令",
+  "tg.web1": "搜尋網路",
+  "tg.web": "搜尋網路 {n} 次",
+  "tg.fetch1": "擷取 1 個網頁",
+  "tg.fetch": "擷取 {n} 個網頁",
+  "tg.explore": "瀏覽檔案",
+  "tool.exit_plan_mode": "提出計畫",
 };
 /* i18n:zh-Hant:end */
 I18N.en = {
@@ -1296,6 +1542,8 @@ I18N.en = {
   "tool.unzip_file": "Unzip",
   "tool.run_shell": "Run command",
   "tool.run_python": "Run Python",
+  "tool.shell_output": "Read background output",
+  "tool.kill_shell": "Stop background command",
   "tool.todo_write": "Update to-dos",
   "tool.memory_save": "Save memory",
   "tool.memory_search": "Search memory",
@@ -1554,7 +1802,7 @@ I18N.en = {
   "perm.tipSel.smart": "Smart: normal operations run automatically; high-risk ones (deleting files outside the workspace, sudo, force-push…) ask you first",
   "perm.tip.root": "root: every tool runs immediately without asking (tools disabled by the server stay disabled)",
   "composer.send": "Send",
-  "composer.hint": "Enter to send · Shift+Enter for a new line · ■ stops a running task · tool cards expand",
+  "composer.hint": "Enter to send · Shift+Enter for a new line · / for commands · Esc stops · Ctrl/⌘+K search",
   "todo.title": "📝 To-do list",
   "todo.empty": "(No to-dos yet: the agent creates them automatically for multi-step tasks)",
   "files.title": "📁 Workspace files",
@@ -1636,6 +1884,69 @@ I18N.en = {
   "files.renameMove": "Rename / move",
   "common.delete": "Delete",
   "v.close": "Close (Esc)",
+  "common.close": "Close",
+  "msg.copy": "Copy",
+  "msg.edit": "Edit",
+  "msg.regen": "Retry (regenerate this reply)",
+  "msg.saveSend": "Save & send",
+  "msg.truncFailed": "Could not rewind the conversation: {msg}",
+  "msg.notFound": "Message not found",
+  "think.live": "Thinking…",
+  "think.label": "Thinking",
+  "think.done": "Thought for {dur}",
+  "plan.title": "Plan",
+  "plan.keep": "Keep planning",
+  "plan.approve": "Approve & run",
+  "plan.approved": "Approved",
+  "plan.kept": "Still planning",
+  "plan.approveMsg": "Plan approved. Proceed with the implementation.",
+  "plan.keepPh": "What should change in the plan?",
+  "plan.on": "Plan mode on: the agent explores read-only and proposes a plan for you to approve.",
+  "plan.off": "Plan mode off: back to {mode}.",
+  "perm.plan": "📋 Plan",
+  "perm.tip.plan": "Plan: read-only exploration, then a plan for you to approve before anything runs",
+  "perm.planUnsupported": "Plan mode is not supported by this server yet",
+  "slash.new": "Start a new chat",
+  "slash.clear": "Clear: start a new chat",
+  "slash.compact": "Summarize this conversation to free up context",
+  "slash.plan": "Toggle plan mode",
+  "slash.model": "Choose the model",
+  "slash.help": "Show commands and shortcuts",
+  "slash.compactNothing": "Nothing to compact yet: start a conversation first.",
+  "slash.compacting": "Compacting the conversation…",
+  "slash.compacted": "✓ Conversation compacted: earlier messages are now summarized.",
+  "slash.compactFailed": "Compaction failed: {msg}",
+  "help.cmds": "Commands",
+  "help.keys": "Shortcuts",
+  "help.kEnter": "Enter — send",
+  "help.kShiftEnter": "Shift+Enter — new line",
+  "help.kSearch": "Ctrl/⌘+K — search chats",
+  "help.kNew": "Ctrl/⌘+Shift+O — new chat",
+  "help.kEsc": "Esc — stop generating",
+  "theme.btn": "Theme",
+  "theme.title": "Theme: {mode} (click to switch)",
+  "theme.system": "System",
+  "theme.light": "Light",
+  "theme.dark": "Dark",
+  "side.searchPh": "Search chats (Ctrl+K)",
+  "side.noMatch": "No matching chats",
+  "side.today": "Today",
+  "side.yesterday": "Yesterday",
+  "side.week": "Previous 7 days",
+  "side.month": "Previous 30 days",
+  "side.older": "Older",
+  "tg.read1": "Read a file",
+  "tg.read": "Read {n} files",
+  "tg.edit1": "Edited a file",
+  "tg.edit": "Edited {n} files",
+  "tg.cmd1": "Ran a command",
+  "tg.cmd": "Ran {n} commands",
+  "tg.web1": "Searched the web",
+  "tg.web": "Searched the web {n} times",
+  "tg.fetch1": "Fetched a page",
+  "tg.fetch": "Fetched {n} pages",
+  "tg.explore": "Explored files",
+  "tool.exit_plan_mode": "Propose plan",
 };
 const I18N_LANGS = ["zh-Hant", "en"];
 function detectLang() {
@@ -1691,6 +2002,7 @@ const state = {
   modelSel: null,          // 本對話選的模型 { provider_id, model }；null = 跟隨預設
   modelCache: {},          // provider_id → { models: [...], error, at }
   modelOpts: [],           // 模型選單 option 索引 → { provider_id, model }
+  prePlanMode: null,       // mode used before switching to plan (Approve & run returns to it)
 };
 
 /* ================= 共用 ================= */
@@ -1714,21 +2026,8 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 function md(s) {
-  const blocks = [];
-  let t = String(s ?? "").replace(/```(\w*)\n?([\s\S]*?)```/g, (_, l, c) => {
-    blocks.push(`<pre><code>${esc(c)}</code></pre>`); return `\u0000${blocks.length - 1}\u0000`;
-  });
-  t = esc(t);
-  t = t.replace(/`([^`\n]+)`/g, "<code>$1</code>");
-  t = t.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
-  t = t.replace(/^(#{1,3}) (.+)$/gm, (_, h, x) => `<h${h.length}>${x}</h${h.length}>`);
-  t = t.replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|\/api\/files\/)[^)\s]+)\)/g,
-    (_, a, u) => `<a href="${u}" target="_blank" rel="noopener">${a}</a>`);
-  t = t.replace(/(^|[\s(（])((?:https?:\/\/|\/api\/files\/)[^\s<)）]+)/g,
-    (_, p, u) => `${p}<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
-  t = t.replace(/\n/g, "<br>");
-  t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
-  return t;
+  // Chat Markdown: same escaped block renderer as the file viewer (lists, tables, quotes, fenced code with highlighting)
+  return mdBlocks(String(s ?? "").replace(/\r\n?/g, "\n").split("\n"), "");
 }
 function fmtBytes(n) {
   if (n == null) return "";
@@ -1759,15 +2058,17 @@ function setBusy(b) {
   btn.classList.toggle("stop", b);
   $("#permSelect").disabled = b;
   $("#modelSelect").disabled = b;
+  document.body.classList.toggle("streaming", !!b);
 }
 
 /* ================= 權限模式 ================= */
-const PERM_MODES = ["readonly", "smart", "root"];
-const PERM_LABEL = { readonly: t("perm.readonly"), smart: t("perm.smart"), root: "⚡ root" };
+const PERM_MODES = ["readonly", "smart", "root", "plan"];
+const PERM_LABEL = { readonly: t("perm.readonly"), smart: t("perm.smart"), root: "⚡ root", plan: t("perm.plan") };
 const PERM_TIP = {
   readonly: t("perm.tip.readonly"),
   smart: t("perm.tip.smart"),
   root: t("perm.tip.root"),
+  plan: t("perm.tip.plan"),
 };
 function normPerm(m) { return PERM_MODES.includes(m) ? m : "smart"; }
 function agentDefaultPerm() { return normPerm(curAgent()?.default_permission_mode); }
@@ -1781,6 +2082,8 @@ function showPerm(m) {
   b.className = state.permMode;
   b.textContent = PERM_LABEL[state.permMode];
   b.title = t("perm.badgeTitle") + " — " + PERM_TIP[state.permMode];
+  const po = sel.querySelector('option[value="plan"]');
+  if (po) { const ok = planSupported(); po.disabled = !ok && state.permMode !== "plan"; po.title = ok ? PERM_TIP.plan : t("perm.planUnsupported"); }
 }
 async function persistPerm() {
   const sid = state.currentSessionId;
@@ -1797,7 +2100,7 @@ async function persistPerm() {
     if (s) s.permission_mode = state.permMode;
   } catch (e) { console.warn("Failed to save permission mode", e); }
 }
-$("#permSelect").onchange = (e) => { showPerm(e.target.value); persistPerm(); };
+$("#permSelect").onchange = (e) => setPermMode(e.target.value);
 
 /* ================= 模型選單（每個對話各自記住） ================= */
 // 伺服器模式：記在 sessions 列（model / model_provider_id）；瀏覽器模式：記在 IndexedDB 的對話清單。
@@ -2003,6 +2306,14 @@ const ServerStore = {
       model: m ? m.model : "", provider_id: m ? m.provider_id : null };
   },
   async onEvent() { /* 伺服器已保存 */ },
+  async truncate(sid, userIndex) {
+    return api(`/api/sessions/${encodeURIComponent(sid)}/truncate`, { method: "POST", body: J({ user_index: userIndex }) });
+  },
+  async compact(sid, instructions) {
+    const m = state.modelSel;
+    return api(`/api/sessions/${encodeURIComponent(sid)}/compact`, { method: "POST",
+      body: J({ ...(m ? { model: m.model, provider_id: m.provider_id } : {}), instructions: instructions || "" }) });
+  },
   async llmReady() { return !!state.info?.llm_ready; },
 };
 
@@ -2247,6 +2558,33 @@ const BrowserStore = {
       await KV.set("memories", (await KV.get("memories", [])).filter((m) => m.id !== ev.id));
     }
   },
+  async truncate(sid, userIndex) {
+    // drop the userIndex-th user message and everything after it (browser mode keeps history in IndexedDB)
+    const msgs = await KV.get("msgs:" + sid, []);
+    let k = -1, n = -1;
+    for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user" && ++n === userIndex) { k = i; break; }
+    if (k < 0) throw new Error(t("msg.notFound"));
+    const message = userText(msgs[k].content);
+    const kept = msgs.slice(0, k);
+    await KV.set("msgs:" + sid, kept);
+    const st = await KV.get("state:" + sid, { todos: [], summary: "", summary_covered: 0 });
+    if ((st.summary_covered || 0) > kept.length) { st.summary = ""; st.summary_covered = 0; await KV.set("state:" + sid, st); }
+    await KV.del("run:" + sid).catch(() => {});
+    return { ok: true, message, messages: kept };
+  },
+  async compact(sid, instructions) {
+    const b = await this.chatBody("/compact");
+    const r = await api(`/api/sessions/${encodeURIComponent(sid)}/compact`, { method: "POST",
+      body: J({ provider: b.provider, model: b.model, agent: b.agent, history: b.history,
+        history_offset: b.history_offset, summary: b.summary, instructions: instructions || "" }) });
+    const covered = r?.summary_covered ?? r?.covered;
+    if (r && typeof r.summary === "string" && covered != null) {
+      const st = await KV.get("state:" + sid, { todos: [], summary: "", summary_covered: 0 });
+      st.summary = r.summary; st.summary_covered = covered;
+      await KV.set("state:" + sid, st);
+    }
+    return r;
+  },
   async llmReady() {
     const d = await KV.get("default", {});
     const prov = (await KV.get("providers", [])).find((p) => p.id === d.provider_id);
@@ -2388,13 +2726,45 @@ $("#agentNewBtn").onclick = () => openAgentModal(null);
 async function loadSessions() {
   if (!state.currentAgentId) return;
   state.sessions = await S.listSessions(state.currentAgentId);
+  renderSessionList();
+}
+function sessGroupOf(iso) {
+  const d = new Date(iso || 0);
+  if (isNaN(d)) return "side.older";
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const day = 86400000;
+  if (d >= start) return "side.today";
+  if (d >= start - day) return "side.yesterday";
+  if (d >= start - 6 * day) return "side.week";
+  if (d >= start - 29 * day) return "side.month";
+  return "side.older";
+}
+function renderSessionList() {
   const box = $("#sessionList");
+  if (!box) return;
+  const q = ($("#sessSearch")?.value || "").trim().toLowerCase();
   if (!state.sessions.length) {
     box.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:12px;text-align:center">${t("side.noChats")}</div>`;
     return;
   }
+  const list = q ? state.sessions.filter((s) => (s.title || t("chat.untitled")).toLowerCase().includes(q)) : state.sessions;
   box.innerHTML = "";
-  for (const s of state.sessions) {
+  if (!list.length) {
+    box.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:12px;text-align:center">${esc(t("side.noMatch"))}</div>`;
+    return;
+  }
+  let group = null;
+  for (const s of list) {
+    if (!q) {
+      const g = sessGroupOf(s.updated_at || s.created_at);
+      if (g !== group) {
+        group = g;
+        const h = document.createElement("div");
+        h.className = "sessGroup";
+        h.textContent = t(g);
+        box.appendChild(h);
+      }
+    }
     const div = document.createElement("div");
     div.className = "sess-item" + (s.id === state.currentSessionId ? " active" : "");
     div.innerHTML = `<span>${esc(curAgent()?.avatar || "💬")}</span><span class="t">${esc(s.title || t("chat.untitled"))}</span><span class="del" title="${t("common.delete")}">×</span>`;
@@ -2402,6 +2772,7 @@ async function loadSessions() {
       if (e.target.classList.contains("del")) {
         if (!confirm(t("chat.confirmDel", { title: s.title || t("chat.untitled") }))) return;
         await S.deleteSession(s.id);
+        try { localStorage.removeItem(prePlanKey(s.id)); } catch { /* ignore */ }
         if (state.currentSessionId === s.id) newSession();
         loadSessions();
         return;
@@ -2411,9 +2782,17 @@ async function loadSessions() {
     box.appendChild(div);
   }
 }
+$("#sessSearch").addEventListener("input", renderSessionList);
+$("#sessSearch").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); e.target.value = ""; renderSessionList(); $("#input").focus(); }
+  else if (e.key === "Enter") { const first = $("#sessionList .sess-item"); if (first) first.click(); }
+});
 function newSession() {
   if (state.streaming) return;
   state.currentSessionId = null;
+  state.prePlanMode = null;
+  hideSlash();
+  $("#input").placeholder = t("composer.ph");
   showPerm(agentDefaultPerm());
   showModel(null, null);
   state.todos = [];
@@ -2424,6 +2803,7 @@ function newSession() {
 }
 async function openSession(id) {
   state.currentSessionId = id;
+  state.prePlanMode = null;
   const s = state.sessions.find((x) => x.id === id) || {};
   $("#chatTitle").textContent = s.title || t("chat.defaultTitle");
   showPerm(s.permission_mode || agentDefaultPerm());
@@ -2462,16 +2842,20 @@ function newBubble(role, status) {
   const div = document.createElement("div");
   div.className = `msg ${role === "user" ? "user" : "assistant"}${status === "error" ? " error" : ""}`;
   const avatar = role === "user" ? "🧑" : (curAgent()?.avatar || "🤖");
+  if (role === "user") div.dataset.uidx = String($$("#messages > .msg.user").length);
   div.innerHTML = `<div class="avatar">${esc(avatar)}</div><div class="bubble"></div>`;
+  div.appendChild(msgActions(role));
   $("#messages").appendChild(div);
   return div.querySelector(".bubble");
 }
 function addText(bubble, text, cls) {
-  const t = document.createElement("div");
-  t.className = "text" + (cls ? " " + cls : "");
-  t.innerHTML = md(text);
-  bubble.appendChild(t);
-  return t;
+  const el = document.createElement("div");
+  el.className = "text" + (cls ? " " + cls : "");
+  el._raw = String(text ?? "");
+  if (bubble.closest(".msg")?.classList.contains("user")) el.textContent = el._raw;   // user text is shown verbatim
+  else { el.innerHTML = md(el._raw); enhanceCode(el); }
+  bubble.appendChild(el);
+  return el;
 }
 /* ---------- 工具呼叫卡片（2.4.0） ---------- */
 // 每個工具：圖示、顯示名稱（i18n）、一行參數摘要；同一段連續的工具呼叫放在同一組（.tgroup）。
@@ -2490,6 +2874,8 @@ const TOOL_META = {
   memory_delete: ["memory", t("tool.memory_delete")], load_skill: ["skill", t("tool.load_skill")], spawn_subagent: ["agent", t("tool.spawn_subagent")],
   hub_agents: ["hub", t("tool.hub_agents")], hub_ask: ["hub", t("tool.hub_ask"), "💬"], hub_post: ["hub", t("tool.hub_post"), "📣"],
   hub_create_task: ["hub", t("tool.hub_create_task"), "📋"], hub_tasks: ["hub", t("tool.hub_tasks"), "📋"],
+  exit_plan_mode: ["plan", t("tool.exit_plan_mode"), "📋"],
+  shell_output: ["exec", t("tool.shell_output"), "📜"], kill_shell: ["exec", t("tool.kill_shell"), "⏹️"],
 };
 const TC_TRUNC_CHARS = 4000, TC_TRUNC_LINES = 60;
 function toolMeta(name) {
@@ -2521,6 +2907,7 @@ function toolSummary(name, args) {
     case "calculator": return oneLine(a.expression);
     case "run_shell": return firstLine(a.command);
     case "run_python": return firstLine(a.code);
+    case "shell_output": case "kill_shell": return oneLine(a.shell_id);
     case "move_file": case "copy_file": return `${a.source || ""} → ${a.destination || ""}`;
     case "zip_files": return (Array.isArray(a.paths) ? a.paths.join(", ") : oneLine(a.paths)) + (a.output ? ` → ${a.output}` : "");
     case "unzip_file": return `${a.path || ""}${a.destination ? " → " + a.destination : ""}`;
@@ -2671,8 +3058,9 @@ function toolGroupFor(bubble) {
   const last = bubble.lastElementChild;
   if (last && last.classList.contains("tgroup")) return last;
   const g = document.createElement("div");
-  g.className = "tgroup";
-  g.innerHTML = `<div class="tgHead"><span class="chev">›</span><span class="icons"></span><span class="cnt"></span></div><div class="tgList"></div>`;
+  g.className = "tgroup collapsed";
+  g.innerHTML = `<div class="tgHead" role="button" tabindex="0"><span class="chev">›</span><span class="icons"></span><span class="sum"></span><span class="cnt"></span></div><div class="tgList"></div>`;
+  g.querySelector(".tgHead").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); g.classList.toggle("collapsed"); } };
   g.querySelector(".tgHead").onclick = () => g.classList.toggle("collapsed");
   bubble.appendChild(g);
   return g;
@@ -2683,9 +3071,34 @@ function updateGroup(g) {
   g.classList.toggle("multi", cards.length > 1);
   const n = (st) => cards.filter((c) => c.dataset.state === st).length;
   const run = n("run") + n("wait"), err = n("err");
-  g.querySelector(".icons").textContent = [...new Set(cards.map((c) => c.querySelector(".ic")?.textContent || ""))].slice(0, 6).join("");
-  g.querySelector(".cnt").innerHTML = t("tc.calls", { n: cards.length }) + (run ? ` · <span class="r">${t("tc.nRunning", { n: run })}</span>` : "") +
-    (err ? ` · <span class="e">${t("tc.nFailed", { n: err })}</span>` : "") + (!run && !err ? " · " + t("tc.allDone") : "");
+  g.querySelector(".icons").textContent = [...new Set(cards.map((c) => c.querySelector(".ic")?.textContent || ""))].slice(0, 4).join("");
+  const live = cards.filter((c) => c.dataset.state === "run" || c.dataset.state === "wait").pop();
+  g.querySelector(".sum").textContent = live
+    ? `${toolMeta(live.dataset.name).label} ${toolSummary(live.dataset.name, live._args)}`.trim()
+    : groupSummary(cards);
+  g.querySelector(".cnt").innerHTML = (run ? ` · <span class="r">${t("tc.nRunning", { n: run })}</span>` : "") +
+    (err ? ` · <span class="e">${t("tc.nFailed", { n: err })}</span>` : "");
+}
+// "Read 2 files · Edited a file · Ran 3 commands"
+const TG_KIND = { read_file: "read", read_document: "read", write_file: "edit", edit_file: "edit", multi_edit: "edit",
+  insert_lines: "edit", run_shell: "cmd", run_python: "cmd", search_web: "web", web_fetch: "fetch", http_request: "fetch",
+  download_file: "fetch", list_files: "explore", glob_files: "explore", grep_files: "explore", file_info: "explore" };
+function groupSummary(cards) {
+  const order = [], cnt = {}, paths = { read: new Set(), edit: new Set() };
+  for (const c of cards) {
+    const name = c.dataset.name;
+    const k = TG_KIND[name] || "tool:" + name;
+    if (!(k in cnt)) { cnt[k] = 0; order.push(k); }
+    cnt[k]++;
+    if (k === "read" || k === "edit") { const p = parseArgs(c._args).path; paths[k].add(p || String(cnt[k])); }
+  }
+  return order.map((k) => {
+    let n = cnt[k];
+    if (k === "read" || k === "edit") n = paths[k].size;
+    if (k.startsWith("tool:")) { const lbl = toolMeta(k.slice(5)).label; return n > 1 ? `${lbl} ×${n}` : lbl; }
+    if (k === "explore") return t("tg.explore");
+    return n === 1 ? t(`tg.${k}1`) : t(`tg.${k}`, { n });
+  }).join(" · ");
 }
 function setCardState(card, st, text) {
   if (!card) return;
@@ -2804,25 +3217,34 @@ function setApprovalResult(card, ev) {
 function renderHistory(msgs) {
   const box = $("#messages");
   box.innerHTML = "";
-  let bubble = null;
-  const cards = {};
+  let bubble = null, planArg = null;
+  const cards = {}, plans = [];
   for (const m of msgs) {
     if (m.role === "user") {
       bubble = null;
-      addText(newBubble("user"), m.content || "");
+      addText(newBubble("user"), userText(m.content));
       continue;
     }
     if (m.role === "assistant") {
       if (!bubble) bubble = newBubble("assistant", m.kite_status);
-      if (m.content) addText(bubble, m.content, m.kite_status === "error" ? "errtext" : "");
+      const th = m.reasoning_content || m.thinking || m.reasoning;
+      if (typeof th === "string" && th.trim()) addThinking(bubble, th, false);
+      if (m.content && planArg != null && m.content === planArg) plans.push(addPlanCard(bubble, m.content));
+      else if (m.content) addText(bubble, m.content, m.kite_status === "error" ? "errtext" : "");
+      planArg = null;
       for (const tc of m.tool_calls || []) {
+        if (tc.function?.name === "exit_plan_mode") { const pa = parseArgs(tc.function.arguments).plan; if (pa != null) planArg = typeof pa === "string" ? pa : JSON.stringify(pa); }
         cards[tc.id] = addToolCard(bubble, tc.id, tc.function?.name || "?", tc.function?.arguments || "{}");
       }
       continue;
     }
     if (m.role === "tool") setToolResult(cards[m.tool_call_id], m.content || "", undefined, m.kite_ms);
   }
-  $$(".text.errtext").forEach((t) => (t.style.color = "var(--err)"));
+  $$(".text.errtext").forEach((el) => (el.style.color = "var(--err)"));
+  // a stored plan stays actionable only when it is the conversation's last reply and the chat is still in plan mode
+  const lastMsg = $$("#messages > .msg").pop();
+  for (const c of plans) if (state.permMode !== "plan" || c.closest(".msg") !== lastMsg) c.classList.add("done");
+  refreshMsgActions();
 }
 
 /* ================= 待辦 / 檔案 ================= */
@@ -3078,6 +3500,10 @@ const KW = {
   yaml: "true false null yes no on off",
   css: "important",
 };
+const FENCE_LANG = { python: "py", python3: "py", javascript: "js", typescript: "js", node: "js", shell: "sh", bash: "sh",
+  console: "sh", shellsession: "sh", powershell: "sh", ps1: "sh", golang: "c", rust: "c", jsonc: "json", json5: "json",
+  postgres: "sql", postgresql: "sql", mysql: "sql", sqlite: "sql", xml: "html", markup: "html", vue: "html", kotlin: "c",
+  csharp: "c", "c++": "c", "c#": "c", objc: "c", ruby: "rb", perl: "rb", yml: "yaml", toml: "yaml" };
 const _kwSets = {};
 function kwSet(lang) {
   if (!_kwSets[lang]) _kwSets[lang] = new Set((KW[lang] || "").split(" ").concat(lang === "sql" ? (KW.sql || "").toUpperCase().split(" ") : []));
@@ -3209,7 +3635,8 @@ function mdBlocks(lines, baseDir, depth = 0) {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence)) buf.push(lines[i++]);
       i++;
-      out += `<pre><code>${highlight(buf.join("\n"), EXT_LANG[m[2].toLowerCase()] || ({ python: "py", javascript: "js", typescript: "js", shell: "sh", bash: "sh" })[m[2].toLowerCase()] || "")}</code></pre>`;
+      const fl = m[2].toLowerCase();
+      out += `<pre data-lang="${esc(fl)}"><code>${highlight(buf.join("\n"), EXT_LANG[fl] || FENCE_LANG[fl] || "")}</code></pre>`;
       continue;
     }
     if (!line.trim()) { flush(); i++; continue; }
@@ -3761,6 +4188,7 @@ async function runStream(ctx, firstFetch) {
   }
 }
 function newStreamCtx(bubble, sid, runId, after) {
+  bubble?.closest?.(".msg")?.classList.add("live");
   return { bubble, text: null, acc: "", cards: {}, sid: sid || null, ended: false, runId,
     lastSeq: after || 0, gotStart: false, progress: false, reconnected: false, lost: false, stopped: false };
 }
@@ -3782,6 +4210,8 @@ async function streamInto(ctx, firstFetch) {
   } finally {
     ctx.bubble.querySelector(".typing")?.remove();
     ctx.reconnNotice?.remove();
+    endThinking(ctx);
+    ctx.bubble.closest(".msg")?.classList.remove("live");
     if (!ctx.bubble.children.length) ctx.bubble.closest(".msg").remove();
     setBusy(false);
     state.runId = null; state.abort = null; state.streamCtx = null;
@@ -3795,19 +4225,24 @@ async function streamInto(ctx, firstFetch) {
     }
     loadHealth();
     if (!$("#sidePanel").classList.contains("hidden")) loadFiles();
+    refreshMsgActions();
     autoScroll();
   }
 }
-async function send() {
+async function send(override) {
   if (state.streaming) return stopRun();
   const input = $("#input");
-  const text = input.value.trim();
+  const fromInput = typeof override !== "string";
+  const text = fromInput ? input.value.trim() : override.trim();
   if (!text) return;
+  if (fromInput && trySlash(text)) return;
+  hideSlash();
   let body;
   try { body = await S.chatBody(text); }
   catch (e) { alert(e.message); return; }
   body.run_id = newRunId();   // 先決定 run_id：連 run_started 都沒收到也能續傳
-  input.value = ""; input.style.height = "auto";
+  if (fromInput) { input.value = ""; input.style.height = "auto"; }
+  input.placeholder = t("composer.ph");
   showMessages();
   addText(newBubble("user"), text);
   const ctx = newStreamCtx(newBubble("assistant"), body.session_id, body.run_id, 0);
@@ -3852,6 +4287,7 @@ async function handleEvent(ev, ctx) {
   if (ev.type === "run_started") {
     state.runId = ev.run_id; ctx.runId = ev.run_id; ctx.gotStart = true;
     if (ev.session_id) { ctx.sid = ev.session_id; state.currentSessionId = ev.session_id; }
+    if (ev.session_id && state.prePlanMode) { try { localStorage.setItem(prePlanKey(ev.session_id), state.prePlanMode); } catch { /* ignore */ } }
     if (ev.permission_mode) showPerm(ev.permission_mode);
     if ("model_selected" in ev) showModel(ev.model_provider_id, ev.model_selected);
     if (ev.model) $("#chatMeta").textContent = t("run.model", { model: ev.model });
@@ -3861,11 +4297,31 @@ async function handleEvent(ev, ctx) {
   await S.onEvent(ev, ctx.sid);
   const b = ctx.bubble;
   switch (ev.type) {
+    case "thinking": {
+      b.querySelector(".typing")?.remove();
+      if (!ctx.think) { ctx.think = addThinking(b, "", true); ctx.thinkT0 = Date.now(); ctx.text = null; ctx.acc = ""; }
+      ctx.think._raw += String(ev.text ?? ev.content ?? "");
+      const tb = ctx.think.querySelector(".thinkBody");
+      tb.textContent = ctx.think._raw;
+      tb.scrollTop = tb.scrollHeight;
+      autoScroll();
+      break;
+    }
+    case "plan":
+      endThinking(ctx);
+      b.querySelector(".typing")?.remove();
+      ctx.text = null; ctx.acc = "";
+      addPlanCard(b, ev.plan ?? ev.content ?? "");
+      autoScroll();
+      break;
     case "delta": {
       b.querySelector(".typing")?.remove();
+      endThinking(ctx);
       if (!ctx.text) { ctx.text = addText(b, ""); ctx.acc = ""; }
       ctx.acc += ev.content;
+      ctx.text._raw = ctx.acc;
       ctx.text.innerHTML = md(ctx.acc);
+      enhanceCode(ctx.text);
       autoScroll();
       break;
     }
@@ -3875,6 +4331,7 @@ async function handleEvent(ev, ctx) {
       break;
     case "tool_call":
       b.querySelector(".typing")?.remove();
+      endThinking(ctx);
       ctx.text = null; ctx.acc = "";
       ctx.cards[ev.id] = addToolCard(b, ev.id, ev.name, ev.arguments);
       ctx.cards[ev.id].dataset.live = "1";
@@ -4413,10 +4870,358 @@ $("#wipeBtn").onclick = async () => {
   $("#dataMsg").textContent = t("data.wiped"); $("#dataMsg").className = "spMsg ok";
 };
 
+
+/* ================= claude.ai-style chat: message actions, code blocks, thinking, plan, slash commands ================= */
+const ICON = {
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  regen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+};
+async function copyWithIcon(text, btn) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select(); ok = document.execCommand("copy"); ta.remove();
+    } catch { ok = false; }
+  }
+  if (!btn) return ok;
+  const prev = btn.innerHTML, prevTitle = btn.title;
+  btn.innerHTML = ok ? ICON.check + (btn.dataset.label ? `<span>${esc(t("common.copied"))}</span>` : "") : "⚠";
+  btn.title = ok ? t("common.copied") : t("common.copyFailed");
+  btn.classList.toggle("ok", ok);
+  setTimeout(() => { btn.innerHTML = prev; btn.title = prevTitle; btn.classList.remove("ok"); }, 1400);
+  return ok;
+}
+// Bare workspace file URLs (/api/files/…) in chat text → links that open the file viewer
+function linkifyFiles(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const hits = [];
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    if (n.nodeValue.includes("/api/files/") && !n.parentElement?.closest("a,code,pre")) hits.push(n);
+  }
+  const re = /(^|[\s(\uFF08])(\/api\/files\/[^\s<)\uFF09]+)/g;
+  for (const n of hits) {
+    const v = n.nodeValue, frag = document.createDocumentFragment();
+    let last = 0, m;
+    re.lastIndex = 0;
+    while ((m = re.exec(v))) {
+      const start = m.index + m[1].length;
+      frag.appendChild(document.createTextNode(v.slice(last, start)));
+      const a = document.createElement("a");
+      a.href = m[2]; a.textContent = m[2];
+      const ws = wsPathFromUrl(m[2]);
+      if (ws) a.dataset.ws = ws; else { a.target = "_blank"; a.rel = "noopener"; }
+      frag.appendChild(a);
+      last = start + m[2].length;
+    }
+    if (!last) continue;
+    frag.appendChild(document.createTextNode(v.slice(last)));
+    n.replaceWith(frag);
+  }
+}
+// Fenced code blocks inside rendered chat Markdown: header with the language + a copy button
+function enhanceCode(root) {
+  linkifyFiles(root);
+  for (const pre of root.querySelectorAll("pre")) {
+    if (pre.parentElement?.classList.contains("cb")) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "cb";
+    const head = document.createElement("div");
+    head.className = "cbHead";
+    head.innerHTML = `<span>${esc(pre.dataset.lang || "text")}</span><button type="button" data-label="1" title="${esc(t("common.copy"))}">${ICON.copy}<span>${esc(t("common.copy"))}</span></button>`;
+    head.querySelector("button").onclick = (e) => { e.stopPropagation(); copyWithIcon(pre.textContent, e.currentTarget); };
+    pre.replaceWith(wrap);
+    wrap.appendChild(head);
+    wrap.appendChild(pre);
+  }
+}
+function msgRaw(msgEl) {
+  return $$(".bubble .text", msgEl).map((x) => x._raw ?? x.textContent).filter((x) => x).join("\n\n");
+}
+function msgActions(role) {
+  const box = document.createElement("div");
+  box.className = "msgActs";
+  const btn = (a, icon, title) => `<button type="button" data-a="${a}" title="${esc(title)}" aria-label="${esc(title)}">${icon}</button>`;
+  box.innerHTML = btn("copy", ICON.copy, t("msg.copy")) +
+    (role === "user" ? btn("edit", ICON.edit, t("msg.edit")) : btn("regen", ICON.regen, t("msg.regen")));
+  box.onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const m = box.closest(".msg");
+    if (b.dataset.a === "copy") copyWithIcon(msgRaw(m), b);
+    else if (b.dataset.a === "edit") startEdit(m);
+    else if (b.dataset.a === "regen") regenerate(m);
+  };
+  return box;
+}
+function refreshMsgActions() {
+  const msgs = $$("#messages > .msg");
+  msgs.forEach((m) => m.classList.remove("lastA"));
+  const last = msgs[msgs.length - 1];
+  if (last && last.classList.contains("assistant") && !last.classList.contains("live")) last.classList.add("lastA");
+}
+function removeFrom(el) {
+  let n = el;
+  while (n) { const nx = n.nextElementSibling; n.remove(); n = nx; }
+}
+function userText(c) {
+  if (Array.isArray(c)) return c.filter((p) => p && p.type === "text").map((p) => p.text || "").join("\n");
+  return typeof c === "string" ? c : "";
+}
+async function waitIdle() { while (state.streaming) await sleep(120); }
+function startEdit(msgEl) {
+  if (state.streaming || msgEl.classList.contains("editing") || !state.currentSessionId) return;
+  const raw = msgRaw(msgEl);
+  msgEl.classList.add("editing");
+  const box = document.createElement("div");
+  box.className = "editBox";
+  box.innerHTML = `<textarea rows="2"></textarea><div class="acts"><button type="button" class="btn sm" data-a="cancel">${esc(t("common.cancel"))}</button><button type="button" class="btn sm primary" data-a="save">${esc(t("msg.saveSend"))}</button></div>`;
+  const ta = box.querySelector("textarea");
+  ta.value = raw;
+  const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 320) + "px"; };
+  const cancel = () => { box.remove(); msgEl.classList.remove("editing"); };
+  const save = async () => {
+    const text = ta.value.trim();
+    if (!text || state.streaming) return;
+    box.querySelectorAll("button").forEach((x) => (x.disabled = true));
+    const ok = await resendFrom(msgEl, text);
+    if (!ok) { box.querySelectorAll("button").forEach((x) => (x.disabled = false)); }
+  };
+  ta.addEventListener("input", fit);
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); }
+  });
+  box.querySelector('[data-a="cancel"]').onclick = cancel;
+  box.querySelector('[data-a="save"]').onclick = save;
+  msgEl.appendChild(box);
+  fit();
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+// Edit & resend: drop this user message and everything after it (server: /truncate; browser: IndexedDB), then re-send
+async function resendFrom(msgEl, text) {
+  const sid = state.currentSessionId;
+  if (!sid || state.streaming) return false;
+  try { await S.truncate(sid, Number(msgEl.dataset.uidx)); }
+  catch (e) { alert(t("msg.truncFailed", { msg: e.message })); return false; }
+  removeFrom(msgEl);
+  await send(text);
+  return true;
+}
+async function regenerate(msgEl) {
+  const sid = state.currentSessionId;
+  if (!sid || state.streaming) return;
+  let u = msgEl.previousElementSibling;
+  while (u && !u.classList.contains("user")) u = u.previousElementSibling;
+  if (!u) return;
+  let r;
+  try { r = await S.truncate(sid, Number(u.dataset.uidx)); }
+  catch (e) { alert(t("msg.truncFailed", { msg: e.message })); return; }
+  const text = userText(r?.message) || msgRaw(u);
+  removeFrom(u);
+  if (text) await send(text);
+}
+/* ---------- thinking ---------- */
+function addThinking(bubble, text, live) {
+  const d = document.createElement("details");
+  d.className = "think" + (live ? " live" : "");
+  d.open = !!live;
+  d.innerHTML = `<summary><span class="chev">›</span><span class="lbl"></span></summary><div class="thinkBody"></div>`;
+  d.querySelector(".lbl").textContent = live ? t("think.live") : t("think.label");
+  d._raw = text || "";
+  d.querySelector(".thinkBody").textContent = d._raw;
+  bubble.appendChild(d);
+  return d;
+}
+function endThinking(ctx) {
+  const d = ctx.think;
+  if (!d) return;
+  ctx.think = null;
+  d.classList.remove("live");
+  d.open = false;
+  const ms = Date.now() - (ctx.thinkT0 || Date.now());
+  d.querySelector(".lbl").textContent = ms >= 1000 ? t("think.done", { dur: fmtDur(ms) }) : t("think.label");
+}
+/* ---------- plan mode ---------- */
+function prePlanKey(sid) { return "kitePrePlan:" + sid; }
+function rememberPrePlan(prev) {
+  if (!prev || prev === "plan") return;
+  state.prePlanMode = prev;
+  const sid = state.currentSessionId;
+  if (sid) { try { localStorage.setItem(prePlanKey(sid), prev); } catch { /* ignore */ } }
+}
+function prePlanMode() {
+  let m = null;
+  const sid = state.currentSessionId;
+  if (sid) { try { m = localStorage.getItem(prePlanKey(sid)); } catch { m = null; } }
+  m = m || state.prePlanMode;
+  return m && m !== "plan" && PERM_MODES.includes(m) ? m : "smart";
+}
+function planSupported() {
+  const modes = state.modeInfo?.permission_modes || state.info?.permission_modes;
+  return !Array.isArray(modes) || modes.includes("plan");
+}
+function setPermMode(m) {
+  m = normPerm(m);
+  if (m === "plan" && state.permMode !== "plan") rememberPrePlan(state.permMode);
+  showPerm(m);
+  persistPerm();
+}
+function togglePlan() {
+  if (state.streaming) return;
+  if (state.permMode === "plan") { setPermMode(prePlanMode()); sysNote(t("plan.off", { mode: PERM_LABEL[state.permMode] })); return; }
+  if (!planSupported()) { sysNote(t("perm.planUnsupported"), true); return; }
+  setPermMode("plan");
+  sysNote(t("plan.on"));
+}
+function addPlanCard(bubble, text) {
+  const card = document.createElement("div");
+  card.className = "planCard";
+  card.innerHTML = `<div class="planHead">📋 <span>${esc(t("plan.title"))}</span><span class="planState"></span></div><div class="planBody text"></div>
+    <div class="planActs"><button type="button" class="btn sm" data-a="keep">${esc(t("plan.keep"))}</button><button type="button" class="btn sm primary" data-a="approve">${esc(t("plan.approve"))}</button></div>`;
+  const body = card.querySelector(".planBody");
+  body._raw = String(text || "");
+  body.innerHTML = md(body._raw);
+  enhanceCode(body);
+  const finish = (label) => { card.classList.add("done"); card.querySelector(".planState").textContent = label; };
+  card.querySelector('[data-a="approve"]').onclick = async () => {
+    finish(t("plan.approved"));
+    await waitIdle();
+    setPermMode(prePlanMode());
+    await send(t("plan.approveMsg"));
+  };
+  card.querySelector('[data-a="keep"]').onclick = () => {
+    finish(t("plan.kept"));
+    const inp = $("#input");
+    inp.placeholder = t("plan.keepPh");
+    inp.focus();
+  };
+  bubble.appendChild(card);
+  return card;
+}
+/* ---------- system notes (local only, never sent) ---------- */
+function sysNote(html, isErr, raw) {
+  showMessages();
+  const d = document.createElement("div");
+  d.className = "sysnote" + (isErr ? " err" : "");
+  d.innerHTML = (raw ? html : esc(html)) + `<span class="x" title="${esc(t("common.close"))}">×</span>`;
+  d.querySelector(".x").onclick = () => d.remove();
+  $("#messages").appendChild(d);
+  autoScroll(true);
+  return d;
+}
+/* ---------- slash commands ---------- */
+const SLASH = [
+  { cmd: "/new", desc: "slash.new", run: () => newSession() },
+  { cmd: "/clear", desc: "slash.clear", run: () => newSession() },
+  { cmd: "/compact", desc: "slash.compact", run: (arg) => compactNow(arg), args: true },
+  { cmd: "/plan", desc: "slash.plan", run: () => togglePlan() },
+  { cmd: "/model", desc: "slash.model", run: () => openModelPicker() },
+  { cmd: "/help", desc: "slash.help", run: () => showHelp() },
+];
+const slash = { items: [], sel: 0 };
+function slashOpen() { return !$("#slashMenu").classList.contains("hidden"); }
+function hideSlash() { $("#slashMenu").classList.add("hidden"); slash.items = []; }
+function renderSlash() {
+  const box = $("#slashMenu");
+  box.innerHTML = slash.items.map((c, i) => `<div class="slashItem${i === slash.sel ? " on" : ""}" data-i="${i}" role="option"><span class="cmd">${esc(c.cmd)}</span><span class="ds">${esc(t(c.desc))}</span></div>`).join("");
+  box.querySelectorAll(".slashItem").forEach((el) => {
+    el.onmousedown = (e) => { e.preventDefault(); runSlash(slash.items[+el.dataset.i]); };
+  });
+  box.querySelector(".slashItem.on")?.scrollIntoView({ block: "nearest" });
+}
+function updateSlashMenu() {
+  const m = /^\/(\S*)$/.exec($("#input").value);
+  if (!m) return hideSlash();
+  const q = "/" + m[1].toLowerCase();
+  const items = SLASH.filter((c) => c.cmd.startsWith(q));
+  if (!items.length) return hideSlash();
+  slash.sel = slashOpen() ? Math.min(slash.sel, items.length - 1) : 0;
+  slash.items = items;
+  $("#slashMenu").classList.remove("hidden");
+  renderSlash();
+}
+function runSlash(c, arg) {
+  if (!c) return;
+  hideSlash();
+  const inp = $("#input");
+  inp.value = ""; inp.style.height = "auto";
+  c.run(arg || "");
+}
+function trySlash(text) {
+  const [head, ...rest] = text.trim().split(/\s+/);
+  const c = SLASH.find((x) => x.cmd === head.toLowerCase());
+  if (!c || (rest.length && !c.args)) return false;
+  runSlash(c, rest.join(" "));
+  return true;
+}
+function openModelPicker() {
+  const s = $("#modelSelect");
+  if (!s || s.disabled) return;
+  s.focus();
+  try { s.showPicker(); } catch { /* older browsers: focused select, arrow keys / click open it */ }
+}
+function showHelp() {
+  const rows = SLASH.map((c) => `<div><code>${esc(c.cmd)}</code> — ${esc(t(c.desc))}</div>`).join("");
+  const keys = ["help.kEnter", "help.kShiftEnter", "help.kSearch", "help.kNew", "help.kEsc"].map((k) => `<div>${esc(t(k))}</div>`).join("");
+  sysNote(`<b>${esc(t("help.cmds"))}</b>${rows}<br><b>${esc(t("help.keys"))}</b>${keys}`, false, true);
+}
+async function compactNow(instructions) {
+  const sid = state.currentSessionId;
+  if (state.streaming) return;
+  if (!sid) { sysNote(t("slash.compactNothing")); return; }
+  const note = sysNote(t("slash.compacting"));
+  try {
+    const r = await S.compact(sid, instructions || "");
+    note.firstChild.textContent = r && r.ok === false ? t("slash.compactFailed", { msg: r.error || r.detail || "?" }) : t("slash.compacted");
+  } catch (e) {
+    note.classList.add("err");
+    note.firstChild.textContent = t("slash.compactFailed", { msg: e.message });
+  }
+}
+/* ---------- theme ---------- */
+const THEMES = ["system", "light", "dark"];
+function themePref() { try { const v = localStorage.getItem("kiteTheme"); return THEMES.includes(v) ? v : "system"; } catch { return "system"; } }
+function applyTheme() {
+  const p = themePref();
+  const mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  const dark = p === "dark" || (p === "system" && (!mq || mq.matches));
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#262624" : "#faf9f5");
+  const b = $("#themeBtn");
+  if (b) { b.textContent = p === "light" ? "☀️" : p === "dark" ? "🌙" : "🖥"; b.title = t("theme.title", { mode: t("theme." + p) }); }
+}
+function cycleTheme() {
+  const n = THEMES[(THEMES.indexOf(themePref()) + 1) % THEMES.length];
+  try { localStorage.setItem("kiteTheme", n); } catch { /* ignore */ }
+  applyTheme();
+}
+if (window.matchMedia) { const mq = window.matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", applyTheme); }
+applyTheme();
+$("#themeBtn").onclick = cycleTheme;
+
 /* ================= 輸入區 ================= */
 const input = $("#input");
-input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; });
+input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; updateSlashMenu(); });
+input.addEventListener("blur", () => setTimeout(hideSlash, 150));
 input.addEventListener("keydown", (e) => {
+  if (slashOpen() && !e.isComposing) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const n = slash.items.length;
+      slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      renderSlash();
+      return;
+    }
+    if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") { e.preventDefault(); runSlash(slash.items[slash.sel]); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); hideSlash(); return; }
+  }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!state.streaming) send(); }
 });
 input.addEventListener("paste", (e) => {
@@ -4434,8 +5239,22 @@ $("#newChatBtn").onclick = newSession;
 $("#menuBtn").onclick = () => $("#sidebar").classList.toggle("open");
 if (window.innerWidth <= 760) $("#menuBtn").style.display = "";
 $$(".chip").forEach((c) => c.onclick = () => { input.value = c.dataset.q; send(); });
+// Keyboard shortcuts (claude.ai): Ctrl/Cmd+K search chats, Ctrl/Cmd+Shift+O new chat, Esc stops generation
+document.addEventListener("keydown", (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  const k = (e.key || "").toLowerCase();
+  if (mod && !e.shiftKey && !e.altKey && k === "k") {
+    e.preventDefault();
+    if (window.innerWidth <= 760) $("#sidebar").classList.add("open");
+    const ss = $("#sessSearch"); ss.focus(); ss.select();
+  } else if (mod && e.shiftKey && !e.altKey && k === "o") {
+    e.preventDefault();
+    newSession();
+  }
+});
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
+  if (slashOpen()) { e.preventDefault(); return hideSlash(); }
   if (V.open) { e.preventDefault(); return closeViewer(); }
   if ($("#settingsBg").classList.contains("show")) return closeSettings();
   if ($("#modalBg").classList.contains("show")) return $("#modalBg").classList.remove("show");

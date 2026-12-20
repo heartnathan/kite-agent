@@ -4,6 +4,8 @@
 事件類型（SSE 對接層 web.py 會原樣轉送）：
   message        新增一則要保存的訊息（OpenAI 格式；瀏覽器模式由前端存檔）
   delta          文字串流片段（逐 token）
+  thinking       模型的推理內容片段 {text}（只給介面顯示；不存入訊息、不送回模型）
+  plan           plan 模式下模型以 exit_plan_mode 提出的計畫 {plan}（markdown；之後送 done 並結束）
   tool_call      工具呼叫開始 {id, name, arguments}
   tool_result    工具結果 {id, name, output, ok}
   subagent_event 子代理內部的工具事件 {parent, depth, event}
@@ -327,6 +329,107 @@ SUMMARY_PROMPT = (
 )
 
 
+BASE_GUIDANCE = """## How to work
+- Do the task the user asked for: nothing more, nothing less. Act directly with your tools instead of describing what you "will" do.
+- Be concise. No preamble or postamble ("Sure!", "Here is…", recaps of what you just did); lead with the answer or the result.
+- For multi-step work, track it with todo_write: plan the steps, mark one in_progress at a time, and mark each completed as soon as it is done.
+- Before changing code or files, understand them first (glob_files / grep_files / read_file) and follow the existing conventions.
+- Prefer editing existing files (edit_file / multi_edit) over rewriting them; never create files that are not needed.
+- Verify your work: run the tests, the build, or the relevant command, and read the errors and fix them before reporting success. Never claim something works without checking.
+- When several tool calls are independent, make them in the same turn so they run in parallel.
+- If you are blocked or something is ambiguous in a way that changes the result, say so plainly and ask one short question.
+- Reply in the user's language."""
+
+PLAN_MODE_PROMPT = """## Plan mode is active
+The user wants a plan before any change is made. You MUST NOT modify anything: do not write, edit, move or delete files, run code, or change any data; only read-only tools are available.
+1. Explore and research: read the relevant files, search the code and, if needed, the web, until you understand what has to be done.
+2. Then call exit_plan_mode exactly once with a concise, step-by-step implementation plan in markdown (the steps, the files to change, and how you will verify the result).
+Calling exit_plan_mode ends your turn; the user will review the plan and switch modes to let you carry it out. Do not ask whether the plan is OK in plain text; use exit_plan_mode."""
+
+PROJECT_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "KITE.md")
+PROJECT_INSTRUCTION_MAX = 20 * 1024        # 每個檔案上限（bytes）
+PROJECT_INSTRUCTION_TOTAL = 60 * 1024      # 全部合計上限
+
+
+def load_project_instructions(workspace: str | None, cwd: str = "") -> list[tuple[str, str]]:
+    """讀取專案指示檔（CLAUDE.md 風格）：從對話資料夾往上到工作區根目錄，
+    每層找 AGENTS.md / CLAUDE.md / KITE.md，近的資料夾先。回傳 [(工作區路徑 "/x/CLAUDE.md", 內容)]。
+    每個檔案最多 PROJECT_INSTRUCTION_MAX bytes；不會讀出工作區以外（符號連結也擋）。"""
+    if not workspace:
+        return []
+    root = os.path.realpath(workspace)
+    if not os.path.isdir(root):
+        return []
+    rel = (cwd or "").replace("\\", "/").strip("/")
+    dirs, parts = [], [p for p in rel.split("/") if p and p not in (".", "..")]
+    while True:
+        dirs.append("/".join(parts))
+        if not parts:
+            break
+        parts = parts[:-1]
+    out, seen, total = [], set(), 0
+    for d in dirs:
+        for name in PROJECT_INSTRUCTION_FILES:
+            full = os.path.realpath(os.path.join(root, d, name))
+            if full in seen or not (full == root or full.startswith(root + os.sep)):
+                continue
+            seen.add(full)
+            if not os.path.isfile(full):
+                continue
+            try:
+                with open(full, "rb") as f:
+                    raw = f.read(PROJECT_INSTRUCTION_MAX + 1)
+            except OSError:
+                continue
+            if b"\x00" in raw[:8000]:
+                continue
+            text = raw[:PROJECT_INSTRUCTION_MAX].decode("utf-8", "ignore").strip()
+            if len(raw) > PROJECT_INSTRUCTION_MAX:
+                text += "\n… (truncated)"
+            if not text or total + len(text) > PROJECT_INSTRUCTION_TOTAL:
+                continue
+            total += len(text)
+            out.append(("/" + "/".join(p for p in (d, name) if p), text))
+    return out
+
+
+def _summarize_messages(provider: dict, model: str, head: list[dict], prev_summary: str,
+                        emit, cancel, notice: str = "Conversation is long; summarizing earlier messages…",
+                        instructions: str = "") -> str:
+    """把已整理過的訊息（sanitize_history 輸出）濃縮成摘要；失敗時退回「省略」字樣（與自動摘要相同）。"""
+    lines = []
+    if prev_summary:
+        lines.append("[Earlier summary]\n" + prev_summary)
+    for m in head:
+        if m["role"] == "tool":
+            lines.append(f"[Tool result] {m['content'][:800]}")
+        elif m.get("tool_calls"):
+            calls = ", ".join(f"{tc['function']['name']}({tc['function']['arguments'][:200]})"
+                              for tc in m["tool_calls"])
+            lines.append(f"[Assistant tool call] {m.get('content') or ''} {calls}")
+        else:
+            lines.append(f"[{'User' if m['role'] == 'user' else 'Assistant'}] {m.get('content') or ''}")
+    transcript = "\n".join(lines)
+    if len(transcript) > CONTEXT_CHARS * 0.8:
+        transcript = transcript[-int(CONTEXT_CHARS * 0.8):]
+    if instructions:
+        transcript += "\n\n[Additional instructions for this summary] " + instructions.strip()[:2000]
+    if notice:
+        emit({"type": "notice", "level": "info", "text": notice})
+    try:
+        r = run_cancellable(lambda: llm_mod.chat_once(provider, model, [
+            {"role": "system", "content": SUMMARY_PROMPT},
+            {"role": "user", "content": transcript}], max_tokens=1500, cancel=cancel), cancel)
+        text = (r.get("content") or "").strip()
+        if text:
+            return text
+    except Cancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        emit({"type": "notice", "level": "warn", "text": f"Summarization failed; dropping earlier messages instead: {exc}"})
+    return (prev_summary + "\n" if prev_summary else "") + "(earlier conversation omitted)"
+
+
 # ---------------------------------------------------------------- 主迴圈
 
 class _Run:
@@ -341,9 +444,14 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
               find_agent=None, file_url=None, summary: str = "",
               history_offset: int = 0, depth: int = 0, url_check=None,
               permission_mode: str | None = None, approval_gate=None,
-              workspace_cwd: str = "", hub_ctx: dict | None = None) -> dict:
+              workspace_cwd: str = "", hub_ctx: dict | None = None,
+              bg_owner: str = "") -> dict:
     cancel = cancel or CancelToken()
     mode = perm_mod.normalize_mode(permission_mode)
+    # 背景 shell 擁有者：頂層執行新建一個，子代理沿用父代理的（只有頂層執行結束時清理）
+    bg_owner = (bg_owner or "") if depth else ""
+    if not bg_owner:
+        bg_owner = f"run_{os.urandom(8).hex()}"
     disabled = dict(disabled or {})
     skills_map = {s["name"]: s for s in (skills or []) if s.get("name") and s.get("enabled", True)}
     enabled_tools = agent.get("enabled_tools")
@@ -385,12 +493,13 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 emit({"type": "subagent_event", "parent": call_id, "depth": depth + 1,
                       "agent": target.get("name", ""), "event": ev})
 
-        res = run_agent(provider=provider, model=model, agent=target, history=[],
+        res = run_agent(provider=provider, model=model, agent=target, history=[], bg_owner=bg_owner,
                         user_message=task, store=SubStore(store), emit=sub_emit,
                         cancel=cancel, skills=skills, mcp_servers=mcp_servers,
                         workspace=workspace, disabled=disabled, find_agent=find_agent,
                         file_url=file_url, depth=depth + 1, url_check=url_check,
-                        permission_mode=mode, approval_gate=approval_gate,   # 子代理繼承權限模式，不能提權
+                        permission_mode="readonly" if mode == "plan" else mode,   # 子代理繼承權限模式，不能提權（plan → 唯讀）
+                        approval_gate=approval_gate,
                         workspace_cwd=workspace_cwd, hub_ctx=hub_ctx)
         return {"ok": res["ok"], "agent": target.get("name", ""), "status": res["status"],
                 "result": res["content"]}
@@ -398,7 +507,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     ctx = tools_mod.ToolContext(workspace=workspace, cancel=cancel, store=store,
                                 skills=skills_map, spawn=spawn, emit=emit,
                                 file_url=file_url, cwd=workspace_cwd,
-                                hub_ctx={**(hub_ctx or {}), "mode": mode})   # hub_* 工具：被呼叫者不能比自己權限高
+                                hub_ctx={**(hub_ctx or {}), "mode": perm_mod.hub_cap(mode)},   # hub_* 工具：被呼叫者不能比自己權限高
+                                bg_owner=bg_owner)
 
     # ---- 工具清單 ----
     if not workspace:
@@ -413,14 +523,19 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 disabled.setdefault(name, "The collaboration hub is only available in server mode")
     if depth + 1 > SUBAGENT_DEPTH:
         disabled.setdefault("spawn_subagent", "Subagent depth limit")
+    if mode != "plan" or depth:
+        disabled.setdefault(perm_mod.PLAN_TOOL, "Only available in plan mode")
     # 權限模式：只讀時不提供會修改東西的工具（執行時另外再檢查一次）
     perm_hidden: dict[str, str] = {}
     builtin_names = []
     for n in tools_mod.TOOL_INDEX:
-        if n in disabled or not tools_mod.agent_allows(enabled_tools, n):
+        if n in disabled:
             continue
-        if mode == "readonly" and not perm_mod.offered_in_readonly(n):
-            perm_hidden[n] = "readonly"
+        # exit_plan_mode 是 plan 模式的控制工具，不受 agent 工具白名單限制
+        if n != perm_mod.PLAN_TOOL and not tools_mod.agent_allows(enabled_tools, n):
+            continue
+        if not perm_mod.offered_in_mode(mode, n):
+            perm_hidden[n] = mode
             continue
         builtin_names.append(n)
     specs = [tools_mod.TOOL_INDEX[n]["spec"] for n in builtin_names]
@@ -445,18 +560,25 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             fn = s["function"]["name"]
             if not tools_mod.agent_allows(enabled_tools, fn):
                 continue
-            if mode == "readonly" and not perm_mod.offered_in_readonly(
-                    fn, is_mcp=True, annotations=mcp.annotations.get(fn)):
-                perm_hidden[fn] = "readonly"
+            if not perm_mod.offered_in_mode(mode, fn, is_mcp=True,
+                                            annotations=mcp.annotations.get(fn)):
+                perm_hidden[fn] = mode
                 continue
             mcp_specs.append(s)
         specs += mcp_specs
     allowed = {s["function"]["name"] for s in specs}
 
+    project_docs = load_project_instructions(workspace, workspace_cwd) \
+        if workspace and any(n in allowed for n in ("read_file", "write_file", "run_shell")) else []
+
     def system_prompt() -> str:
         parts = []
         if agent.get("system_prompt"):
             parts.append(agent["system_prompt"].strip())
+        if os.environ.get("KITE_BASE_PROMPT", "1").strip().lower() not in ("0", "false", "no", "off"):
+            parts.append(BASE_GUIDANCE)
+        if mode == "plan" and perm_mod.PLAN_TOOL in allowed:
+            parts.append(PLAN_MODE_PROMPT)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         env = [f"Current time: {now}"]
         if workspace and any(n in allowed for n in ("write_file", "read_file", "run_shell")):
@@ -477,6 +599,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         if depth:
             env.append(f"You are a subagent (depth {depth}). When the assigned task is done, report the result directly.")
         parts.append("## Environment\n" + "\n".join("- " + e for e in env))
+        if project_docs:
+            parts.append("## Project instructions\nThe following instruction files were found in the project (nearest folder first). "
+                         "Follow them; they override default behavior when they conflict.\n\n"
+                         + "\n\n".join(f"### {path}\n{text}" for path, text in project_docs))
         if skills_map and "load_skill" in allowed:
             lines, total = [], 0
             for s in sorted(skills_map.values(), key=lambda x: x["name"]):
@@ -553,34 +679,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         return [sysmsg] + body
 
     def summarize(head: list[dict]) -> str:
-        lines = []
-        if state["summary"]:
-            lines.append("[Earlier summary]\n" + state["summary"])
-        for m in head:
-            if m["role"] == "tool":
-                lines.append(f"[Tool result] {m['content'][:800]}")
-            elif m.get("tool_calls"):
-                calls = ", ".join(f"{tc['function']['name']}({tc['function']['arguments'][:200]})"
-                                  for tc in m["tool_calls"])
-                lines.append(f"[Assistant tool call] {m.get('content') or ''} {calls}")
-            else:
-                lines.append(f"[{'User' if m['role'] == 'user' else 'Assistant'}] {m.get('content') or ''}")
-        transcript = "\n".join(lines)
-        if len(transcript) > CONTEXT_CHARS * 0.8:
-            transcript = transcript[-int(CONTEXT_CHARS * 0.8):]
-        emit({"type": "notice", "level": "info", "text": "Conversation is long; summarizing earlier messages…"})
-        try:
-            r = run_cancellable(lambda: llm_mod.chat_once(provider, model, [
-                {"role": "system", "content": SUMMARY_PROMPT},
-                {"role": "user", "content": transcript}], max_tokens=1500, cancel=cancel), cancel)
-            text = (r.get("content") or "").strip()
-            if text:
-                return text
-        except Cancelled:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            emit({"type": "notice", "level": "warn", "text": f"Summarization failed; dropping earlier messages instead: {exc}"})
-        return (state["summary"] + "\n" if state["summary"] else "") + "(earlier conversation omitted)"
+        return _summarize_messages(provider, model, head, state["summary"], emit, cancel)
 
     def check_permission(call: dict) -> str | None:
         """依權限模式檢查；回傳拒絕訊息（JSON 字串）或 None（可以執行）。"""
@@ -658,6 +757,9 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                             round_text += ev["content"]
                             streamed = True
                             emit({"type": "delta", "content": ev["content"]})
+                        elif ev["type"] == "thinking":
+                            if ev.get("text"):
+                                emit({"type": "thinking", "text": ev["text"]})
                         elif ev["type"] == "tool_calls":
                             round_calls = ev["tool_calls"]
                     break
@@ -737,6 +839,21 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                 store.add_message(tmsg)
                 msgs.append(tmsg)
             pending_calls = []
+            plan_text = None
+            for c in round_calls:
+                if c["name"] == perm_mod.PLAN_TOOL and mode == "plan":
+                    try:
+                        ok = bool(json.loads(results.get(c["id"]) or "{}").get("ok"))
+                    except Exception:  # noqa: BLE001
+                        ok = False
+                    if ok:
+                        p = (c["arguments"] or {}).get("plan")
+                        plan_text = p if isinstance(p, str) else json.dumps(p, ensure_ascii=False)
+            if plan_text is not None:
+                store.add_message({"role": "assistant", "content": plan_text})
+                emit({"type": "plan", "plan": plan_text})
+                emit({"type": "done", "content": plan_text, "reason": "plan"})
+                return {"ok": True, "content": plan_text, "status": "ok", "plan": plan_text}
             cancel.raise_if()
 
         note = f"(Reached the maximum of {max_iter} tool rounds; stopped. Reply \"continue\" to keep going.)"
@@ -748,6 +865,11 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     finally:
         if mcp is not None:
             mcp.close()
+        if not depth:
+            try:
+                tools_mod.cleanup_background_shells(bg_owner)   # 背景 shell 不跨執行存活
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _fail(store, emit, msg, partial):
@@ -834,3 +956,75 @@ def _auto_title(db, session_id: str, user_message: str):
         title = user_message.strip().replace("\n", " ")[:40]
         if title:
             db.update_session_title(session_id, title)
+
+
+# ---------------------------------------------------------------- 手動壓縮（/compact）
+
+def compact_now(*, provider: dict, model: str, history: list[dict], store: Store,
+                summary: str = "", history_offset: int = 0, emit=None,
+                cancel: CancelToken | None = None, keep_last: int = 0,
+                instructions: str = "") -> dict:
+    """Compress a session's history on demand (for a /compact command).
+
+    Uses the same summarizer as the automatic context summary and records the result the same
+    way: ``store.set_summary(summary, covered)``, which in server mode (DBStore) saves
+    ``summary`` / ``summary_covered`` to the session state and in every mode emits
+    ``{"type": "context_summary", "summary": ..., "covered": ...}``.
+
+    Arguments:
+      provider, model   the LLM used for summarizing (same as for the run).
+      history           the messages not yet covered by a summary, in the raw OpenAI format that
+                        run_agent receives (e.g. ``db_history(db, sid)[covered:]`` or what the browser
+                        sends); they may still carry ``kite_status`` marks.
+      store             a Store / DBStore whose set_summary persists and announces the result.
+      summary           the existing summary (it is folded into the new one).
+      history_offset    how many messages the existing summary already covers (index into the full
+                        raw history); the new ``covered`` = history_offset + messages compacted.
+      emit              event callback (receives the "Compacting…" notice); default: ignore.
+      cancel            optional CancelToken.
+      keep_last         keep the last N user turns verbatim (0 = compact everything).
+      instructions      optional focus instructions for the summary (like ``/compact <text>``).
+
+    Returns ``{"ok": True, "summary": str, "covered": int, "compacted": int}`` or
+    ``{"ok": False, "error": str}`` when there is nothing to compact or no provider / model.
+    If the summarizer LLM call fails, the result is still ok=True with the same fallback text the
+    automatic summary uses ("(earlier conversation omitted)"), plus a warn notice via emit.
+    Raises runctl.Cancelled when cancelled."""
+    emit = emit or (lambda ev: None)
+    cancel = cancel or CancelToken()
+    msgs = list(history or [])
+    if not provider or not model:
+        return {"ok": False, "error": "No LLM provider / model configured"}
+    cut = len(msgs)
+    if keep_last and keep_last > 0:
+        users = [i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") == "user"]
+        cut = users[-keep_last] if len(users) >= keep_last else 0
+    head = sanitize_history(msgs[:cut])
+    if not head:
+        return {"ok": False, "error": "Nothing to compact yet"}
+    new_summary = _summarize_messages(provider, model, head, summary or "", emit, cancel,
+                                      notice="Compacting the conversation…",
+                                      instructions=instructions)
+    covered = int(history_offset or 0) + cut
+    store.set_summary(new_summary, covered)
+    return {"ok": True, "summary": new_summary, "covered": covered, "compacted": cut}
+
+
+def server_compact_now(db, session_id: str, *, emit=None, provider=None, model=None,
+                       cancel: CancelToken | None = None, keep_last: int = 0,
+                       instructions: str = "") -> dict:
+    """Server-mode convenience wrapper around compact_now: reads the session's raw history,
+    existing summary and coverage from the database, uses the given provider / model (or the
+    global default), and saves the new summary through DBStore. Same return value as compact_now."""
+    if provider is None or not model:
+        dp, dm = resolve_default(db)
+        provider = provider or dp
+        model = model or dm
+    emit = emit or (lambda ev: None)
+    st = db.get_session_state(session_id)
+    raw = db_history(db, session_id)
+    covered = min(st["summary_covered"], len(raw))
+    return compact_now(provider=provider, model=model, history=raw[covered:],
+                       store=DBStore(db, session_id, emit), summary=st["summary"],
+                       history_offset=covered, emit=emit, cancel=cancel,
+                       keep_last=keep_last, instructions=instructions)

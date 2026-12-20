@@ -47,6 +47,7 @@
 | 👁 只讀 `readonly` | 只有 `search_web`、`web_fetch`、`calculator`、`list_files`、`read_file`、`file_info`、`read_document`、`glob_files`、`grep_files`、`load_skill`、`memory_search`、`todo_write`（只更新 UI 計畫）、`spawn_subagent`（子代理同樣只讀）、`http_request`（只允許 GET / HEAD）；MCP 只提供 annotations 標示 `readOnlyHint: true` 的工具 | 執行時再檢查一次：就算模型硬叫被隱藏的工具，也會收到清楚的拒絕訊息。**MCP 工具每次呼叫都要你核准**（v2.4.4）：MCP 規格明定 annotations 只是伺服器提供的提示、不是安全保證，惡意或有 bug 的伺服器可以把會修改資料的工具標成唯讀；只有在該伺服器設定開啟「信任唯讀標註」時，`readOnlyHint: true` 的工具才直接執行 |
 | 🧠 智能 `smart`（預設） | 全部 | 一般操作**自動執行、不詢問**；高風險操作暫停，在對話中跳出核准卡片（允許 / 拒絕，可勾「本對話都允許此類操作」） |
 | ⚡ root `root` | 全部 | 不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制） |
+| 📋 規劃 `plan` | 同只讀，另加 `exit_plan_mode` | 只能探索與研究；agent 用 `exit_plan_mode` 提出計畫後本輪結束，顯示「核准並執行」／「繼續規劃」卡片 |
 
 **智能模式視為高風險、需要核准的操作**（其餘如工作區內讀寫檔、`run_python`、`ls` / `cat` / `pip install` / `python` / `git status` 等一律自動執行）：
 
@@ -102,6 +103,20 @@
 - **專案**：Kite 沒有獨立的「專案」資料模型；`專案/<名稱>/` 就是跨對話共用的資料夾，在檔案面板「專案」旁按 ＋ 或請 agent 用 `make_dir` 建立。
 - **檔案面板**：預設只列出資料夾（收合），點資料夾才載入裡面的檔案；目前對話的資料夾會標示「目前對話」。檔案可預覽 / 編輯、下載、重新命名 / 移動、刪除；資料夾可新增子資料夾、重新命名、刪除，以及按 🗜「下載為 ZIP」整個打包下載（v2.4.3，伺服器模式與瀏覽器模式皆可）。
 - **找不到檔案時的提示（v2.4.3）**：所有檔案工具回報「不存在」時，會附上實際解析到的工作區路徑（`resolved_path`）與路徑規則；若工作區根目錄或 `/專案/` 下有同名路徑，會在 `did_you_mean` 建議它（例如在對話中寫 `專案/網站` 其實要的是 `/專案/網站`）。`run_shell` / `run_python` 失敗時會補上 `error`：找不到指令（exit code 127，例如映像檔沒有 `zip`）會明講「不是檔案不存在」並建議改用內建工具。
+
+## Claude 風格的 agent 與介面（v2.7）
+
+Kite 的操作方式現在接近 Claude Code / claude.ai：
+
+- **規劃模式**（模式選單的 `📋 Plan`，或 `/plan`）：agent 只能讀取與研究，最後用 `exit_plan_mode` 提出逐步計畫。計畫卡片有「核准並執行」（切回先前的模式，預設 Smart）與「繼續規劃」。
+- **專案指示**：對話資料夾或其上層直到工作區根目錄中的 `AGENTS.md`、`CLAUDE.md`、`KITE.md` 會加入系統提示（近的優先，每檔 20 KB、總計 60 KB）。
+- **背景 shell**：`run_shell` 支援 `run_in_background`；用 `shell_output` 讀輸出（可選 regex `filter`），用 `kill_shell` 停止。回覆結束時背景 shell 會一併停止。
+- **`read_file`** 以 `cat -n` 格式附行號（行號不屬於檔案內容）。
+- **思考過程**：模型串流的推理內容（`reasoning_content`、`reasoning`、thinking 區塊）顯示在可折疊的「思考」區塊，不寫入歷史。
+- **聊天介面**：每則訊息可複製、可編輯後重送自己的訊息、可重新產生最後一則回覆、工具呼叫可折疊成一行摘要、程式碼區塊含語言標籤／高亮／複製、淺色／深色／跟隨系統主題、側欄對話搜尋與依日期分組。
+- **斜線指令**：`/new`、`/clear`、`/compact [重點]`、`/plan`、`/model`、`/help`。
+- **快捷鍵**：Enter 送出、Shift+Enter 換行、Esc 停止、Ctrl/Cmd+K 搜尋對話、Ctrl/Cmd+Shift+O 新對話。
+- 新端點：`POST /api/sessions/{id}/truncate`（`{"user_index": n}`）、`POST /api/sessions/{id}/compact`（`{"instructions": "..."}`）。
 
 ## 功能
 
@@ -377,6 +392,10 @@ python test_smoke.py
 | `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | 群組發言時帶給 agent 的最近訊息數 / 字元上限 |
 | `KITE_HUB_TASK_WORKERS` | `4` | 同時執行的任務數 |
 | `KITE_HUB_SKILLS` | 開啟 | `off` = 不透過 `/mcp/hub` 提供 skills（MCP Skills 擴充） |
+| `KITE_BASE_PROMPT` | 1 | `0` = 不在 agent 提示中加入內建的工作方式指引 |
+| `KITE_BG_SHELLS` | 8 | 每次執行最多同時執行的背景 shell 數 |
+| `KITE_BG_OUTPUT_CHARS` | 1000000 | 每個背景 shell 每個輸出串流保留的上限 |
+| `KITE_BG_RETAIN_SEC` | 600 | 背景 shell 結束後保留的秒數 |
 | `KITE_HUB_PEER_TIMEOUT_SEC` | `60` | 呼叫其他實例的單次 HTTP 逾時（長任務以輪詢等待，不受此限） |
 | `CORS_ORIGIN` | 空 | 跨來源 CORS（通常不需要） |
 
@@ -422,7 +441,7 @@ python test_smoke.py
 - `model`（伺服器模式）：本對話的模型，覆寫全域預設並記在對話上；`""` = 改回預設；不送 = 沿用對話記住的或全域預設。`provider_id` 不送時用預設供應商。
 - `run_id`（兩種模式，可選）：用戶端自訂的執行 id（`run_` + 16–32 個小寫十六進位字元），格式錯 `400`、重複 `409`。
 - 瀏覽器模式：`{"message", "session_id", "client_id", "agent", "agents", "provider": {"base_url", "api_key"}, "model", "history", "history_offset", "summary", "todos", "memories", "skills", "builtin_skills_off", "mcp_servers", "permission_mode", "approved_categories"}`
-- `permission_mode`：`"readonly"` | `"smart"` | `"root"`。不送或無效值時依序沿用：對話記住的模式（伺服器模式）→ agent 的 `default_permission_mode` → `"smart"`。實際使用的模式會出現在 `run_started.permission_mode`。
+- `permission_mode`：`"readonly"` | `"smart"` | `"root"` | `"plan"`。不送或無效值時依序沿用：對話記住的模式（伺服器模式）→ agent 的 `default_permission_mode` → `"smart"`。實際使用的模式會出現在 `run_started.permission_mode`。
 
 SSE 事件（每個都有 `id: <seq>`，從 1 起連續編號）：`run_started`（含 `run_id`、`session_id`、`permission_mode`、`model`）→ `message`（要保存的訊息）／`delta`（逐 token）／`tool_call`／`tool_result`／`subagent_event`／`todos`／`memory_saved`／`memory_deleted`／`context_summary`／`retry`／`notice`／`approval_request`／`approval_result`／`approval_remembered` →（可能多輪）→ `done`／`error`／`cancelled` → `stream_end`。閒置時（含等待核准時）送 `: keepalive` 註解。
 
@@ -466,6 +485,7 @@ hub_api.py        協作主控臺 HTTP：主控臺 API、實例互連 /api/hub/v
 hub_skills.py     /mcp/hub 的 MCP Skills 擴充
 static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
 static/console.html 協作主控臺前端（/console）
+static/theme.css  共用的淺色／深色主題變數
 skills/           隨專案附帶的範例 skill（啟動時自動載入）
 test_smoke.py     冒煙測試（不需金鑰、不連外）
 test_hub.py       協作主控臺測試（啟動兩個實例互連，不需金鑰、不連外）

@@ -43,10 +43,16 @@ import netguard
 import permissions as perm_mod
 import skills as skills_mod
 import tools as tools_mod
+import agent as agent_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 
-VERSION = "2.6.0"
+# db.py validates stored permission modes against its own list; keep it in sync with permissions.MODES
+# (e.g. "plan") so a conversation's mode survives a reload. No-op once db.py lists every mode itself.
+if set(perm_mod.MODES) - set(getattr(db_mod, "PERMISSION_MODES", ())):
+    db_mod.PERMISSION_MODES = tuple(dict.fromkeys((*getattr(db_mod, "PERMISSION_MODES", ()), *perm_mod.MODES)))
+
+VERSION = "2.7.0"
 mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定
@@ -88,7 +94,7 @@ if os.environ.get("CORS_ORIGIN"):
 # 程式呼叫可用標頭 Authorization: Bearer <KITE_PASSWORD>。
 SESSION_COOKIE = "kite_session"
 SESSION_MAX_AGE = 30 * 24 * 3600
-AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico"}
+AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico", "/theme.css"}
 
 
 
@@ -434,6 +440,13 @@ def favicon_ico():
     return FileResponse(os.path.join(BASE_DIR, "static", "favicon.svg"), media_type="image/svg+xml")
 
 
+@app.get("/theme.css", include_in_schema=False)
+def theme_css():
+    """Shared light / dark palette for console.html and login.html (index.html carries its own)."""
+    return FileResponse(os.path.join(BASE_DIR, "static", "theme.css"), media_type="text/css",
+                        headers={"Cache-Control": "no-cache"})
+
+
 # ---------------------------------------------------------------- 健康 / 模式
 
 def _mode_info() -> dict:
@@ -490,7 +503,7 @@ class AgentIn(BaseModel):
     max_tokens: int = Field(4096, ge=1, le=1000000)
     max_iterations: int = Field(30, ge=1, le=500)
     enabled_tools: list[str] | None = None
-    default_permission_mode: str | None = Field(None, pattern="^(readonly|smart|root)$")
+    default_permission_mode: str | None = Field(None, pattern="^(readonly|smart|root|plan)$")
 
 
 class AgentPatch(BaseModel):
@@ -502,7 +515,7 @@ class AgentPatch(BaseModel):
     max_tokens: int | None = Field(None, ge=1, le=1000000)
     max_iterations: int | None = Field(None, ge=1, le=500)
     enabled_tools: list[str] | None = None
-    default_permission_mode: str | None = Field(None, pattern="^(readonly|smart|root)$")
+    default_permission_mode: str | None = Field(None, pattern="^(readonly|smart|root|plan)$")
 
 
 @app.get("/api/agents")
@@ -573,7 +586,7 @@ def create_session(body: SessionIn):
 
 class SessionPatch(BaseModel):
     title: str | None = Field(None, max_length=200)
-    permission_mode: str | None = Field(None, pattern="^(readonly|smart|root)$")
+    permission_mode: str | None = Field(None, pattern="^(readonly|smart|root|plan)$")
     clear_permission_allow: bool = False     # true = 清除「本對話都允許」的操作類別
     model: str | None = Field(None, max_length=200)          # 本對話的模型；"" = 改回跟隨全域預設
     provider_id: str | None = Field(None, max_length=100)
@@ -584,6 +597,8 @@ def update_session(session_id: str, body: SessionPatch):
     d = need_db()
     if not d.get_session(session_id):
         raise HTTPException(404, "Session not found")
+    if body.permission_mode is not None and body.permission_mode not in perm_mod.MODES:
+        raise HTTPException(400, f"Permission mode '{body.permission_mode}' is not supported by this server yet")
     if body.title is not None:
         d.update_session_title(session_id, body.title)
     if body.permission_mode is not None or body.clear_permission_allow:
@@ -652,6 +667,137 @@ def list_messages(session_id: str):
 def delete_session(session_id: str):
     need_db().delete_session(session_id)
     return {"ok": True}
+
+
+# ---- Edit / regenerate: drop a user message and everything after it, then the client re-sends via /api/chat ----
+
+class TruncateIn(BaseModel):
+    # 0-based index among the conversation's user messages (same order as /history and /messages)
+    user_index: int = Field(..., ge=0)
+
+
+@app.post("/api/sessions/{session_id}/truncate")
+def truncate_session(session_id: str, body: TruncateIn):
+    """Delete the user_index-th user message and every message after it.
+
+    Returns the removed user message's text so the client can re-send it (regenerate) or an edited
+    version of it (edit & resend) through the normal POST /api/chat path."""
+    d = need_db()
+    if not d.get_session(session_id):
+        raise HTTPException(404, "Session not found")
+    _busy_check(session_id)
+    users = [m for m in d.list_messages(session_id) if m["role"] == "user"]
+    if body.user_index >= len(users):
+        raise HTTPException(404, "User message not found")
+    target = users[body.user_index]
+    removed = d.truncate_messages_from(session_id, target["id"])
+    st = d.get_session_state(session_id)
+    remaining = len(db_history(d, session_id))
+    if st.get("summary_covered", 0) > remaining:
+        # the context summary covered messages that no longer exist → drop it
+        d.set_session_state(session_id, summary="", summary_covered=0)
+    d.touch_session(session_id)
+    return {"ok": True, "removed": removed, "message": target["content"],
+            "messages": db_history(d, session_id), "state": d.get_session_state(session_id)}
+
+
+# ---- /compact: summarize the conversation now (agent.compact_now, provided by the agent backend) ----
+
+class CompactIn(BaseModel):
+    # server mode: optional model override; browser mode: what /api/chat would carry
+    model: str | None = Field(None, max_length=200)
+    provider_id: str | None = Field(None, max_length=100)
+    provider: dict | None = None
+    agent: dict | None = None
+    history: list[dict] | None = None
+    history_offset: int = 0
+    summary: str = ""
+    instructions: str = Field("", max_length=4000)   # "/compact <focus>" text
+
+
+def _compact_fn():
+    fn = getattr(agent_mod, "compact_now", None)
+    return fn if callable(fn) else None
+
+
+@app.post("/api/sessions/{session_id}/compact")
+def compact_session(session_id: str, body: CompactIn | None = None):
+    """Compact (summarize) the conversation context now. 501 when the agent backend has no compact_now."""
+    import inspect
+    body = body or CompactIn()
+    fn = _compact_fn()
+    if fn is None:
+        raise HTTPException(501, "Compaction is not available: this server's agent has no compact_now()")
+    cand: dict = {"session_id": session_id, "emit": (lambda ev: None), "cancel": CancelToken(),
+                  "instructions": body.instructions or ""}
+    if MODE == "server":
+        d = need_db()
+        session = d.get_session(session_id)
+        if not session:
+            raise HTTPException(404, "Session not found")
+        _busy_check(session_id)
+        agent = d.get_agent(session["agent_id"]) or d.get_agent("builtin") or {}
+        provider, model = resolve_default(d)
+        sel = d.get_session_model(session_id)
+        if body.model is not None and body.model.strip():
+            sel = {"provider_id": (body.provider_id or "").strip(), "model": body.model.strip()}
+        if sel.get("model"):
+            p = d.get_provider(sel["provider_id"]) if sel.get("provider_id") else provider
+            if p:
+                provider, model = p, sel["model"]
+        st = d.get_session_state(session_id)
+        raw = db_history(d, session_id)
+        covered = min(st["summary_covered"], len(raw))
+        cand.update(db=d, agent=agent, provider=provider, model=model, history=raw[covered:],
+                    history_offset=covered, summary=st["summary"], store=agent_mod.DBStore(d, session_id, lambda ev: None))
+    else:
+        prov = body.provider or {}
+        base_url = str(prov.get("base_url") or "").strip()
+        if not base_url or not (body.model or "").strip():
+            raise HTTPException(400, "No model selected")
+        try:
+            outbound_check(base_url)
+        except netguard.BlockedURL as exc:
+            raise HTTPException(400, f"Provider URL blocked: {exc}")
+        _busy_check(session_id)
+        cand.update(db=None, agent=_clean_agent(body.agent),
+                    provider={"base_url": base_url, "api_key": str(prov.get("api_key") or "")},
+                    model=body.model.strip(), history=body.history or [],
+                    history_offset=max(0, body.history_offset), summary=body.summary or "",
+                    store=Store(lambda ev: None))
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    var_kw = any(p.kind == p.VAR_KEYWORD for p in params.values())
+    args, missing = {}, []
+    for name, p in params.items():
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+            continue
+        if name in cand and (cand[name] is not None or p.default is p.empty):
+            args[name] = cand[name]
+        elif p.default is p.empty:
+            missing.append(name)
+    if var_kw:
+        for k in ("session_id",):
+            args.setdefault(k, cand[k])
+    if missing:
+        raise HTTPException(501, f"compact_now() needs unsupported arguments: {', '.join(missing)}")
+    try:
+        res = fn(**args)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Compaction failed: {exc}")
+    out = {"ok": True}
+    if isinstance(res, dict):
+        out.update(res)
+        out["ok"] = res.get("ok", True)
+    elif res is not None:
+        out["result"] = res if isinstance(res, (str, int, float, bool, list)) else str(res)
+    if MODE == "server":
+        out.setdefault("state", db.get_session_state(session_id))
+    return out
 
 
 # ---------------------------------------------------------------- Chat（SSE）

@@ -85,6 +85,7 @@ def chat_stream(
 
     事件格式（與 SSE 對接層一致）：
       {"type": "delta", "content": "..."}
+      {"type": "thinking", "text": "..."}   推理內容（reasoning_content / reasoning / thinking；不屬於回答）
       {"type": "tool_calls", "tool_calls": [{id, name, arguments(dict)}]}
       {"type": "finish", "usage": {...}, "finish_reason": "..."}
     錯誤時 raise LLMError。cancel（runctl.CancelToken）被觸發時會關閉連線。
@@ -160,7 +161,21 @@ def _stream_body(client, url, payload, cancel):
             delta = choices[0].get("delta") or {}
             if choices[0].get("finish_reason"):
                 finish_reason = choices[0]["finish_reason"]
+            thought = _reasoning_text(delta)
+            if thought:
+                yield {"type": "thinking", "text": thought}
             piece = delta.get("content")
+            if isinstance(piece, list):
+                # 部分相容端點把內容拆成區塊（Anthropic 風格）：thinking 區塊轉為 thinking 事件
+                texts = []
+                for blk in piece:
+                    if not isinstance(blk, dict):
+                        continue
+                    if blk.get("type") in ("thinking", "reasoning") and blk.get("thinking", blk.get("text")):
+                        yield {"type": "thinking", "text": str(blk.get("thinking", blk.get("text")))}
+                    elif blk.get("type") in (None, "text") and isinstance(blk.get("text"), str):
+                        texts.append(blk["text"])
+                piece = "".join(texts)
             if piece:
                 content_parts.append(piece)
                 yield {"type": "delta", "content": piece}
@@ -195,6 +210,29 @@ def _stream_body(client, url, payload, cancel):
             yield {"type": "tool_calls", "tool_calls": calls}
         yield {"type": "finish", "finish_reason": finish_reason,
                "usage": usage}
+
+
+def _reasoning_text(delta: dict) -> str:
+    """從串流 delta 取出推理內容：OpenAI 相容的 reasoning_content（DeepSeek、vLLM…）/ reasoning（OpenRouter、Ollama…）
+    / thinking，以及 reasoning_details 區塊。沒有就回傳空字串。"""
+    for key in ("reasoning_content", "reasoning", "thinking"):
+        v = delta.get(key)
+        if isinstance(v, str) and v:
+            return v
+        if isinstance(v, dict):
+            t = v.get("text") or v.get("content") or v.get("thinking")
+            if isinstance(t, str) and t:
+                return t
+    det = delta.get("reasoning_details")
+    if isinstance(det, list):
+        out = []
+        for d in det:
+            if isinstance(d, dict):
+                t = d.get("text") or d.get("summary")
+                if isinstance(t, str):
+                    out.append(t)
+        return "".join(out)
+    return ""
 
 
 def chat_once(

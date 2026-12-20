@@ -1,0 +1,17 @@
+/* Kite shared theme (console.html / login.html). index.html carries the same palette inline.
+   The page sets <html data-theme="light|dark"> from localStorage "kiteTheme" (system / light / dark). */
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #262624; --panel: #1f1e1d; --panel2: #30302e; --border: #3e3e3a;
+  --text: #ece9e0; --muted: #a3a199; --accent: #d97757; --accent2: #c96442;
+  --ok: #4caf7a; --err: #f07167; --warn: #e5a643;
+  --on-accent: #ffffff;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #faf9f5; --panel: #f3f1ea; --panel2: #ffffff; --border: #e1ddd2;
+  --text: #1f1e1d; --muted: #6f6d66; --accent: #c96442; --accent2: #d97757;
+  --ok: #1f8a4c; --err: #c4352b; --warn: #a86a00;
+  --on-accent: #ffffff;
+}
+:root[data-theme="light"] ::-webkit-scrollbar-thumb { background: #d6d2c6 !important; }

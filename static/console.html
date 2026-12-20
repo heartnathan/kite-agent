@@ -129,6 +129,20 @@ details summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-
 @media (max-width: 1100px) { #right { width: 300px; min-width: 260px; } }
 @media (max-width: 860px) { #left { display: none; } #right { display: none; } body.show-right #right { display: flex; position: fixed; inset: 0 0 0 auto; width: 92vw; z-index: 40; } }
 </style>
+<link rel="stylesheet" href="/theme.css">
+<script>/* theme: follow localStorage "kiteTheme" (system / light / dark) */
+(function () {
+  var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function apply() {
+    var p = "system";
+    try { p = localStorage.getItem("kiteTheme") || "system"; } catch (e) { /* ignore */ }
+    var dark = p === "dark" || (p !== "light" && (!mq || mq.matches));
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  }
+  apply();
+  if (mq && mq.addEventListener) mq.addEventListener("change", apply);
+})();
+</script>
 </head>
 <body>
 <aside id="left">

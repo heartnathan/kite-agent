@@ -1842,7 +1842,7 @@ check("root：破壞性 MCP 工具直接執行", "approval_request" not in types
 evs, _ = stream_chat(PW_PORT, pbody('[[tool:web_fetch {"url": "http://169.254.169.254/latest/meta-data"}]]', permission_mode="root"), headers=PH)
 check("root：仍受 SSRF 防護（中繼資料位址）", "封鎖" in tool_outs(evs)[0])
 check("核准 API：不存在的 run 回 404", c.post("/api/runs/run_nope/approve", json={"call_id": "x", "allow": True}).status_code == 404)
-check("/api/mode 列出權限模式", c.get("/api/mode").json()["permission_modes"] == ["readonly", "smart", "root"])
+check("/api/mode 列出權限模式", c.get("/api/mode").json()["permission_modes"] == ["readonly", "smart", "root", "plan"])
 
 # ================================================================ 串流韌性：分段 SSE / 首則訊息競態 / 斷線續傳 / 模型選單
 section("串流韌性與續傳（瀏覽器模式、有密碼）")
@@ -2649,9 +2649,302 @@ check("ZIP 下載：超過上限 413", c.get("/api/files/專案/下載測試?zip
 _t.ZIP_MAX_BYTES = _old_max
 check("系統提示：打包請用 zip_files", "zip_files" in open(os.path.join(ROOT, "agent.py"), encoding="utf-8").read())
 
+# ---- claude.ai-style UI endpoints: edit & resend / regenerate (truncate), /compact, plan mode, theme ----
+section("UI: truncate (edit / regenerate), compact, plan mode, theme")
+def _ui_chat(msg, sid=None):
+    _b = {"agent_id": "builtin", "message": msg}
+    if sid:
+        _b["session_id"] = sid
+    _r = c.post("/api/chat", json=_b)
+    return [e for e in parse_sse(_r.text) if e["type"] == "run_started"][0]["session_id"]
+_tsid = _ui_chat("ui-first")
+_ui_chat("ui-second", _tsid)
+_ui_chat("ui-third", _tsid)
+_users = lambda msgs: [m["content"] for m in msgs if m["role"] == "user"]
+check("truncate setup: three user turns", _users(c.get(f"/api/sessions/{_tsid}/history").json()["messages"]) == ["ui-first", "ui-second", "ui-third"])
+_r = c.post(f"/api/sessions/{_tsid}/truncate", json={"user_index": 1})
+_j = _r.json()
+check("truncate: removes the chosen user message and everything after it, returns its text",
+      _r.status_code == 200 and _j["message"] == "ui-second" and _users(_j["messages"]) == ["ui-first"]
+      and _j["removed"] >= 4 and _j["messages"][-1]["role"] == "assistant"
+      and _users(c.get(f"/api/sessions/{_tsid}/history").json()["messages"]) == ["ui-first"], _j)
+_ui_chat("ui-second-edited", _tsid)
+check("edit & resend: re-sending through /api/chat continues the truncated conversation",
+      _users(c.get(f"/api/sessions/{_tsid}/history").json()["messages"]) == ["ui-first", "ui-second-edited"])
+_r = c.post(f"/api/sessions/{_tsid}/truncate", json={"user_index": 1})
+_ui_chat(_r.json()["message"], _tsid)
+_h = c.get(f"/api/sessions/{_tsid}/history").json()["messages"]
+check("regenerate: truncate the last user turn + re-send gives one fresh reply",
+      _users(_h) == ["ui-first", "ui-second-edited"] and _h[-1]["role"] == "assistant"
+      and sum(1 for m in _h if m["role"] == "assistant") == 2, [m["role"] for m in _h])
+check("truncate: index out of range 404, negative 422, unknown session 404",
+      c.post(f"/api/sessions/{_tsid}/truncate", json={"user_index": 9}).status_code == 404
+      and c.post(f"/api/sessions/{_tsid}/truncate", json={"user_index": -1}).status_code == 422
+      and c.post("/api/sessions/se_nope/truncate", json={"user_index": 0}).status_code == 404)
+web.db.set_session_state(_tsid, summary="old summary", summary_covered=99)
+c.post(f"/api/sessions/{_tsid}/truncate", json={"user_index": 1})
+_st = web.db.get_session_state(_tsid)
+check("truncate: a context summary covering deleted messages is dropped", _st["summary"] == "" and _st["summary_covered"] == 0, _st)
+_seq_before = len(web.db.list_messages(_tsid))
+check("db.truncate_messages_from: unknown id deletes nothing", web.db.truncate_messages_from(_tsid, "msg_nope") == 0
+      and len(web.db.list_messages(_tsid)) == _seq_before)
+# /compact: real agent.compact_now, a missing one (501), an incompatible one (501), a failing one (502)
+_r = c.post(f"/api/sessions/{_tsid}/compact", json={})
+_j = _r.json()
+_has_compact = callable(getattr(web.agent_mod, "compact_now", None))
+if _has_compact:
+    check("compact: POST /api/sessions/{id}/compact summarizes and records it on the session",
+          _r.status_code == 200 and _j.get("ok") is True and _j.get("covered", 0) > 0
+          and web.db.get_session_state(_tsid)["summary_covered"] == _j.get("covered"), _j)
+else:
+    check("compact: 501 while the agent has no compact_now", _r.status_code == 501, _r.text)
+_orig_compact = getattr(web.agent_mod, "compact_now", None)
+try:
+    if _orig_compact is not None:
+        delattr(web.agent_mod, "compact_now")
+    _r = c.post(f"/api/sessions/{_tsid}/compact", json={})
+    check("compact: missing agent.compact_now → 501 with a clear message", _r.status_code == 501 and "compact_now" in _r.text, _r.text)
+    web.agent_mod.compact_now = lambda weird_required_arg: {"ok": True}
+    _r = c.post(f"/api/sessions/{_tsid}/compact", json={})
+    check("compact: incompatible signature → 501", _r.status_code == 501 and "weird_required_arg" in _r.text, _r.text)
+    def _boom(**kw):
+        raise RuntimeError("summarizer down")
+    web.agent_mod.compact_now = _boom
+    _r = c.post(f"/api/sessions/{_tsid}/compact", json={})
+    check("compact: failure → 502", _r.status_code == 502 and "summarizer down" in _r.text, _r.text)
+    _seen = {}
+    def _spy(*, history, summary="", history_offset=0, instructions="", **kw):
+        _seen.update(n=len(history), instructions=instructions)
+        return {"ok": True, "summary": "S", "covered": history_offset + len(history)}
+    web.agent_mod.compact_now = _spy
+    _r = c.post(f"/api/sessions/{_tsid}/compact", json={"instructions": "focus on files"})
+    check("compact: passes history + /compact instructions through", _r.status_code == 200 and _r.json()["summary"] == "S"
+          and _seen.get("instructions") == "focus on files" and "n" in _seen, (_r.text, _seen))
+finally:
+    if _orig_compact is not None:
+        web.agent_mod.compact_now = _orig_compact
+    elif hasattr(web.agent_mod, "compact_now"):
+        delattr(web.agent_mod, "compact_now")
+check("compact: unknown session 404", c.post("/api/sessions/se_nope/compact", json={}).status_code in (404, 501))
+# plan mode via PATCH
+_r = c.patch(f"/api/sessions/{_tsid}", json={"permission_mode": "plan"})
+if "plan" in web.perm_mod.MODES:
+    check("PATCH permission_mode=plan accepted", _r.status_code == 200 and _r.json()["permission"]["mode"] == "plan", _r.text)
+else:
+    check("PATCH permission_mode=plan rejected while unsupported", _r.status_code == 400, _r.text)
+check("PATCH permission_mode still validated", c.patch(f"/api/sessions/{_tsid}", json={"permission_mode": "god"}).status_code == 422)
+c.patch(f"/api/sessions/{_tsid}", json={"permission_mode": "smart"})
+# shared theme stylesheet (served without login so the login page can use it)
+_r = TestClient(web.app).get("/theme.css")
+check("/theme.css served without login", _r.status_code == 200 and "text/css" in _r.headers.get("content-type", "")
+      and 'data-theme="light"' in _r.text)
+_ui = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+check("index.html: claude-style UI hooks present",
+      all(x in _ui for x in ('value="plan"', 'id="sessSearch"', 'id="slashMenu"', 'id="themeBtn"', "function enhanceCode",
+                             'case "thinking"', 'case "plan"', "/truncate", "/compact", "kiteTheme")))
+
 db_mod.TursoConnection = _real_turso
 for k in ("DATABASE_URL", "TURSO_AUTH_TOKEN", "KITE_PASSWORD"):
     os.environ.pop(k, None)
+
+# ================================================================ Claude Code 風格後端：plan 模式 / 專案指示 / 背景 shell / 行號 / thinking / 手動壓縮
+section("Claude Code 風格後端")
+import permissions as _pm  # noqa: E402
+
+check("plan：MODES 含 plan", "plan" in _pm.MODES and _pm.normalize_mode("PLAN") == "plan")
+check("plan：與 readonly 同樣嚴格", _pm.stricter("plan", "root") == "plan" and _pm.stricter("smart", "plan") == "plan"
+      and _pm.hub_cap("plan") == "readonly")
+check("plan：寫入類工具拒絕", _pm.evaluate("plan", "write_file", {})[0] == "deny"
+      and _pm.evaluate("plan", "run_shell", {"command": "ls"})[0] == "deny"
+      and _pm.evaluate("plan", "read_file", {})[0] == "allow")
+check("plan：exit_plan_mode 只在 plan 允許", _pm.evaluate("plan", "exit_plan_mode", {"plan": "x"})[0] == "allow"
+      and _pm.evaluate("smart", "exit_plan_mode", {})[0] == "deny"
+      and _pm.evaluate("root", "exit_plan_mode", {})[0] == "deny")
+check("plan：offered_in_mode", _pm.offered_in_mode("plan", "exit_plan_mode") and not _pm.offered_in_mode("readonly", "exit_plan_mode")
+      and not _pm.offered_in_mode("smart", "exit_plan_mode") and not _pm.offered_in_mode("plan", "edit_file")
+      and _pm.offered_in_mode("smart", "edit_file"))
+check("plan：prompt_note", "plan" in _pm.prompt_note("plan").lower())
+check("shell_output 唯讀、kill_shell 不是", _pm.offered_in_readonly("shell_output") and not _pm.offered_in_readonly("kill_shell")
+      and _pm.evaluate("smart", "kill_shell", {"shell_id": "x"})[0] == "allow")
+
+_seen = {}
+
+
+def _plan_llm(provider, model, messages, tools=None, **kw):
+    names = sorted(t["function"]["name"] for t in tools or [])
+    _seen["tools"], _seen["system"] = names, messages[0]["content"]
+    _seen["calls"] = _seen.get("calls", 0) + 1
+    if messages[-1]["role"] == "tool":
+        yield {"type": "delta", "content": "SHOULD-NOT-HAPPEN"}
+        return
+    yield {"type": "tool_calls", "tool_calls": [{"id": "pl1", "name": "exit_plan_mode",
+                                                 "arguments": {"plan": "1. Read\n2. Change"}}]}
+
+
+res, evs = run_simple(_plan_llm, workspace=tools.WORKSPACE, permission_mode="plan")
+check("plan：只提供唯讀工具 + exit_plan_mode", "exit_plan_mode" in _seen["tools"] and "read_file" in _seen["tools"]
+      and not {"write_file", "edit_file", "run_shell", "run_python", "kill_shell", "memory_save"} & set(_seen["tools"]), _seen.get("tools"))
+check("plan：系統提示含 plan 模式指引", "Plan mode is active" in _seen["system"] and "exit_plan_mode" in _seen["system"])
+_pev = [e for e in evs if e["type"] == "plan"]
+check("plan：送出 plan 事件並結束", _pev and _pev[0]["plan"] == "1. Read\n2. Change" and evs[-1]["type"] == "done"
+      and evs[-1].get("reason") == "plan" and _seen["calls"] == 1 and res["ok"] and res.get("plan") == "1. Read\n2. Change",
+      types_of(evs))
+_pm_msgs = [e["message"] for e in evs if e["type"] == "message"]
+check("plan：計畫存成 assistant 訊息", _pm_msgs[-1] == {"role": "assistant", "content": "1. Read\n2. Change"}, _pm_msgs[-1:])
+_seen.clear()
+res, evs = run_simple(_plan_llm, workspace=tools.WORKSPACE, permission_mode="smart", agent_over={"max_iterations": 1})
+check("smart：不提供 exit_plan_mode，呼叫會被拒", "exit_plan_mode" not in _seen["tools"]
+      and "plan" not in types_of(evs) and '"ok": false' in tool_outs(evs)[0], (types_of(evs), tool_outs(evs)))
+_seen.clear()
+res, evs = run_simple(_plan_llm, workspace=tools.WORKSPACE, permission_mode="plan",
+                      agent_over={"enabled_tools": ["read_file"]})
+check("plan：exit_plan_mode 不受工具白名單限制", _seen["tools"] == ["exit_plan_mode", "read_file"], _seen.get("tools"))
+
+
+def _bad_plan_llm(provider, model, messages, tools=None, **kw):
+    if messages[-1]["role"] == "tool":
+        yield {"type": "delta", "content": "retry later"}
+        return
+    yield {"type": "tool_calls", "tool_calls": [{"id": "pl2", "name": "exit_plan_mode", "arguments": {"plan": "  "}}]}
+
+
+res, evs = run_simple(_bad_plan_llm, workspace=tools.WORKSPACE, permission_mode="plan")
+check("plan：空計畫回錯誤、不結束", "plan" not in types_of(evs) and "must not be empty" in tool_outs(evs)[0]
+      and res["content"] == "retry later", types_of(evs))
+
+
+def _spawn_llm(provider, model, messages, tools=None, **kw):
+    names = sorted(t["function"]["name"] for t in tools or [])
+    if messages[-1]["role"] == "tool":
+        yield {"type": "delta", "content": "done"}
+        return
+    if messages[-1]["content"].startswith("SUB"):
+        yield {"type": "delta", "content": "SUBTOOLS:" + ",".join(names)}
+        return
+    yield {"type": "tool_calls", "tool_calls": [{"id": "sp1", "name": "spawn_subagent", "arguments": {"task": "SUB"}}]}
+
+
+res, evs = run_simple(_spawn_llm, workspace=tools.WORKSPACE, permission_mode="plan")
+_sub = tool_outs(evs)[0]
+check("plan：子代理以唯讀執行、沒有 exit_plan_mode", "SUBTOOLS:" in _sub and "exit_plan_mode" not in _sub
+      and "write_file" not in _sub and "read_file" in _sub, _sub[:300])
+
+# ---- 專案指示
+_pws = tempfile.mkdtemp(prefix="kite_proj_")
+os.makedirs(os.path.join(_pws, "對話", "c1"))
+open(os.path.join(_pws, "CLAUDE.md"), "w", encoding="utf-8").write("ROOT-RULE")
+open(os.path.join(_pws, "對話", "c1", "AGENTS.md"), "w", encoding="utf-8").write("NEAR-RULE")
+open(os.path.join(_pws, "對話", "c1", "KITE.md"), "w", encoding="utf-8").write("K" * 30000)
+_docs = agent_mod.load_project_instructions(_pws, "對話/c1")
+check("專案指示：近的資料夾先、根目錄也讀", [p for p, _ in _docs] == ["/對話/c1/AGENTS.md", "/對話/c1/KITE.md", "/CLAUDE.md"], _docs and [p for p, _ in _docs])
+check("專案指示：每個檔案上限約 20KB", len(_docs[1][1]) <= 20 * 1024 + 40 and "truncated" in _docs[1][1])
+os.symlink("/etc/hostname", os.path.join(_pws, "對話", "AGENTS.md")) if os.path.exists("/etc/hostname") else None
+check("專案指示：不跟隨指向工作區外的符號連結", all("/對話/AGENTS.md" != p for p, _ in agent_mod.load_project_instructions(_pws, "對話/c1")))
+check("專案指示：沒有工作區 = 空", agent_mod.load_project_instructions(None, "") == [])
+res, evs = run_simple(lambda *a, **k: iter([{"type": "delta", "content": a[2][0]["content"]}]),
+                      workspace=_pws, workspace_cwd="對話/c1")
+check("專案指示：放進系統提示", "## Project instructions" in res["content"] and "NEAR-RULE" in res["content"]
+      and "ROOT-RULE" in res["content"] and res["content"].index("NEAR-RULE") < res["content"].index("ROOT-RULE"))
+check("系統提示：Claude Code 風格工作指引", "## How to work" in res["content"] and "todo_write" in res["content"]
+      and "Reply in the user's language" in res["content"])
+res, evs = run_simple(lambda *a, **k: iter([{"type": "delta", "content": a[2][0]["content"]}]), workspace=tempfile.mkdtemp())
+check("專案指示：沒有檔案就不加標題", "Project instructions" not in res["content"])
+
+# ---- read_file 行號（cat -n）
+_RC = tools.ToolContext(workspace=_pws, cwd="對話/c1")
+R("write_file", {"path": "n.txt", "content": "alpha\n\tbeta\ngamma"}, _RC)
+_rd = R("read_file", {"path": "n.txt"}, _RC)
+check("read_file：cat -n 格式", _rd["content"] == "     1\talpha\n     2\t\tbeta\n     3\tgamma" and _rd["total_lines"] == 3
+      and _rd["returned_lines"] == "1~3", _rd)
+_rd2 = R("read_file", {"path": "n.txt", "start_line": 2, "max_lines": 1}, _RC)
+check("read_file：分頁行號", _rd2["content"] == "     2\t\tbeta", _rd2)
+check("edit_file：用原始文字（不含行號）", R("edit_file", {"path": "n.txt", "old_string": "\tbeta", "new_string": "\tBETA"}, _RC)["ok"]
+      and not R("edit_file", {"path": "n.txt", "old_string": "     1\talpha", "new_string": "x"}, _RC)["ok"])
+check("edit_file 說明提醒不要包含行號", "line-number prefix" in tools.TOOL_INDEX["edit_file"]["spec"]["function"]["description"])
+
+# ---- 背景 shell
+_BC = tools.ToolContext(workspace=_pws, cwd="對話/c1", bg_owner="test_owner_1")
+_bs = R("run_shell", {"command": "echo start; echo err >&2; sleep 0.4; echo READY-LINE; sleep 30", "run_in_background": True}, _BC)
+check("背景 shell：立即回傳 shell_id", _bs["ok"] and _bs["shell_id"].startswith("bash_"), _bs)
+time.sleep(1.0)
+_o1 = R("shell_output", {"shell_id": _bs["shell_id"]}, _BC)
+check("背景 shell：讀到輸出、執行中", _o1["status"] == "running" and "start" in _o1["stdout"] and "READY-LINE" in _o1["stdout"]
+      and "err" in _o1["stderr"] and _o1["exit_code"] is None, _o1)
+_o2 = R("shell_output", {"shell_id": _bs["shell_id"]}, _BC)
+check("背景 shell：只回傳新的輸出", _o2["stdout"] == "" and _o2["stderr"] == "", _o2)
+check("背景 shell：其他擁有者看不到", not R("shell_output", {"shell_id": _bs["shell_id"]},
+                                       tools.ToolContext(workspace=_pws, bg_owner="other"))["ok"])
+check("背景 shell：filter 正規表示式錯誤", not R("shell_output", {"shell_id": _bs["shell_id"], "filter": "("}, _BC)["ok"])
+_k = R("kill_shell", {"shell_id": _bs["shell_id"]}, _BC)
+_o3 = R("shell_output", {"shell_id": _bs["shell_id"]}, _BC)
+check("背景 shell：kill_shell", _k["ok"] and _k["killed"] and _o3["status"] == "killed", (_k, _o3))
+_bs2 = R("run_shell", {"command": "for i in 1 2 3; do echo row$i; done; echo keep-me; exit 4", "run_in_background": True}, _BC)
+time.sleep(0.6)
+_o4 = R("shell_output", {"shell_id": _bs2["shell_id"], "filter": "keep|row2"}, _BC)
+check("背景 shell：結束碼與 filter", _o4["status"] == "exited" and _o4["exit_code"] == 4 and _o4["stdout"] == "row2\nkeep-me", _o4)
+check("背景 shell：不存在的 id", not R("kill_shell", {"shell_id": "bash_nope"}, _BC)["ok"])
+_old_max_bg = tools.BG_MAX_SHELLS
+tools.BG_MAX_SHELLS = 1
+_b1 = R("run_shell", {"command": "sleep 30", "run_in_background": True}, _BC)
+_b2 = R("run_shell", {"command": "sleep 30", "run_in_background": True}, _BC)
+check("背景 shell：同時執行上限", _b1["ok"] and not _b2["ok"] and "Too many" in _b2["error"], _b2)
+tools.BG_MAX_SHELLS = _old_max_bg
+check("背景 shell：執行結束時清理", tools.cleanup_background_shells("test_owner_1") == 1
+      and R("shell_output", {"shell_id": _b1["shell_id"]}, _BC)["status"] == "killed")
+_old_cap = tools.BG_MAX_OUTPUT
+tools.BG_MAX_OUTPUT = 1000
+_b3 = R("run_shell", {"command": "python3 -c \"print('x'*5000)\"", "run_in_background": True}, _BC)
+time.sleep(0.8)
+_o5 = R("shell_output", {"shell_id": _b3["shell_id"]}, _BC)
+check("背景 shell：輸出保留上限", len(_o5["stdout"]) <= 1000 and _o5.get("dropped_chars", 0) >= 4000, (len(_o5["stdout"]), _o5.get("dropped_chars")))
+tools.BG_MAX_OUTPUT = _old_cap
+check("背景 shell：KITE_DISABLE_SHELL 一併停用", (os.environ.__setitem__("KITE_DISABLE_SHELL", "1"),
+      {"shell_output", "kill_shell"} <= set(tools.server_disabled_tools("server", True)), os.environ.pop("KITE_DISABLE_SHELL"))[1])
+
+_bg_ids = {}
+
+
+def _bg_llm(provider, model, messages, tools=None, **kw):
+    if messages[-1]["role"] == "tool":
+        _bg_ids["id"] = json.loads(messages[-1]["content"]).get("shell_id")
+        yield {"type": "delta", "content": "started"}
+        return
+    yield {"type": "tool_calls", "tool_calls": [{"id": "bg1", "name": "run_shell",
+                                                 "arguments": {"command": "sleep 30", "run_in_background": True}}]}
+
+
+res, evs = run_simple(_bg_llm, workspace=_pws)
+_left = [s for s in tools.list_background_shells() if s["shell_id"] == _bg_ids.get("id")]
+check("背景 shell：agent 執行結束後自動停止", res["ok"] and _left and not _left[0]["running"], _left)
+
+# ---- thinking（推理內容）
+_st = list(_orig_stream(PROVIDER, "gpt-4o", [{"role": "user", "content": "[[think]]"}]))
+check("llm：reasoning_content → thinking 事件", "".join(e["text"] for e in _st if e["type"] == "thinking") == "THOUGHT-ABC"
+      and "".join(e["content"] for e in _st if e["type"] == "delta") == "ANSWER", _st[:4])
+check("llm：各種推理欄位", llm._reasoning_text({"reasoning": "r1"}) == "r1" and llm._reasoning_text({"reasoning_content": "r2"}) == "r2"
+      and llm._reasoning_text({"reasoning_details": [{"type": "reasoning.text", "text": "r3"}]}) == "r3"
+      and llm._reasoning_text({"content": "x"}) == "")
+llm.chat_stream = _orig_stream
+_ts = agent_mod.Store(lambda e: None)
+_tevs = []
+res = agent_mod.run_agent(provider=PROVIDER, model="gpt-4o", agent=DEFAULT_AGENT, history=[], user_message="[[think]]",
+                          store=_ts, emit=_tevs.append)
+check("agent：轉送 thinking、不寫入回答", "".join(e["text"] for e in _tevs if e["type"] == "thinking") == "THOUGHT-ABC"
+      and res["content"] == "ANSWER", types_of(_tevs))
+
+# ---- 手動壓縮
+_cevs = []
+_cs = agent_mod.Store(_cevs.append)
+_hist = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"},
+         {"role": "assistant", "content": "⚠️ x", "kite_status": "error"},
+         {"role": "user", "content": "q2"}, {"role": "assistant", "content": "a2"}]
+_cr = agent_mod.compact_now(provider=PROVIDER, model="gpt-4o", history=_hist, store=_cs, summary="old", history_offset=3, emit=_cevs.append)
+_ce = [e for e in _cevs if e["type"] == "context_summary"]
+check("compact_now：全部壓縮、送 context_summary", _cr["ok"] and _cr["covered"] == 8 and _cr["compacted"] == 5
+      and _ce and _ce[0]["summary"] == _cr["summary"] and _ce[0]["covered"] == 8 and "摘要" in _cr["summary"], (_cr, _cevs))
+_cr2 = agent_mod.compact_now(provider=PROVIDER, model="gpt-4o", history=_hist, store=agent_mod.Store(lambda e: None), keep_last=1)
+check("compact_now：keep_last 保留最後一輪", _cr2["ok"] and _cr2["covered"] == 3, _cr2)
+check("compact_now：沒有內容", not agent_mod.compact_now(provider=PROVIDER, model="gpt-4o", history=[], store=_cs)["ok"])
 
 print("\n" + "=" * 40)
 if fails:

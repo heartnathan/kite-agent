@@ -6,6 +6,8 @@
                        除非使用者在該伺服器設定開啟「信任唯讀標註」——MCP 規格明定 annotations 只是提示、不是安全保證）。
   smart   （🧠 智能，預設）：全部自動執行，只有「高風險」操作會暫停，在對話中跳出核准卡片問使用者一次。
   root    （⚡ root）：全部工具、不檢查、不詢問（仍受伺服器停用工具與 SSRF 防護限制）。
+  plan    （📝 Plan）：Claude Code 風格的規劃模式：工具與 readonly 相同（只能探索、研究），
+                       另外提供 exit_plan_mode(plan)；模型呼叫它提出實作計畫後本次執行即結束。
 
 本模組只做判斷（純函式，方便單元測試）；真正的暫停 / 等待在 runctl.ApprovalGate。
 """
@@ -16,16 +18,18 @@ import os
 import re
 import shlex
 
-MODES = ("readonly", "smart", "root")
+MODES = ("readonly", "smart", "root", "plan")
 DEFAULT_MODE = "smart"
-_RANK = {"readonly": 0, "smart": 1, "root": 2}
-MODE_LABELS = {"readonly": "👁 Read-only", "smart": "🧠 Smart", "root": "⚡ root"}
+_RANK = {"readonly": 0, "plan": 0, "smart": 1, "root": 2}
+MODE_LABELS = {"readonly": "👁 Read-only", "smart": "🧠 Smart", "root": "⚡ root", "plan": "📝 Plan"}
+READONLY_LIKE = ("readonly", "plan")   # 只提供不會修改任何東西的工具
+PLAN_TOOL = "exit_plan_mode"
 
 # 只讀模式提供給 LLM 的內建工具（http_request 另外限制方法）
 READONLY_TOOLS = {
     "search_web", "web_fetch", "http_request", "calculator", "list_files", "read_file",
     "glob_files", "grep_files", "load_skill", "memory_search", "todo_write", "spawn_subagent",
-    "file_info", "read_document", "hub_agents", "hub_tasks",
+    "file_info", "read_document", "hub_agents", "hub_tasks", "shell_output",
 }
 SAFE_HTTP_METHODS = {"GET", "HEAD"}
 RISKY_HTTP_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -34,6 +38,17 @@ RISKY_HTTP_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 def normalize_mode(mode, default: str = DEFAULT_MODE) -> str:
     m = str(mode or "").strip().lower()
     return m if m in MODES else default
+
+
+def is_readonly_like(mode) -> bool:
+    """readonly 與 plan 都只能使用唯讀工具。"""
+    return normalize_mode(mode) in READONLY_LIKE
+
+
+def hub_cap(mode) -> str:
+    """給協作主控臺的權限上限（它只認得 readonly / smart / root）：plan 視為 readonly。"""
+    mode = normalize_mode(mode)
+    return "readonly" if mode == "plan" else mode
 
 
 def stricter(a: str, b: str) -> str:
@@ -405,6 +420,17 @@ def offered_in_readonly(name: str, *, is_mcp: bool = False, annotations: dict | 
     return name in READONLY_TOOLS
 
 
+def offered_in_mode(mode: str, name: str, *, is_mcp: bool = False,
+                    annotations: dict | None = None) -> bool:
+    """這個模式是否把工具提供給模型（readonly / plan 只提供唯讀工具；exit_plan_mode 只在 plan）。"""
+    mode = normalize_mode(mode)
+    if not is_mcp and name == PLAN_TOOL:
+        return mode == "plan"
+    if mode in READONLY_LIKE:
+        return offered_in_readonly(name, is_mcp=is_mcp, annotations=annotations)
+    return True
+
+
 MCP_READONLY_UNTRUSTED = ("Read-only mode: this MCP tool claims to be read-only (readOnlyHint), but annotations are only hints from the server, "
                           "not a security guarantee. \"Trust read-only hints\" is not enabled for this server, so it needs your approval")
 
@@ -417,10 +443,16 @@ def evaluate(mode: str, name: str, args: dict, *, is_mcp: bool = False,
     mcp_tool：MCP 伺服器上的原始工具名稱（風險名稱判斷只看它）；
     mcp_trusted：使用者是否對該伺服器開啟「信任唯讀標註」。"""
     mode = normalize_mode(mode)
+    if not is_mcp and name == PLAN_TOOL:
+        if mode == "plan":
+            return "allow", None
+        return "deny", "exit_plan_mode is only available in plan mode."
     if mode == "root":
         return "allow", None
-    if mode == "readonly":
+    if mode in READONLY_LIKE:
         msg = readonly_refusal(name, args, is_mcp=is_mcp, annotations=annotations)
+        if msg and mode == "plan":
+            msg = msg.replace("The permission mode is read-only", "Plan mode is active (read-only until the plan is approved)")
         if msg:
             return "deny", msg
         if is_mcp and not mcp_trusted:
@@ -439,6 +471,9 @@ DENIED_MESSAGE = ("The user denied this operation ({reason}). Do not try again i
 
 def prompt_note(mode: str) -> str:
     mode = normalize_mode(mode)
+    if mode == "plan":
+        return ("Permission mode: 📝 plan. You may only explore and research (search, read, query); you must not modify files, "
+                "run code, or change any data. When you are ready, present your plan with exit_plan_mode.")
     if mode == "readonly":
         return "Permission mode: 👁 read-only. You may only search, read and query; you cannot write or delete files, run code, or change any data. If a change is needed, explain it to the user."
     if mode == "root":

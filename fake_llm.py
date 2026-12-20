@@ -11,6 +11,7 @@
   [[tools]]                     → 回傳收到的工具名稱（逗號分隔，測試權限模式隱藏工具）
   [[chunky]]                    → 中速串流 60 個字（測試斷線續傳）
   [[model]]                     → 回傳請求中的 model（測試聊天框模型選單 / 子代理繼承）
+  [[think]]                     → 先以 reasoning_content 串流推理內容，再回答（測試 thinking 事件）
   ((tool:名稱 {"參數": 值}))   → 同 [[tool:…]]，可包在另一個工具參數裡交給子代理
   [[as:名稱:文字]]              → 協作測試：提示中有「Your name is "名稱"」時回覆「文字」（同名多個取第一個；文字中的全形＠會轉成 @）
 最後一則若是工具結果，模型會回「工具結果：…」並結束。
@@ -72,6 +73,8 @@ def _plan(messages, tools=None, model=None):
     if "[[tools]]" in text:
         names = sorted((t.get("function") or {}).get("name", "") for t in tools or [])
         return {"text": "TOOLS:" + ",".join(names)}
+    if "[[think]]" in text:
+        return {"text": "ANSWER", "think": "THOUGHT-ABC"}
     if "[[model]]" in text:
         return {"text": f"MODEL:{model}"}
     if "[[count]]" in text:
@@ -115,6 +118,9 @@ async def chat(request: Request):
             yield _chunk({}, "tool_calls")
         else:
             text = plan["text"]
+            think = plan.get("think") or ""
+            for k in range(0, len(think), 4):
+                yield _chunk({"reasoning_content": think[k:k + 4]})
             step = 1 if plan.get("slow") or plan.get("chunky") else 4
             pause = 0.05 if plan.get("slow") else 0.03 if plan.get("chunky") else 0.005
             for k in range(0, len(text), step):

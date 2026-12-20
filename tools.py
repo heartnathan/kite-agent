@@ -24,6 +24,8 @@ run_tool(name, arguments, ctx) 一律回傳 JSON 字串（給 LLM 的 tool 訊�
 from __future__ import annotations
 
 import ast
+import atexit
+import codecs
 import fnmatch
 import json
 import math
@@ -219,7 +221,8 @@ class ToolContext:
     def __init__(self, workspace: str | None = WORKSPACE,
                  cancel: CancelToken | None = None, store=None,
                  skills: dict | None = None, spawn=None, emit=None,
-                 file_url=None, call_id: str = "", cwd: str = "", hub_ctx: dict | None = None):
+                 file_url=None, call_id: str = "", cwd: str = "", hub_ctx: dict | None = None,
+                 bg_owner: str = ""):
         self.workspace = os.path.abspath(workspace) if workspace else None
         # 目前對話的資料夾（相對於工作區根目錄，例如 "對話/報告·1a2b3c4d"）；空字串 = 根目錄
         self.cwd = (cwd or "").replace("\\", "/").strip("/")
@@ -231,6 +234,7 @@ class ToolContext:
         self.file_url = file_url or (lambda rel: "/api/files/" + rel)
         self.call_id = call_id
         self.hub_ctx = hub_ctx      # 協作主控臺：{hub, room_id, member_id, depth}
+        self.bg_owner = bg_owner or ""   # 背景 shell 的擁有者（一次頂層執行；子代理共用）
 
     def for_call(self, call_id: str) -> "ToolContext":
         c = ToolContext.__new__(ToolContext)
@@ -610,11 +614,13 @@ def read_file(ctx: ToolContext, path: str, start_line: int = 1,
     start_line = max(1, int(start_line or 1))
     max_lines = max(1, min(int(max_lines or 400), 3000))
     chunk = lines[start_line - 1: start_line - 1 + max_lines]
-    numbered = "\n".join(f"{i + start_line:>5}| {line}" for i, line in enumerate(chunk))
+    # cat -n 風格（與 Claude Code 的 Read 相同）：右對齊行號 + Tab + 原始內容
+    numbered = "\n".join(f"{i + start_line:>6}\t{line}" for i, line in enumerate(chunk))
     return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
             "total_lines": len(lines),
             "returned_lines": f"{start_line}~{start_line + len(chunk) - 1}",
-            "content": numbered[:MAX_RESULT_CHARS - 300]}
+            "content": numbered[:MAX_RESULT_CHARS - 300],
+            "line_format": "cat -n (line number, tab, content)"}
 
 
 def write_file(ctx: ToolContext, path: str, content: str, append: bool = False) -> dict:
@@ -1603,9 +1609,12 @@ def _explain_failure(ctx: ToolContext, res: dict, kind: str) -> dict:
     return res
 
 
-def run_shell(ctx: ToolContext, command: str, timeout: float | None = None) -> dict:
+def run_shell(ctx: ToolContext, command: str, timeout: float | None = None,
+              run_in_background: bool = False, description: str = "") -> dict:
     if not (command or "").strip():
         return {"ok": False, "error": "command 不能為空"}
+    if run_in_background is True or str(run_in_background).lower() == "true":
+        return _bg_start(ctx, command, timeout)
     if os.name == "posix":
         res = _run_process(ctx, ["/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh",
                                  "-c", command], shell=False, timeout=timeout)
@@ -1629,6 +1638,242 @@ def run_python(ctx: ToolContext, code: str, timeout: float | None = None) -> dic
             os.remove(fn)
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------- 背景 shell（Claude Code 的 run_in_background / BashOutput / KillShell）
+
+BG_MAX_SHELLS = _env_int("KITE_BG_SHELLS", 8)            # 每次頂層執行同時執行中的背景 shell 上限
+BG_MAX_OUTPUT = _env_int("KITE_BG_OUTPUT_CHARS", 1_000_000)   # 每個 shell 每個串流保留的字元上限
+BG_RETAIN_SEC = _env_int("KITE_BG_RETAIN_SEC", 600)       # 結束後保留紀錄多久（秒）
+
+
+class _BgStream:
+    """背景行程的一個輸出串流：持續讀取，保留最後 BG_MAX_OUTPUT 字元，並記住已讀到哪裡。"""
+
+    def __init__(self, stream, lock: threading.Lock):
+        self.lock = lock
+        self.buf = ""
+        self.base = 0        # buf[0] 在整個輸出中的位置（前面被丟掉的字元數）
+        self.read_pos = 0    # 已回傳給模型的位置（絕對位置）
+        self.t = threading.Thread(target=self._run, args=(stream,), daemon=True)
+        self.t.start()
+
+    def _run(self, stream):
+        dec = codecs.getincrementaldecoder("utf-8")("replace")
+        try:
+            for chunk in iter(lambda: stream.read1(65536) if hasattr(stream, "read1") else stream.read(8192), b""):
+                self._add(dec.decode(chunk))
+            self._add(dec.decode(b"", final=True))
+        except (OSError, ValueError):
+            pass
+
+    def _add(self, text: str):
+        if not text:
+            return
+        with self.lock:
+            self.buf += text
+            over = len(self.buf) - BG_MAX_OUTPUT
+            if over > 0:
+                self.buf = self.buf[over:]
+                self.base += over
+
+    def take(self) -> tuple[str, int]:
+        """回傳 (自上次讀取後的新輸出, 因超出上限而遺失的字元數)。"""
+        with self.lock:
+            end = self.base + len(self.buf)
+            lost = max(0, self.base - self.read_pos)
+            start = max(self.read_pos, self.base)
+            text = self.buf[start - self.base:]
+            self.read_pos = end
+            return text, lost
+
+
+class _BgShell:
+    def __init__(self, sid, owner, workspace, command, proc, timeout):
+        self.id, self.owner, self.workspace, self.command = sid, owner, workspace, command
+        self.proc = proc
+        self.lock = threading.Lock()
+        self.out = _BgStream(proc.stdout, self.lock)
+        self.err = _BgStream(proc.stderr, self.lock)
+        self.started = time.time()
+        self.ended: float | None = None
+        self.killed = False
+        self.timed_out = False
+        self.timer = None
+        if timeout:
+            self.timer = threading.Timer(float(timeout), self._timeout)
+            self.timer.daemon = True
+            self.timer.start()
+
+    def _timeout(self):
+        if self.poll() is None:
+            self.timed_out = True
+            self.kill()
+
+    def poll(self):
+        code = self.proc.poll()
+        if code is not None and self.ended is None:
+            self.ended = time.time()
+            if self.timer:
+                self.timer.cancel()
+        return code
+
+    def kill(self):
+        if self.proc.poll() is None:
+            self.killed = True
+            _kill_tree(self.proc)
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+        self.poll()
+
+
+_BG: dict[str, _BgShell] = {}
+_BG_LOCK = threading.Lock()
+
+
+def _bg_purge():
+    """移除結束超過 BG_RETAIN_SEC 秒的背景 shell 紀錄。呼叫時需持有 _BG_LOCK。"""
+    now = time.time()
+    for sid, sh in list(_BG.items()):
+        sh.poll()
+        if sh.ended is not None and now - sh.ended > BG_RETAIN_SEC:
+            _BG.pop(sid, None)
+
+
+def _bg_owner(ctx: ToolContext, ws: str) -> str:
+    return ctx.bg_owner or ("ws:" + os.path.realpath(ws))
+
+
+def _bg_get(ctx: ToolContext, shell_id: str) -> _BgShell | None:
+    ws = _ws(ctx)
+    with _BG_LOCK:
+        _bg_purge()
+        sh = _BG.get(str(shell_id or "").strip())
+    if sh is None or sh.owner != _bg_owner(ctx, ws):
+        return None
+    return sh
+
+
+def _bg_start(ctx: ToolContext, command: str, timeout=None) -> dict:
+    ws = _ws(ctx)
+    ctx.cancel.raise_if()
+    owner = _bg_owner(ctx, ws)
+    with _BG_LOCK:
+        _bg_purge()
+        running = [s for s in _BG.values() if s.owner == owner and s.poll() is None]
+        if len(running) >= BG_MAX_SHELLS:
+            return {"ok": False, "error": f"Too many background shells are running ({len(running)}/{BG_MAX_SHELLS}). "
+                                          "Stop one with kill_shell first, or wait for one to finish.",
+                    "running": [s.id for s in running]}
+    cwd = _cwd_abs(ctx, ws)
+    env = _child_env(ws)
+    env["PWD"] = cwd
+    env["KITE_WORKSPACE"] = os.path.realpath(ws)
+    kw = {"start_new_session": True} if os.name == "posix" else {}
+    if os.name == "posix":
+        cmd, shell = ["/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh", "-c", command], False
+    else:
+        cmd, shell = command, True
+    p = subprocess.Popen(cmd, shell=shell, cwd=cwd, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **kw)
+    sid = "bash_" + os.urandom(4).hex()
+    sh = _BgShell(sid, owner, os.path.realpath(ws), command, p, timeout)
+    with _BG_LOCK:
+        _BG[sid] = sh
+    return {"ok": True, "shell_id": sid, "status": "running", "pid": p.pid,
+            "message": "Started in the background. Use shell_output(shell_id) to read its output and "
+                       "kill_shell(shell_id) to stop it. Background shells are stopped when this run ends."}
+
+
+def shell_output(ctx: ToolContext, shell_id: str, filter: str = "") -> dict:
+    """背景 shell 自上次讀取後的新輸出與狀態。filter：只回傳符合正規表示式的行（其餘行會被丟棄）。"""
+    sh = _bg_get(ctx, shell_id)
+    if sh is None:
+        return {"ok": False, "error": f"No background shell with id {shell_id!r} (it may have been cleaned up)."}
+    rx = None
+    if filter:
+        try:
+            rx = re.compile(filter)
+        except re.error as exc:
+            return {"ok": False, "error": f"Invalid filter regex: {exc}"}
+    code = sh.poll()
+    if code is not None:
+        # 行程結束後讓讀取執行緒把剩下的輸出讀完
+        sh.out.t.join(2)
+        sh.err.t.join(2)
+    out, lost_o = sh.out.take()
+    err, lost_e = sh.err.take()
+    if rx is not None:
+        out = "\n".join(ln for ln in out.splitlines() if rx.search(ln))
+        err = "\n".join(ln for ln in err.splitlines() if rx.search(ln))
+    res = {"ok": True, "shell_id": sh.id, "command": sh.command,
+           "status": "running" if code is None else ("killed" if sh.killed else "exited"),
+           "exit_code": code, "stdout": out, "stderr": err,
+           "elapsed_sec": round((sh.ended or time.time()) - sh.started, 2)}
+    limit = int(MAX_RESULT_CHARS * 0.8)
+    for key, share in (("stdout", 0.7), ("stderr", 0.25)):
+        n = int(limit * share)
+        if len(res[key]) > n:
+            res[key] = f"…(earlier {len(res[key]) - n} chars of new output omitted)…\n" + res[key][-n:]
+    if lost_o or lost_e:
+        res["dropped_chars"] = lost_o + lost_e
+    if sh.timed_out:
+        res["error"] = "Stopped because it exceeded its timeout"
+    return res
+
+
+def kill_shell(ctx: ToolContext, shell_id: str) -> dict:
+    sh = _bg_get(ctx, shell_id)
+    if sh is None:
+        return {"ok": False, "error": f"No background shell with id {shell_id!r} (it may have been cleaned up)."}
+    was_running = sh.poll() is None
+    sh.kill()
+    return {"ok": True, "shell_id": sh.id, "killed": was_running,
+            "status": "killed" if was_running else "exited", "exit_code": sh.proc.returncode}
+
+
+def list_background_shells(owner: str = "") -> list[dict]:
+    with _BG_LOCK:
+        _bg_purge()
+        items = [s for s in _BG.values() if not owner or s.owner == owner]
+    return [{"shell_id": s.id, "command": s.command, "running": s.poll() is None,
+             "exit_code": s.proc.returncode} for s in items]
+
+
+def cleanup_background_shells(owner: str) -> int:
+    """執行結束時呼叫：停止該擁有者仍在執行的背景 shell（紀錄保留 BG_RETAIN_SEC 秒）。回傳停止的數量。"""
+    if not owner:
+        return 0
+    with _BG_LOCK:
+        items = [s for s in _BG.values() if s.owner == owner]
+    n = 0
+    for s in items:
+        if s.poll() is None:
+            s.kill()
+            n += 1
+    with _BG_LOCK:
+        _bg_purge()
+    return n
+
+
+@atexit.register
+def _bg_kill_all():
+    for s in list(_BG.values()):
+        try:
+            s.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def exit_plan_mode(ctx: ToolContext, plan: str = "") -> dict:
+    """Plan 模式：提出實作計畫（agent 迴圈收到成功結果後送出 plan 事件並結束本次執行）。"""
+    plan = plan if isinstance(plan, str) else json.dumps(plan, ensure_ascii=False)
+    if not plan.strip():
+        return {"ok": False, "error": "plan must not be empty: pass the full implementation plan as markdown."}
+    return {"ok": True, "plan_presented": True,
+            "message": "The plan was presented to the user. Stop and wait for the user's approval."}
 
 
 # ---------------------------------------------------------------- 待辦 / 記憶 / skill / 子代理
@@ -1798,18 +2043,24 @@ CATALOG: list[dict] = [
      "spec": _fn("list_files", "List files and their sizes in a folder. Relative paths are resolved against the current conversation folder; a leading / means the workspace root.",
                  {"path": {**_S, "description": "Path, default '.' (the current conversation folder); '/' = workspace root"}})},
     {"group": "file", "dangerous": False, "impl": read_file,
-     "spec": _fn("read_file", "Read a text file in the workspace; returns its content with line numbers (supports paging).",
-                 {"path": _S, "start_line": _I, "max_lines": _I}, ["path"])},
+     "spec": _fn("read_file", "Read a text file in the workspace (supports paging with start_line / max_lines, up to 3000 lines per call). "
+                 "content is in `cat -n` format: each line is the right-aligned line number, a tab, then the line exactly as in the file. "
+                 "The number prefix is NOT part of the file. Read a file before editing it.",
+                 {"path": _S, "start_line": {**_I, "description": "1-based line to start from (default 1)"},
+                  "max_lines": {**_I, "description": "Maximum lines to return (default 400)"}}, ["path"])},
     {"group": "file", "dangerous": True, "impl": write_file,
      "spec": _fn("write_file", "Write a file (overwrite or append; folders are created automatically) and return a download link. Files cannot be placed directly in the workspace root.",
                  {"path": _S, "content": _S, "append": {**_B, "description": "true = append to the end"}},
                  ["path", "content"])},
     {"group": "file", "dangerous": True, "impl": edit_file,
-     "spec": _fn("edit_file", "Edit a file by exact string replacement: old_string must match the file content exactly and be unique (or set replace_all).",
+     "spec": _fn("edit_file", "Edit a file by exact string replacement: old_string must match the file content exactly (including whitespace and indentation) "
+                 "and be unique (or set replace_all). Never include the line-number prefix from read_file output (number + tab) in old_string or new_string. "
+                 "Prefer editing existing files over rewriting them with write_file.",
                  {"path": _S, "old_string": _S, "new_string": _S, "replace_all": _B},
                  ["path", "old_string", "new_string"])},
     {"group": "file", "dangerous": True, "impl": multi_edit,
-     "spec": _fn("multi_edit", "Apply several exact string replacements to one file at once (applied in order; if any one fails, the file is left unchanged).",
+     "spec": _fn("multi_edit", "Apply several exact string replacements to one file at once (applied in order; if any one fails, the file is left unchanged). "
+                 "Same rules as edit_file: match the raw file text, never the read_file line-number prefix.",
                  {"path": _S, "edits": {"type": "array", "items": {"type": "object", "properties": {
                      "old_string": _S, "new_string": _S, "replace_all": _B},
                      "required": ["old_string", "new_string"]}}}, ["path", "edits"])},
@@ -1864,9 +2115,20 @@ CATALOG: list[dict] = [
                   "ignore_case": _B, "max_results": _I}, ["pattern"])},
     {"group": "exec", "dangerous": True, "impl": run_shell,
      "spec": _fn("run_shell", "Run a shell command (bash; working directory = current conversation folder, $KITE_WORKSPACE = workspace root); "
-                 "returns stdout / stderr / exit code. No timeout by default.",
-                 {"command": _S, "timeout": {"type": "number", "description": "Optional: seconds; no time limit if omitted"}},
+                 "returns stdout / stderr / exit code. No timeout by default. "
+                 "Set run_in_background=true for long-running processes (dev servers, watchers, long builds): it returns a shell_id immediately; "
+                 "read its output with shell_output and stop it with kill_shell. Background shells are stopped when the run ends.",
+                 {"command": _S, "timeout": {"type": "number", "description": "Optional: seconds; no time limit if omitted"},
+                  "run_in_background": {**_B, "description": "Optional: start the command in the background and return a shell_id immediately"},
+                  "description": {**_S, "description": "Optional: a short description of what the command does"}},
                  ["command"])},
+    {"group": "exec", "dangerous": False, "impl": shell_output,
+     "spec": _fn("shell_output", "Read new stdout / stderr from a background shell (started with run_shell run_in_background=true) since the last read, "
+                 "plus its status (running / exited / killed) and exit code.",
+                 {"shell_id": _S, "filter": {**_S, "description": "Optional: regular expression; only matching lines are returned (non-matching new lines are discarded)"}},
+                 ["shell_id"])},
+    {"group": "exec", "dangerous": True, "impl": kill_shell,
+     "spec": _fn("kill_shell", "Stop a background shell by its shell_id.", {"shell_id": _S}, ["shell_id"])},
     {"group": "exec", "dangerous": True, "impl": run_python,
      "spec": _fn("run_python", "Run Python code (separate process; working directory = current conversation folder) and return its output. Use print() to output results.",
                  {"code": _S, "timeout": {"type": "number", "description": "Optional: seconds; no time limit if omitted"}},
@@ -1876,6 +2138,10 @@ CATALOG: list[dict] = [
                  {"todos": {"type": "array", "items": {"type": "object", "properties": {
                      "content": _S, "status": {"type": "string", "enum": list(TODO_STATUSES)}},
                      "required": ["content", "status"]}}}, ["todos"])},
+    {"group": "plan", "dangerous": False, "impl": exit_plan_mode,
+     "spec": _fn("exit_plan_mode", "Plan mode only: present your implementation plan to the user for approval and end this turn. "
+                 "Call it once you have finished exploring. The plan is concise markdown: numbered steps, the files to change, and how you will verify the result.",
+                 {"plan": {**_S, "description": "The implementation plan (markdown)"}}, ["plan"])},
     {"group": "memory", "dangerous": False, "impl": memory_save,
      "spec": _fn("memory_save", "Save a fact or user preference worth remembering into long-term memory (shared across conversations).",
                  {"content": _S, "tags": {**_S, "description": "Comma-separated tags"}}, ["content"])},
@@ -1926,7 +2192,7 @@ def server_disabled_tools(mode: str, has_password: bool) -> dict[str, str]:
     """伺服器政策停用的工具：name -> 原因。"""
     off: dict[str, str] = {}
     if truthy(os.environ.get("KITE_DISABLE_SHELL")):
-        for n in ("run_shell", "run_python"):
+        for n in ("run_shell", "run_python", "shell_output", "kill_shell"):
             off[n] = "Disabled by KITE_DISABLE_SHELL"
     for n in (os.environ.get("KITE_DISABLE_TOOLS") or "").split(","):
         n = n.strip()

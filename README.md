@@ -47,6 +47,7 @@ Use the drop-down next to the input box to choose the permission mode for **each
 | 👁 Read-only `readonly` | Only `search_web`, `web_fetch`, `calculator`, `list_files`, `read_file`, `file_info`, `read_document`, `glob_files`, `grep_files`, `load_skill`, `memory_search`, `todo_write` (only updates the plan in the UI), `spawn_subagent` (subagents are read-only too), `http_request` (GET / HEAD only); for MCP, only tools whose annotations mark `readOnlyHint: true` | Checked again at run time: even if the model forces a hidden tool, it gets a clear refusal. **Every MCP tool call needs your approval** (v2.4.4): the MCP spec states that annotations are hints from the server, not security guarantees, and a malicious or buggy server can label data-modifying tools as read-only. Only when "Trust read-only hints" is enabled in that server's settings do `readOnlyHint: true` tools run directly |
 | 🧠 Smart `smart` (default) | All | Ordinary operations **run automatically without asking**; high-risk operations pause and show an approval card in the chat (Allow / Deny, with an optional "Allow this kind of operation for this chat") |
 | ⚡ root `root` | All | No checks, no prompts (still subject to server-disabled tools and SSRF protection) |
+| 📋 Plan `plan` | Same as Read-only, plus `exit_plan_mode` | Explore and research only; the run ends when the agent presents its plan with `exit_plan_mode`, shown as a card with **Approve & run** / **Keep planning** |
 
 **Operations Smart mode treats as high-risk and asks about** (everything else, such as reading/writing files in the workspace, `run_python`, `ls` / `cat` / `pip install` / `python` / `git status`, runs automatically):
 
@@ -104,6 +105,20 @@ The top-level folder names are literally `對話` (conversations) and `專案` (
 - **Projects**: Kite has no separate "project" data model; `專案/<name>/` is simply a folder shared across chats. Create one with ＋ next to "Projects" in the file panel, or ask the agent to use `make_dir`.
 - **File panel**: lists folders only by default (collapsed); clicking a folder loads its files. The current chat's folder is marked "Current chat". Files can be previewed / edited, downloaded, renamed / moved, and deleted; folders can get new subfolders, be renamed, deleted, or packed with 🗜 "Download as ZIP" (v2.4.3, works in both server and browser mode).
 - **Hints when a file isn't found (v2.4.3)**: whenever a file tool reports "does not exist", it includes the workspace path it actually resolved (`resolved_path`) and the path rules; if a path with the same name exists under the workspace root or `/專案/`, it is suggested in `did_you_mean` (e.g. writing `專案/website` in a chat when you meant `/專案/website`). When `run_shell` / `run_python` fail, an `error` is added: a missing command (exit code 127, e.g. the image has no `zip`) is explicitly reported as "not a missing file", with a suggestion to use the built-in tools instead.
+
+## Claude-style agent and UI (v2.7)
+
+Kite now works much like Claude Code / claude.ai:
+
+- **Plan mode** (`📋 Plan` in the mode selector, or `/plan`): the agent can only read and research, then presents a step-by-step plan with `exit_plan_mode`. The plan card has **Approve & run** (switches back to your previous mode, default Smart) and **Keep planning**.
+- **Project instructions**: `AGENTS.md`, `CLAUDE.md` or `KITE.md` in the conversation folder or any parent up to the workspace root is added to the system prompt (nearest first, 20 KB per file, 60 KB total).
+- **Background shells**: `run_shell` accepts `run_in_background`; read output with `shell_output` (optional regex `filter`) and stop with `kill_shell`. Background shells are stopped when the reply finishes.
+- **`read_file`** returns `cat -n` style line numbers (the numbers are not part of the file).
+- **Thinking**: reasoning streamed by the model (`reasoning_content`, `reasoning`, thinking blocks) is shown in a collapsible "Thinking" block and never stored in history.
+- **Chat UI**: Copy on every message, Edit & resend your messages, Retry the last reply, collapsible tool-call groups, code blocks with language label, highlighting and Copy, light / dark / system theme, chat search and date groups in the sidebar.
+- **Slash commands**: `/new`, `/clear`, `/compact [focus]`, `/plan`, `/model`, `/help`.
+- **Shortcuts**: Enter send, Shift+Enter newline, Esc stop, Ctrl/Cmd+K search chats, Ctrl/Cmd+Shift+O new chat.
+- New endpoints: `POST /api/sessions/{id}/truncate` (`{"user_index": n}`), `POST /api/sessions/{id}/compact` (`{"instructions": "..."}`).
 
 ## Features
 
@@ -379,6 +394,10 @@ python test_smoke.py
 | `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | Number of recent messages / character limit given to an agent when it speaks in a room |
 | `KITE_HUB_TASK_WORKERS` | `4` | Number of tasks run concurrently |
 | `KITE_HUB_SKILLS` | on | `off` = don't serve skills over `/mcp/hub` (MCP Skills extension) |
+| `KITE_BASE_PROMPT` | 1 | `0` = don't add the built-in "How to work" guidance to agent prompts |
+| `KITE_BG_SHELLS` | 8 | Max running background shells per run |
+| `KITE_BG_OUTPUT_CHARS` | 1000000 | Max stored output per stream per background shell |
+| `KITE_BG_RETAIN_SEC` | 600 | Seconds a finished background shell is kept |
 | `KITE_HUB_PEER_TIMEOUT_SEC` | `60` | Per-HTTP-call timeout when calling other instances (long tasks wait by polling and aren't bound by this) |
 | `CORS_ORIGIN` | empty | Cross-origin CORS (usually not needed) |
 
@@ -394,7 +413,7 @@ python test_smoke.py
 | GET | `/api/runs/{run_id}/events` | Both | Resume: events after `?after=<seq>` or `Last-Event-ID`. SSE until the end by default; `?format=json&wait=seconds` = long polling, returns `{"events": [{"seq", "event"}], "next", "done"}`; log missing / expired → `404` |
 | POST | `/api/runs/{run_id}/approve` | Both | Answer a Smart-mode approval card (see below) |
 | POST | `/api/llm/models`, `/api/llm/test` | Both | Fetch models / test the connection using the base_url / api_key in the request |
-| GET/POST | `/api/agents`, PATCH/DELETE `/api/agents/{id}` | Server | Agents (including `enabled_tools`, `null` = all; `default_permission_mode`: `readonly` / `smart` / `root`) |
+| GET/POST | `/api/agents`, PATCH/DELETE `/api/agents/{id}` | Server | Agents (including `enabled_tools`, `null` = all; `default_permission_mode`: `readonly` / `smart` / `root` / `plan`) |
 | GET/POST | `/api/sessions`, DELETE `/api/sessions/{id}` | Server | Chats (list includes `permission_mode`) |
 | PATCH | `/api/sessions/{id}` | Server | Change title, `permission_mode`, `model` + `provider_id` (`model: ""` = back to following the default); `clear_permission_allow: true` clears the "allow for this chat" list |
 | GET | `/api/sessions/{id}/history`, `/state`, `/messages` | Server | OpenAI-format history (also includes `model` and the running task `active_run: {run_id, resume_after}`), to-dos and summary, legacy display format |
@@ -424,7 +443,7 @@ python test_smoke.py
 - `model` (server mode): the model for this chat, overrides the global default and is remembered on the chat; `""` = back to the default; omitted = use what the chat remembers or the global default. Without `provider_id`, the default provider is used.
 - `run_id` (both modes, optional): a client-chosen run id (`run_` + 16–32 lowercase hex characters); malformed → `400`, duplicate → `409`.
 - Browser mode: `{"message", "session_id", "client_id", "agent", "agents", "provider": {"base_url", "api_key"}, "model", "history", "history_offset", "summary", "todos", "memories", "skills", "builtin_skills_off", "mcp_servers", "permission_mode", "approved_categories"}`
-- `permission_mode`: `"readonly"` | `"smart"` | `"root"`. When omitted or invalid, falls back in order to: the mode the chat remembers (server mode) → the agent's `default_permission_mode` → `"smart"`. The mode actually used appears in `run_started.permission_mode`.
+- `permission_mode`: `"readonly"` | `"smart"` | `"root"` | `"plan"`. When omitted or invalid, falls back in order to: the mode the chat remembers (server mode) → the agent's `default_permission_mode` → `"smart"`. The mode actually used appears in `run_started.permission_mode`.
 
 SSE events (each has `id: <seq>`, numbered consecutively from 1): `run_started` (with `run_id`, `session_id`, `permission_mode`, `model`) → `message` (a message to save) / `delta` (token by token) / `tool_call` / `tool_result` / `subagent_event` / `todos` / `memory_saved` / `memory_deleted` / `context_summary` / `retry` / `notice` / `approval_request` / `approval_result` / `approval_remembered` → (possibly several rounds) → `done` / `error` / `cancelled` → `stream_end`. When idle (including while waiting for approval), a `: keepalive` comment is sent.
 
@@ -468,6 +487,7 @@ hub_api.py        Collaboration console HTTP: console API, instance interconnect
 hub_skills.py     MCP Skills extension for /mcp/hub
 static/index.html Frontend (single file, no framework; IndexedDB in browser mode)
 static/console.html Collaboration console frontend (/console)
+static/theme.css  Shared light / dark theme variables
 skills/           Example skills shipped with the project (loaded automatically on startup)
 test_smoke.py     Smoke tests (no keys, no external connections)
 test_hub.py       Collaboration console tests (starts two interconnected instances, no keys, no external connections)

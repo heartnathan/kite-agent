@@ -341,7 +341,7 @@ def _json_or_none(v):
     return json.dumps(v, ensure_ascii=False)
 
 
-PERMISSION_MODES = ("readonly", "smart", "root")
+PERMISSION_MODES = ("readonly", "smart", "root", "plan")
 
 
 def _perm_or_none(v):
@@ -893,3 +893,14 @@ class DB:
             return False
         self.execute("DELETE FROM memories WHERE id = ?", (mid,))
         return True
+
+    # ---------- appended: edit & resend / regenerate ----------
+    def truncate_messages_from(self, session_id: str, message_id: str) -> int:
+        """Delete the given message and every later message (by seq) in the session; returns how many."""
+        rows = self.query("SELECT seq FROM messages WHERE session_id = ? AND id = ?", (session_id, message_id))
+        if not rows:
+            return 0
+        seq = rows[0]["seq"]
+        n = self.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND seq >= ?", (session_id, seq))
+        self.execute("DELETE FROM messages WHERE session_id = ? AND seq >= ?", (session_id, seq))
+        return int((n[0] or {}).get("n") or 0) if n else 0
