@@ -3311,6 +3311,134 @@ finally:
 check("KITE_HUB_CALL_TIMEOUT_SEC default 1800s, 0 = no limit",
       _old_ct == 1800 or os.environ.get("KITE_HUB_CALL_TIMEOUT_SEC")) 
 
+section("Hub outbound IP pinning (DNS rebinding)")
+
+
+class _PinHub(_hub_mod.Hub):
+    def __init__(self, url_check):      # no DB needed for outbound calls
+        self.url_check = url_check
+        self.version = "test"
+
+
+def _seq_resolver(*ips):
+    seq = iter([[_ipa.ip_address(x)] for x in ips])
+    last = [None]
+
+    def res(host):
+        try:
+            last[0] = next(seq)
+        except StopIteration:
+            pass
+        return last[0]
+    return res
+
+
+_hook = {"id": "p1", "name": "hook", "kind": "webhook", "url": f"http://rebind.example:{MCP_PORT}/hook",
+         "token": "", "config": {}, "enabled": True}
+_orig_resolve = _ng.resolve_ips
+try:
+    # check time: public IP; connect time: 127.0.0.1 → blocked at the connection layer
+    for _kind in ("webhook", "kite", "a2a", "openai"):
+        # a2a checks the URL twice (peer URL + rpc_url) before connecting
+        _ng.resolve_ips = _seq_resolver(*(["93.184.216.34"] * (2 if _kind == "a2a" else 1)), "127.0.0.1")
+        mock_mcp.LOG.clear()
+        _pr = _PinHub(_public_only).call_peer({**_hook, "kind": _kind, "config": {"model": "m", "rpc_url": _hook["url"]}},
+                                              "", "hi")
+        check(f"hub {_kind} call: rebinding to 127.0.0.1 after the URL check is blocked",
+              not _pr["ok"] and ("not allowed" in _pr["content"] or "blocked" in _pr["content"]) and not mock_mcp.LOG, _pr)
+    # admin allows private addresses (LAN / loopback peers): connects to the checked IP, Host header unchanged
+    def _allow_priv(u):
+        _ng.check_url(u, allow_private=True)
+    _allow_priv.ip_check = lambda ip: _ng.check_ip(ip, allow_private=True)
+    _ng.resolve_ips = _seq_resolver("127.0.0.1")
+    mock_mcp.LOG.clear()
+    _pr = _PinHub(_allow_priv).call_peer(_hook, "", "hi")
+    check("hub call with private addresses allowed: pinned IP, Host header keeps the host name",
+          mock_mcp.LOG and mock_mcp.LOG[-1]["host"] == f"rebind.example:{MCP_PORT}" and mock_mcp.LOG[-1]["path"] == "/hook",
+          (_pr, mock_mcp.LOG[-1:] if mock_mcp.LOG else None))
+finally:
+    _ng.resolve_ips = _orig_resolve
+_e = _mcp_err(lambda: _hub_mod.hub_ip_check(None)("169.254.169.254"))
+check("hub fallback IP check (no url_check) still blocks cloud metadata", isinstance(_e, _ng.BlockedURL), _e)
+check("hub fallback IP check allows loopback (tests / admin-configured local peers)",
+      _mcp_err(lambda: _hub_mod.hub_ip_check(None)("127.0.0.1")) is None)
+check("hub uses the url_check's ip_check when present", _hub_mod.hub_ip_check(_PinHub(_public_only)) is _public_only.ip_check)
+
+section("Hub root members")
+_old_ar = _hub_mod.ALLOW_ROOT
+try:
+    _hub_mod.ALLOW_ROOT = False
+    check("hub run: root capped at smart by default", _hub_mod.hub_run_mode("root") == ("smart", True))
+    check("hub run: smart / readonly unchanged", _hub_mod.hub_run_mode("smart") == ("smart", False)
+          and _hub_mod.hub_run_mode("readonly") == ("readonly", False))
+    check("hub run: caller cap still applies", _hub_mod.hub_run_mode("root", "readonly") == ("readonly", False))
+    check("hub run: KITE_HUB_INBOUND_MODE=root opt-in keeps root", _hub_mod.hub_run_mode("root", None, True) == ("root", False))
+    _hub_mod.ALLOW_ROOT = True
+    check("hub run: KITE_HUB_ALLOW_ROOT=1 allows root", _hub_mod.hub_run_mode("root") == ("root", False)
+          and _hub_mod.hub_run_mode("root", "smart") == ("smart", False))
+finally:
+    _hub_mod.ALLOW_ROOT = _old_ar
+import inspect as _insp  # noqa: E402
+check("run_local derives its mode from hub_run_mode", "hub_run_mode(" in _insp.getsource(_hub_mod.Hub.run_local))
+check("KITE_HUB_ALLOW_ROOT default off", _old_ar is False or os.environ.get("KITE_HUB_ALLOW_ROOT"))
+
+section("MCP client forwards the hub depth")
+mock_mcp.LOG.clear()
+_mm = mcp_client.MCPManager([{"name": "dep", "url": f"http://127.0.0.1:{MCP_PORT}/mcp", "headers": MCP_HDR}],
+                            CancelToken(), hub_depth=3)
+try:
+    _mm._client("dep").list_tools()
+finally:
+    _mm.close()
+_dh = [x["h"].get("x-kite-hub-depth") for x in mock_mcp.LOG if x["path"] == "/mcp"]
+check("MCPManager(hub_depth=3) sends X-Kite-Hub-Depth: 3 on every request", _dh and all(v == "3" for v in _dh), _dh)
+mock_mcp.LOG.clear()
+_c0 = mcp_client.MCPClient({"name": "dep", "url": f"http://127.0.0.1:{MCP_PORT}/mcp", "headers": MCP_HDR}, timeout=10)
+try:
+    _c0.connect()
+finally:
+    _c0.close()
+check("no hub_depth → no X-Kite-Hub-Depth header (third-party servers unchanged)",
+      mock_mcp.LOG and not any("x-kite-hub-depth" in x["h"] for x in mock_mcp.LOG))
+_c0 = mcp_client.MCPClient({"name": "dep", "url": f"http://127.0.0.1:{MCP_PORT}/mcp",
+                            "headers": {**MCP_HDR, "X-Kite-Hub-Depth": "0"}}, timeout=10, hub_depth=2)
+check("a custom header cannot lower the forwarded depth", _c0._headers(_c0.url)["X-Kite-Hub-Depth"] == "2")
+_c0.close()
+_seen_depth = []
+_RealMgr = agent_mod.MCPManager
+
+
+class _CapMgr(_RealMgr):
+    def __init__(self, *a, **k):
+        _seen_depth.append(k.get("hub_depth"))
+        super().__init__(*a, **k)
+
+
+agent_mod.MCPManager = _CapMgr
+try:
+    agent_mod.run_agent(provider=PROVIDER, model="gpt-4o", agent=DEFAULT_AGENT, history=[], user_message="hi",
+                        store=agent_mod.Store(lambda e: None), emit=lambda e: None,
+                        mcp_servers=[{"name": "dep", "url": f"http://127.0.0.1:{MCP_PORT}/mcp", "headers": MCP_HDR}],
+                        hub_ctx={"depth": 2})
+    agent_mod.run_agent(provider=PROVIDER, model="gpt-4o", agent=DEFAULT_AGENT, history=[], user_message="hi",
+                        store=agent_mod.Store(lambda e: None), emit=lambda e: None,
+                        mcp_servers=[{"name": "dep", "url": f"http://127.0.0.1:{MCP_PORT}/mcp", "headers": MCP_HDR}])
+finally:
+    agent_mod.MCPManager = _RealMgr
+check("run_agent passes hub depth + 1 to MCP (hub run at depth 2 → 3; plain chat → 1)", _seen_depth == [3, 1], _seen_depth)
+
+section("Single version constant")
+import version as _ver  # noqa: E402
+check("version.py VERSION is 2.9.1", _ver.VERSION == "2.9.1", _ver.VERSION)
+check("mcp_client CLIENT_VERSION / clientInfo / User-Agent come from version.py",
+      mcp_client.CLIENT_VERSION == _ver.VERSION and mcp_client.CLIENT_INFO["version"] == _ver.VERSION
+      and _ver.VERSION in mcp_client.user_agent())
+_wsrc = open(os.path.join(ROOT, "web.py"), encoding="utf-8").read()
+_msrc = open(os.path.join(ROOT, "mcp_client.py"), encoding="utf-8").read()
+check("no stale version literals in web.py / mcp_client.py",
+      "from version import VERSION" in _wsrc and not re.search(r'^VERSION\s*=\s*"', _wsrc, re.M)
+      and not re.search(r'^CLIENT_VERSION\s*=\s*"', _msrc, re.M))
+
 print("\n" + "=" * 40)
 if fails:
     print(f"FAILED ({len(fails)}):", fails)

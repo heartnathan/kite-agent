@@ -36,7 +36,7 @@
 - 智能模式的高風險判斷是**盡力而為的啟發式規則**，不是沙箱；不信任的任務請用「只讀」，`run_shell` 仍應視為「完全信任」的功能。
 - 子行程的環境變數會移除看起來像密鑰的變數（`*TOKEN*`、`*PASSWORD*`、`DATABASE_URL`…），但同一容器內仍無法做到真正隔離，請把 shell 視為「完全信任」的功能。
 - API 回應**永遠不回傳完整的供應商金鑰**（只顯示 `sk-…abcd`），MCP 標頭值同樣遮罩。編輯供應商時金鑰欄留空＝保留原金鑰；要清除請勾「清除已儲存的金鑰」。
-- SSRF 防護：`web_fetch` / `http_request` 一律禁止私有、迴路、link-local、雲端中繼資料位址（每次重新導向都檢查）。瀏覽器模式且未設密碼時，LLM 供應商與 MCP 網址也禁止私有網段（`KITE_ALLOW_PRIVATE_URLS=1` 可放行，中繼資料位址仍封鎖）。MCP 連線另在連線層檢查「實際要連的 IP」並固定連到該 IP（防 DNS rebinding，見「遠端 MCP 設定 → 連線安全」）。
+- SSRF 防護：`web_fetch` / `http_request` 一律禁止私有、迴路、link-local、雲端中繼資料位址（每次重新導向都檢查）。瀏覽器模式且未設密碼時，LLM 供應商與 MCP 網址也禁止私有網段（`KITE_ALLOW_PRIVATE_URLS=1` 可放行，中繼資料位址仍封鎖）。MCP 連線另在連線層檢查「實際要連的 IP」並固定連到該 IP（防 DNS rebinding，見「遠端 MCP 設定 → 連線安全」）。自 v2.9.1 起，協作主控臺的對外呼叫（其他 Kite 實例、A2A agent、OpenAI 相容成員、Webhook／點名通知）也以同樣方式固定 IP，並沿用相同的私有網段放行規則，管理者設定的本機／區網連線照常可用。
 
 ## 權限模式
 
@@ -265,7 +265,7 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 | `hub_create_task` | 建立並指派任務，`wait=true` 等結果 |
 | `hub_tasks` | 查看任務與結果 |
 
-呼叫鏈有層數上限（`KITE_HUB_MAX_DEPTH`，預設 3，跨實例也會傳遞），避免 A 問 B、B 又問 A 的無限迴圈。
+呼叫鏈有層數上限（`KITE_HUB_MAX_DEPTH`，預設 3，跨實例也會傳遞），避免 A 問 B、B 又問 A 的無限迴圈。自 v2.9.1 起，agent 把另一個 Kite 的 `/mcp/hub` 當一般 MCP 伺服器呼叫時也適用：Kite 的 MCP 用戶端在每個 MCP 請求帶上 `X-Kite-Hub-Depth`（本次執行的協作層數 + 1），讓遠端的 `KITE_HUB_MAX_DEPTH` 生效；其他 MCP 伺服器會忽略這個標頭。
 
 ### 連接同專案部署的其他實例
 
@@ -315,6 +315,8 @@ B 被呼叫時以 `KITE_HUB_INBOUND_MODE`（預設 smart）執行；因為沒有
 - 設定 `KITE_HUB_SKILLS=off` 可停止透過 `/mcp/hub` 提供 skills（預設開啟）。
 
 **權限邊界**：被呼叫者的權限不會高於呼叫者——agent 用 `hub_ask` / `hub_create_task` / `hub_post` 觸發的執行以自己的權限模式為上限；外部 agent（成員 Token / 實例 Token）觸發的發言鏈與建立的任務以 `KITE_HUB_INBOUND_MODE` 為上限，且任務只能指派給群組成員（不能借群組呼叫任意本機 agent 或連線）。
+
+**root 成員**（v2.9.1）：由協作主控臺執行的本機 agent（群組成員、任務、`hub_ask_agent`、遠端呼叫），若自身設定為 root（成員的權限模式或 agent 的預設），預設會被**降為智能模式**，因為 root 會略過所有核准，而協作執行時不一定有人在看；發生時執行紀錄會顯示提示。設 `KITE_HUB_ALLOW_ROOT=1` 才允許 root 成員。`KITE_HUB_INBOUND_MODE=root` 本身就是管理者明確的選擇，對遠端呼叫照舊生效。
 
 ## 快速開始（本機）
 
@@ -391,7 +393,8 @@ python test_smoke.py
 | `KITE_HUB_INBOUND_MODE` | `smart` | 被遠端呼叫時的權限模式（smart 的高風險操作自動拒絕） |
 | `KITE_HUB_AGENTS` | 空 | 允許遠端呼叫的 agent（id 或名稱，逗號分隔；空 = 全部） |
 | `KITE_HUB_DEFAULT_AGENT` | `builtin` | 遠端沒指定 agent 時使用 |
-| `KITE_HUB_MAX_DEPTH` | `3` | 協作呼叫鏈層數上限（跨實例傳遞） |
+| `KITE_HUB_MAX_DEPTH` | `3` | 協作呼叫鏈層數上限（跨實例傳遞，包含透過 `X-Kite-Hub-Depth` 呼叫另一個 Kite 的 `/mcp/hub`） |
+| `KITE_HUB_ALLOW_ROOT` | 空 | `1` = 協作主控臺執行的本機 agent 可使用 root（成員／agent 設定）；預設降為 smart |
 | `KITE_HUB_MAX_TURNS` | `6` | 新群組預設「每則訊息最多 agent 發言數」 |
 | `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | 群組發言時帶給 agent 的最近訊息數 / 字元上限 |
 | `KITE_HUB_TASK_WORKERS` | `4` | 同時執行的任務數 |
@@ -483,7 +486,8 @@ tools.py          內建工具、工具政策（停用清單、agent 白名單�
 permissions.py    權限模式（只讀 / 智能 / root）：工具篩選、高風險操作分類器（shell / Python / MCP）
 mcp_client.py     遠端 MCP 用戶端（Streamable HTTP / SSE，純 Python 實作 JSON-RPC）
 skills.py         SKILL.md / .zip 解析、資料夾匯入
-netguard.py       SSRF 防護
+netguard.py       SSRF 防護、固定 IP 的連線層（防 DNS rebinding，MCP 與協作主控臺共用）
+version.py        唯一的版本常數（web.py 的 VERSION、MCP clientInfo／User-Agent）
 runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）、執行中任務登記與可續傳的事件紀錄（RunLog）
 db.py             Turso（HTTP API）/ 本機 SQLite 資料層 + schema（舊資料庫自動補欄位）
 hub.py            協作主控臺核心：群組、發言排程、任務 / 相依 / 目標拆解、跨實例 / A2A / OpenAI / Webhook 呼叫、hub_* 工具

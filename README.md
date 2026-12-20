@@ -36,7 +36,7 @@ In browser mode, before each chat turn the frontend sends everything needed (pro
 - Smart mode's high-risk detection is a **best-effort set of heuristics**, not a sandbox. Use Read-only for untrusted tasks; `run_shell` should still be treated as a "fully trusted" feature.
 - Environment variables that look like secrets (`*TOKEN*`, `*PASSWORD*`, `DATABASE_URL`…) are removed from child processes, but true isolation is not possible inside one container, so treat the shell as a "fully trusted" feature.
 - API responses **never return a full provider key** (only `sk-…abcd`), and MCP header values are masked the same way. When editing a provider, leaving the key field empty keeps the existing key; to clear it, tick "Clear stored key".
-- SSRF protection: `web_fetch` / `http_request` always block private, loopback, link-local and cloud-metadata addresses (checked on every redirect). In browser mode without a password, LLM provider and MCP URLs on private networks are blocked too (`KITE_ALLOW_PRIVATE_URLS=1` allows them; metadata addresses stay blocked). MCP connections additionally check "the IP actually being connected to" at the connection layer and pin the connection to that IP (against DNS rebinding; see "Remote MCP setup → Connection security").
+- SSRF protection: `web_fetch` / `http_request` always block private, loopback, link-local and cloud-metadata addresses (checked on every redirect). In browser mode without a password, LLM provider and MCP URLs on private networks are blocked too (`KITE_ALLOW_PRIVATE_URLS=1` allows them; metadata addresses stay blocked). MCP connections additionally check "the IP actually being connected to" at the connection layer and pin the connection to that IP (against DNS rebinding; see "Remote MCP setup → Connection security"). Since v2.9.1 the collaboration hub's outbound calls (other Kite instances, A2A agents, OpenAI-compatible members, webhooks / mention notifications) are pinned the same way, with the same allow-private rules, so local / LAN peers configured by the admin keep working.
 
 ## Permission modes
 
@@ -265,7 +265,7 @@ In server mode agents get 5 more tools (also usable in ordinary chats; enabled o
 | `hub_create_task` | Creates and assigns a task; `wait=true` waits for the result |
 | `hub_tasks` | Shows tasks and results |
 
-Call chains have a depth limit (`KITE_HUB_MAX_DEPTH`, default 3, also propagated across instances) to avoid infinite loops where A asks B and B asks A.
+Call chains have a depth limit (`KITE_HUB_MAX_DEPTH`, default 3, also propagated across instances) to avoid infinite loops where A asks B and B asks A. Since v2.9.1 this also holds when an agent reaches another Kite's `/mcp/hub` as an ordinary MCP server: Kite's MCP client sends `X-Kite-Hub-Depth` (this run's hub depth + 1) on every MCP request, so the remote `KITE_HUB_MAX_DEPTH` applies. Other MCP servers simply ignore the header.
 
 ### Connecting other instances deployed from the same project
 
@@ -315,6 +315,8 @@ Member tokens are shown only once at creation, and the database stores only a ha
 - Set `KITE_HUB_SKILLS=off` to stop serving skills over `/mcp/hub` (on by default).
 
 **Permission boundary**: a callee never gets more permission than its caller — runs triggered by an agent via `hub_ask` / `hub_create_task` / `hub_post` are capped at that agent's own permission mode; speaking chains and tasks triggered by external agents (member token / instance token) are capped at `KITE_HUB_INBOUND_MODE`, and tasks can only be assigned to room members (the room can't be used to call arbitrary local agents or peers).
+
+**Root members** (v2.9.1): a local agent run by the hub (room member, task, `hub_ask_agent`, inbound call) whose own setting is root (the member's permission mode or the agent's default) is capped at **Smart** by default, because root skips every approval and nobody may be watching a hub run. The run log shows a notice when this happens. Set `KITE_HUB_ALLOW_ROOT=1` to allow root members. `KITE_HUB_INBOUND_MODE=root` is itself an explicit admin choice and still applies to inbound calls.
 
 ## Quick start (local)
 
@@ -391,7 +393,8 @@ python test_smoke.py
 | `KITE_HUB_INBOUND_MODE` | `smart` | Permission mode when called remotely (high-risk operations in smart are denied automatically) |
 | `KITE_HUB_AGENTS` | empty | Agents that may be called remotely (ids or names, comma-separated; empty = all) |
 | `KITE_HUB_DEFAULT_AGENT` | `builtin` | Used when a remote caller doesn't specify an agent |
-| `KITE_HUB_MAX_DEPTH` | `3` | Collaboration call-chain depth limit (propagated across instances) |
+| `KITE_HUB_MAX_DEPTH` | `3` | Collaboration call-chain depth limit (propagated across instances, including MCP calls to another Kite's `/mcp/hub` via `X-Kite-Hub-Depth`) |
+| `KITE_HUB_ALLOW_ROOT` | empty | `1` = local agents run by the hub may use root (member / agent setting); default caps them at smart |
 | `KITE_HUB_MAX_TURNS` | `6` | Default "max agent turns per message" for new rooms |
 | `KITE_HUB_CONTEXT_MSGS` / `KITE_HUB_CONTEXT_CHARS` | `30` / `60000` | Number of recent messages / character limit given to an agent when it speaks in a room |
 | `KITE_HUB_TASK_WORKERS` | `4` | Number of tasks run concurrently |
@@ -483,7 +486,8 @@ tools.py          Built-in tools, tool policy (disabled list, per-agent allowlis
 permissions.py    Permission modes (Read-only / Smart / root): tool filtering, high-risk operation classifier (shell / Python / MCP)
 mcp_client.py     Remote MCP client (Streamable HTTP / SSE, JSON-RPC implemented in pure Python)
 skills.py         SKILL.md / .zip parsing, folder import
-netguard.py       SSRF protection
+netguard.py       SSRF protection, pinned-IP transport (DNS rebinding) used by MCP and the hub
+version.py        Single version constant (web.py VERSION, MCP clientInfo / User-Agent)
 runctl.py         Stop (cancel tokens), approval gate (Smart mode waits for user approval), running-task registry and resumable event log (RunLog)
 db.py             Turso (HTTP API) / local SQLite data layer + schema (adds columns to older databases automatically)
 hub.py            Collaboration console core: rooms, speaking schedule, tasks / dependencies / goal breakdown, cross-instance / A2A / OpenAI / Webhook calls, hub_* tools

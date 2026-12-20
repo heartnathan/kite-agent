@@ -28,14 +28,16 @@ from urllib.parse import urljoin
 import httpx
 
 import netguard
+from version import VERSION as _KITE_VERSION
 from runctl import Cancelled, CancelToken, run_cancellable
 
 # Version offered at initialize (latest, same as the official TypeScript SDK); the server may answer with any supported version
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-CLIENT_VERSION = "2.4.4"          # overwritten with VERSION when web.py starts, to stay in sync
+CLIENT_VERSION = _KITE_VERSION    # from version.py (same constant as web.VERSION); set_client_version() can still override
 CLIENT_INFO = {"name": "kite-agent", "version": CLIENT_VERSION}
 MAX_REDIRECTS = 5
+HUB_DEPTH_HEADER = "X-Kite-Hub-Depth"   # same header hub.py sends to peers and hub_api.py reads
 MAX_TOOL_PAGES = 50               # tools/list page limit; beyond it the list is reported as truncated
 MAX_SSE_RESUME = 5                # max SSE resumes via Last-Event-ID after a disconnect
 # auto mode: fall back to legacy SSE only when Streamable HTTP initialize returns one of these statuses
@@ -420,8 +422,11 @@ def _shutdown(resp):
 class MCPClient:
     def __init__(self, cfg: dict, cancel: CancelToken | None = None,
                  timeout: float | None = None, url_check=None, ip_check=None,
-                 request_timeout=_DEFAULT, overall_timeout: float | None = None):
+                 request_timeout=_DEFAULT, overall_timeout: float | None = None, hub_depth: int | None = None):
         self.cfg = validate_config(cfg)
+        # Collaboration depth sent as X-Kite-Hub-Depth, so a remote Kite's /mcp/hub applies its KITE_HUB_MAX_DEPTH
+        # to chained calls. Other MCP servers ignore the unknown header. None = do not send it.
+        self.hub_depth = None if hub_depth is None else max(0, int(hub_depth))
         self.cancel = cancel or CancelToken()
         self.timeout = timeout          # per-I/O (connect / read) limit; None = bounded only by the overall request limit
         # overall time limit per JSON-RPC request (covers SSE keep-alives, mismatched ids, etc.)
@@ -649,6 +654,8 @@ class MCPClient:
         if same_origin(self._origin_url, target):
             for k, v in (self.cfg.get("headers") or {}).items():
                 h[k] = v                      # case-insensitive override (User-Agent included)
+        if self.hub_depth is not None:
+            h[HUB_DEPTH_HEADER] = str(self.hub_depth)   # after user headers: a custom header cannot lower it
         if body:
             h["Content-Type"] = "application/json"
         h["Accept"] = "application/json, text/event-stream"
@@ -1109,8 +1116,10 @@ def is_retryable(exc: BaseException) -> bool:
 class MCPManager:
     """Manage several remote MCP servers within one agent run: list tools, route calls, close at the end."""
 
-    def __init__(self, servers: list[dict], cancel: CancelToken, url_check=None, ip_check=None):
+    def __init__(self, servers: list[dict], cancel: CancelToken, url_check=None, ip_check=None,
+                 hub_depth: int | None = None):
         self.cancel = cancel
+        self.hub_depth = hub_depth          # forwarded to every MCPClient as X-Kite-Hub-Depth
         self.url_check = url_check          # callable(url) -> None / raise
         self.ip_check = ip_check or getattr(url_check, "ip_check", None)
         self.servers: dict[str, dict] = {}
@@ -1146,7 +1155,8 @@ class MCPManager:
                 cfg = self.servers[server]
                 if self.url_check:
                     self.url_check(cfg["url"])
-                c = MCPClient(cfg, cancel=self.cancel, url_check=self.url_check, ip_check=self.ip_check)
+                c = MCPClient(cfg, cancel=self.cancel, url_check=self.url_check, ip_check=self.ip_check,
+                              hub_depth=self.hub_depth)
                 try:
                     c.connect()
                 except BaseException:

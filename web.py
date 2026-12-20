@@ -52,7 +52,7 @@ from runctl import RUNS, ApprovalGate, CancelToken, RunLog
 if set(perm_mod.MODES) - set(getattr(db_mod, "PERMISSION_MODES", ())):
     db_mod.PERMISSION_MODES = tuple(dict.fromkeys((*getattr(db_mod, "PERMISSION_MODES", ()), *perm_mod.MODES)))
 
-VERSION = "2.9.0"
+from version import VERSION  # noqa: E402  (single version constant, see version.py)
 mcp_client.set_client_version(VERSION)
 
 # ---------------------------------------------------------------- 設定

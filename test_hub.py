@@ -246,6 +246,20 @@ try:
                          "params": {"name": "hub_ask_agent", "arguments": {"agent": "builtin", "message": "hi"}}}).json()
     _dt = json.dumps(_deep)
     check("mcp hub_ask_agent honours X-Kite-Hub-Depth (depth guard)", "depth limit" in _dt and "fake model" not in _dt, _deep)
+    # Kite's own MCP client forwards the hub depth, so another Kite's /mcp/hub applies KITE_HUB_MAX_DEPTH
+    import mcp_client as _mc
+    for _d, _want_limit in ((99, True), (0, False)):
+        _cli = _mc.MCPClient({"name": "alpha-hub", "url": A_BASE + "/mcp/hub", "transport": "streamable_http",
+                              "headers": {"Authorization": "Bearer tok-alpha"}}, timeout=60, hub_depth=_d)
+        try:
+            _cli.connect()
+            _res = json.dumps(_cli.call_tool("hub_ask_agent", {"agent": "builtin", "message": "hi"}))
+        finally:
+            _cli.close()
+        check(f"MCP client hub_depth={_d} → remote depth guard {'applies' if _want_limit else 'not triggered'}",
+              ("depth limit" in _res) == _want_limit and (("fake model" in _res) != _want_limit), _res)
+    _info = A.get("/api/hub/info").json()
+    check("hub info reports allow_root (default off)", _info.get("allow_root") is False, _info)
 
     print("\n===== MCP Skills 擴充（io.modelcontextprotocol/skills）=====")
     import base64 as _b64, hashlib as _hl, io as _io, zipfile as _zf

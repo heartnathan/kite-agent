@@ -184,6 +184,7 @@ def make_router(hub: Hub, *, authed, password: str) -> APIRouter:
                 "mcp_url": b + "/mcp/hub", "a2a_card": b + "/.well-known/agent-card.json",
                 "a2a_url": b + "/a2a", "invoke_url": b + "/api/hub/v1/invoke",
                 "inbound_mode": hub_mod.INBOUND_MODE, "max_depth": hub_mod.MAX_DEPTH,
+                "allow_root": hub_mod.ALLOW_ROOT,
                 "exposed_agents": hub_mod.EXPOSED_AGENTS, "room_modes": list(hub_mod.ROOM_MODES),
                 "peer_kinds": list(hub_mod.PEER_KINDS)}
 

@@ -39,6 +39,7 @@ import httpx
 
 import agent as agent_mod
 import llm as llm_mod
+import netguard
 import tools as tools_mod
 from runctl import RUNS, ApprovalGate, Cancelled, CancelToken, RunLog
 
@@ -80,6 +81,11 @@ CALL_TIMEOUT = _env_secs("KITE_HUB_CALL_TIMEOUT_SEC", 1800)
 INBOUND_MODE = (os.environ.get("KITE_HUB_INBOUND_MODE", "smart").strip().lower() or "smart")
 if INBOUND_MODE not in ("readonly", "smart", "root"):
     INBOUND_MODE = "smart"
+# Root members: a local agent run by the hub (room member, task, hub_ask_agent, inbound call) whose own
+# setting is "root" (member permission_mode or the agent's default) is capped at "smart" unless the admin
+# sets KITE_HUB_ALLOW_ROOT=1. Root runs skip every approval, and in the hub nobody may be watching.
+# KITE_HUB_INBOUND_MODE=root is itself an explicit admin choice and applies to inbound calls as before.
+ALLOW_ROOT = os.environ.get("KITE_HUB_ALLOW_ROOT", "").strip().lower() in ("1", "true", "yes", "on")
 # Local agents remote callers may use (ids or names, comma separated; empty = all)
 EXPOSED_AGENTS = [x.strip() for x in (os.environ.get("KITE_HUB_AGENTS") or "").split(",") if x.strip()]
 DEFAULT_AGENT = os.environ.get("KITE_HUB_DEFAULT_AGENT", "").strip() or "builtin"
@@ -130,6 +136,33 @@ def cap_mode(mode, cap):
     if not cap or cap not in _MODE_RANK:
         return mode
     return mode if _MODE_RANK[mode] <= _MODE_RANK[cap] else cap
+
+
+def hub_run_mode(mode, max_mode=None, root_opt_in: bool = False) -> tuple[str, bool]:
+    """Permission mode for a local agent run started by the hub. Returns (mode, root_capped).
+    Applies the caller's cap (max_mode), then caps "root" at "smart" unless KITE_HUB_ALLOW_ROOT=1
+    or the caller explicitly opted in (KITE_HUB_INBOUND_MODE=root for inbound calls)."""
+    mode = cap_mode(mode, max_mode)
+    if mode == "root" and not (ALLOW_ROOT or root_opt_in):
+        return "smart", True
+    return mode, False
+
+
+def hub_ip_check(hub=None):
+    """IP-level check for hub outbound connections (peers, A2A, OpenAI-compatible members, webhooks).
+
+    Uses the .ip_check attached to the hub's url_check (web.py's outbound_check: same rules as the URL check,
+    so KITE_ALLOW_PRIVATE_URLS / server mode / KITE_PASSWORD still allow LAN and loopback peers).
+    Without one, falls back to blocking only cloud metadata / link-local addresses."""
+    ipc = getattr(getattr(hub, "url_check", None), "ip_check", None)
+    if callable(ipc):
+        return ipc
+    return lambda ip: netguard.check_ip(ip, allow_private=True)
+
+
+def hub_transport(hub=None, **kwargs):
+    """httpx transport with the connection IP pinned and checked (see netguard.PinnedBackend)."""
+    return netguard.pinned_transport(ip_check=hub_ip_check(hub), trust_env=True, **kwargs)   # trust_env: cert settings only
 
 
 def _now() -> str:
@@ -378,8 +411,12 @@ class Hub:
                 raise HubError(f"URL blocked: {exc}")
 
     def _client(self, timeout=None):
+        # Pinned-IP transport (against DNS rebinding): the host is resolved once per connection, the resolved IP
+        # is checked with the same rules as url_check, and that exact IP is dialed. Host header / TLS SNI stay the
+        # original host name. Proxy env vars are ignored (trust_env=False), as before.
         return httpx.Client(timeout=httpx.Timeout(timeout or PEER_HTTP_TIMEOUT, connect=15.0),
                             follow_redirects=False, trust_env=False,
+                            transport=hub_transport(self),
                             headers={"User-Agent": f"KiteHub/{self.version}"})
 
     def test_peer(self, pid) -> dict:
@@ -398,7 +435,8 @@ class Hub:
                 elif kind == "a2a":
                     card = self._a2a_card(c, p)
                 elif kind == "openai":
-                    models = llm_mod.list_models({"base_url": url, "api_key": p["token"]}, timeout=30)
+                    models = llm_mod.list_models({"base_url": url, "api_key": p["token"]}, timeout=30,
+                                                  ip_check=hub_ip_check(self))
                     card = {"name": p["name"], "models": models[:200],
                             "agents": [{"id": p["config"].get("model") or "", "name": p["config"].get("model") or "(no model set)"}]}
                 else:
@@ -497,7 +535,8 @@ class Hub:
                   extra_system: str = "", permission_mode: str | None = None,
                   interactive: bool = False, depth: int = 0, room_id: str = "",
                   member_id: str = "", on_run=None, no_tools: bool = False,
-                  model: str = "", provider_id: str = "", max_mode: str | None = None) -> dict:
+                  model: str = "", provider_id: str = "", max_mode: str | None = None,
+                  root_opt_in: bool = False) -> dict:
         a = self.db.find_agent(agent_ref or "builtin")
         if not a:
             return {"ok": False, "content": f"Local agent not found: {agent_ref}", "status": "error"}
@@ -513,11 +552,15 @@ class Hub:
         if model:
             mdl = model
         cancel = cancel or CancelToken()
-        mode = cap_mode(permission_mode or a.get("default_permission_mode") or "smart", max_mode)
+        mode, root_capped = hub_run_mode(permission_mode or a.get("default_permission_mode") or "smart",
+                                         max_mode, root_opt_in)
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         log = RunLog(run_id, None)
         log.append({"type": "run_started", "run_id": run_id, "hub": True, "agent": a["name"],
                     "model": mdl or "", "permission_mode": mode, "room_id": room_id})
+        if root_capped:
+            log.append({"type": "notice", "level": "warn", "run_id": run_id,
+                        "text": "Root permission is capped at smart for hub runs (set KITE_HUB_ALLOW_ROOT=1 to allow)"})
         if mode == "smart":
             gate = ApprovalGate(run_id, log.append, cancel) if interactive else DenyGate(log.append)
         else:
@@ -639,7 +682,8 @@ class Hub:
             timer.start()
         try:
             for ev in llm_mod.chat_stream({"base_url": p["url"], "api_key": p["token"]}, model, msgs,
-                                          temperature=p["config"].get("temperature"), cancel=call):
+                                          temperature=p["config"].get("temperature"), cancel=call,
+                                          ip_check=hub_ip_check(self)):   # pinned IP (DNS rebinding)
                 if ev["type"] == "delta":
                     text += ev["content"]
                 if call.is_set():
@@ -1604,6 +1648,7 @@ class Hub:
         def go():
             try:
                 res = self.run_local(a["id"], prompt, cancel=job["cancel"], permission_mode=INBOUND_MODE,
+                                     root_opt_in=INBOUND_MODE == "root",
                                      interactive=False, depth=depth,
                                      on_run=lambda rid: job.__setitem__("run_id", rid))
                 job["reply"] = res.get("content") or ""

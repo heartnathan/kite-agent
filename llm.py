@@ -38,6 +38,15 @@ def _headers(api_key: str) -> dict:
     return h
 
 
+def _client_kwargs(ip_check=None) -> dict:
+    """With ip_check: pin the connection IP (resolve once, check that IP, dial it; Host / SNI unchanged)
+    and ignore proxy env vars. Used by hub calls to OpenAI-compatible members (against DNS rebinding)."""
+    if ip_check is None:
+        return {}
+    import netguard
+    return {"transport": netguard.pinned_transport(ip_check=ip_check, trust_env=True), "trust_env": False}
+
+
 def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
     """Turn a provider config into call settings. timeout=None means no timeout."""
     base_url = (provider.get("base_url") or "").strip().rstrip("/")
@@ -52,13 +61,17 @@ def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
 
 
 def list_models(provider: dict,
-                timeout: float | None = None) -> list[str]:
+                timeout: float | None = None, ip_check=None) -> list[str]:
     """Fetch the provider's /v1/models and return the model ids (sorted, first 500)."""
     cfg = _cfg_from_provider(provider, timeout or PROBE_TIMEOUT)
     url = f"{cfg['base_url']}/models"
     try:
-        resp = httpx.get(url, headers=_headers(cfg["api_key"]),
-                         timeout=cfg["timeout"])
+        if ip_check is None:
+            resp = httpx.get(url, headers=_headers(cfg["api_key"]),
+                             timeout=cfg["timeout"])
+        else:
+            with httpx.Client(timeout=cfg["timeout"], **_client_kwargs(ip_check)) as _c:
+                resp = _c.get(url, headers=_headers(cfg["api_key"]))
     except httpx.HTTPError as exc:
         raise LLMError(f"Failed to connect to the provider: {exc}") from exc
     if resp.status_code >= 400:
@@ -80,6 +93,7 @@ def chat_stream(
     max_tokens: int | None = None,
     timeout: float | None = None,
     cancel=None,
+    ip_check=None,
 ):
     """Synchronous generator: yields SSE event dicts chunk by chunk.
 
@@ -107,7 +121,7 @@ def chat_stream(
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
 
-    client = httpx.Client(timeout=cfg["timeout"], headers=_headers(cfg["api_key"]))
+    client = httpx.Client(timeout=cfg["timeout"], headers=_headers(cfg["api_key"]), **_client_kwargs(ip_check))
     hid = cancel.register(client.close) if cancel is not None else None
     try:
         yield from _stream_body(client, url, payload, cancel)
@@ -244,6 +258,7 @@ def chat_once(
     max_tokens: int | None = None,
     timeout: float | None = None,
     cancel=None,
+    ip_check=None,
 ) -> dict:
     """Non-streaming single request. Returns {"content", "tool_calls", "usage", "finish_reason"}"""
     cfg = _cfg_from_provider(provider, timeout)
@@ -262,7 +277,7 @@ def chat_once(
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
-    client = httpx.Client(timeout=cfg["timeout"], headers=_headers(cfg["api_key"]))
+    client = httpx.Client(timeout=cfg["timeout"], headers=_headers(cfg["api_key"]), **_client_kwargs(ip_check))
     hid = cancel.register(client.close) if cancel is not None else None
     try:
         resp = client.post(url, json=payload)

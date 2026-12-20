@@ -543,7 +543,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
     mcp = None
     servers = [s for s in (mcp_servers or []) if s.get("enabled", True)]
     if servers:
-        mcp = MCPManager(servers, cancel, url_check=url_check)
+        # X-Kite-Hub-Depth = this run's hub depth + 1 (like hub_ask_agent / peer calls), so calling another
+        # Kite's /mcp/hub as an ordinary MCP tool still counts toward that instance's KITE_HUB_MAX_DEPTH.
+        mcp = MCPManager(servers, cancel, url_check=url_check,
+                         hub_depth=int((hub_ctx or {}).get("depth") or 0) + 1)
         try:
             mcp.discover()
         except Cancelled:
