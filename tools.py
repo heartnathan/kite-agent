@@ -333,6 +333,7 @@ class ToolContext:
         self.call_id = call_id
         self.hub_ctx = hub_ctx      # collaboration hub: {hub, room_id, member_id, depth}
         self.bg_owner = bg_owner or ""   # owner of background shells (one top-level run; shared with subagents)
+        self.mcp_skill_loader = None     # callable(name, file) -> dict for skills served by MCP servers (source "mcp")
 
     def for_call(self, call_id: str) -> "ToolContext":
         c = ToolContext.__new__(ToolContext)
@@ -2078,6 +2079,12 @@ def load_skill(ctx: ToolContext, name: str, file: str = "") -> dict:
     if sk is None:
         return {"ok": False, "error": f"Skill not found: {name}",
                 "available": sorted(ctx.skills)[:100]}
+    if sk.get("source") == "mcp":
+        # served by an MCP server: fetched lazily and verified by mcp_client.MCPManager.load_skill
+        loader = getattr(ctx, "mcp_skill_loader", None)
+        if loader is None:
+            return {"ok": False, "error": f"Skill {sk['name']} comes from an MCP server that is not connected in this run"}
+        return loader(sk["name"], file or "")
     files = sk.get("files") or {}
     if file:
         if file not in files:

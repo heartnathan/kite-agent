@@ -70,6 +70,15 @@ def valid_name(name: str) -> bool:
 def _scalar(val: str):
     val = val.strip()
     if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+        if val[0] == '"' and "\\" in val:
+            # YAML double-quoted escapes (\" \n \uXXXX ...) are the JSON ones; keep the raw text if it is not valid JSON
+            try:
+                import json
+                out = json.loads(val)
+                if isinstance(out, str):
+                    return out
+            except ValueError:
+                pass
         return val[1:-1]
     return val
 
@@ -215,6 +224,50 @@ def parse_skill_md(text: str, fallback_name: str = "", *, strict: bool = True,
     if problems:
         sk["warnings"] = problems
     return sk
+
+
+def check_frontmatter(fm: dict, *, strict: bool = False, dir_name: str | None = None) -> dict:
+    """Validate a frontmatter object on its own (no SKILL.md text), e.g. a Skill entry served by an MCP server.
+
+    Uses the same Agent Skills rules as parse_skill_md, but the name rule is never relaxed to the legacy
+    Kite rule and a missing description cannot fall back to the body (there is none here). Problems that make
+    the skill unusable (missing / invalid name, missing description) raise SkillError; the rest become
+    "warnings" in non-strict mode (strict=True raises on any problem). Returns the normalized skill fields
+    (name, description, license, compatibility, metadata, allowed_tools, warnings) without a body.
+    """
+    if not isinstance(fm, dict):
+        raise SkillError("frontmatter must be an object")
+    name = fm.get("name")
+    name = "" if name is None else str(name).strip()
+    np = name_problem(name)
+    if np:
+        raise SkillError(f"Invalid skill name {name!r}: {np}")
+    desc = fm.get("description")
+    desc = "" if desc is None or isinstance(desc, (dict, list)) else str(desc).strip()
+    if not desc:
+        raise SkillError("description is required")
+    problems: list[str] = []
+    if dir_name is not None and dir_name != name:
+        problems.append(f"name {name!r} does not match its directory name {dir_name!r}")
+    if len(desc) > MAX_DESCRIPTION:
+        problems.append(f"description must be at most {MAX_DESCRIPTION} characters")
+        desc = desc[:MAX_DESCRIPTION]
+    lic = fm.get("license")
+    lic = "" if lic in (None, "") or isinstance(lic, (dict, list)) else str(lic).strip()
+    compat = fm.get("compatibility")
+    compat = "" if compat in (None, "") or isinstance(compat, (dict, list)) else str(compat).strip()
+    if len(compat) > MAX_COMPATIBILITY:
+        problems.append(f"compatibility must be at most {MAX_COMPATIBILITY} characters")
+        compat = compat[:MAX_COMPATIBILITY]
+    metadata = _norm_metadata(fm.get("metadata"), problems)
+    allowed = _norm_allowed_tools(fm.get("allowed-tools"), problems)
+    if problems and strict:
+        raise SkillError("Invalid frontmatter: " + "; ".join(problems))
+    out = {"name": name, "description": desc, "license": lic, "compatibility": compat,
+           "metadata": metadata, "allowed_tools": allowed}
+    if problems:
+        out["warnings"] = problems
+    return out
 
 
 def frontmatter(sk: dict) -> dict:

@@ -345,6 +345,35 @@ try:
     check("kite MCP client can connect to hub MCP", mc.get("ok") and any(
         "hub_read_messages" in json.dumps(x, ensure_ascii=False) for x in mc.get("tools", [])), mc)
 
+    print("\n===== Skills over MCP: Kite B reads Kite A's skills through /mcp/hub =====")
+    sk = A.post("/api/skills", json={"content": "---\nname: hub-e2e-demo\ndescription: \"E2E demo skill, \\\"quoted\\\"\"\n"
+                                                "license: MIT\n---\n# Demo\nE2E-SKILL-BODY-42"})
+    check("skill created on A", sk.status_code == 201, sk.text)
+    ms = B.post("/api/mcp", json={"name": "alpha-hub", "url": A_BASE + "/mcp/hub", "transport": "streamable_http",
+                                  "auth": True, "auth_token": "tok-alpha", "import_skills": True}).json()["server"]
+    check("MCP server saved with import_skills", ms.get("import_skills") is True, ms)
+    lst = B.get("/api/skills").json()
+    ext = next((x for x in lst["skills"] if x["name"] == "alpha-hub:hub-e2e-demo"), None)
+    check("GET /api/skills on B lists A's skill as source mcp", ext and ext["source"] == "mcp" and ext["server"] == "alpha-hub"
+          and ext["read_only"] and ext["description"] == 'E2E demo skill, "quoted"', ext or lst.get("mcp_skills"))
+    check("hub skills status reported", (lst.get("mcp_skills") or {}).get("alpha-hub", {}).get("supported") is True, lst.get("mcp_skills"))
+    r = B.post("/api/chat", json={"message": "[[echo-system]]"}, timeout=60)
+    check("B's system prompt lists alpha-hub:hub-e2e-demo without its body",
+          "alpha-hub:hub-e2e-demo" in r.text and "E2E-SKILL-BODY-42" not in r.text, r.text[-400:])
+    r = B.post("/api/chat", json={"message": '[[tool:load_skill {"name": "alpha-hub:hub-e2e-demo"}]]'}, timeout=60)
+    check("B loads A's skill body lazily (skills/get + verified resources/read)", "E2E-SKILL-BODY-42" in r.text, r.text[-600:])
+    check("external skill is read-only", B.patch("/api/skills/alpha-hub:hub-e2e-demo", json={"enabled": False}).status_code == 400
+          and B.delete("/api/skills/alpha-hub:hub-e2e-demo").status_code == 400)
+    tm = B.post("/api/mcp/test", json={"name": "alpha-hub", "url": A_BASE + "/mcp/hub", "transport": "auto",
+                                       "headers": {"Authorization": "Bearer tok-alpha"}, "import_skills": True}).json()
+    check("Test connection reports the hub's skills", (tm.get("skills") or {}).get("supported")
+          and "alpha-hub:hub-e2e-demo" in tm["skills"].get("names", []), tm.get("skills"))
+    B.patch(f"/api/mcp/{ms['id']}", json={"import_skills": False})
+    lst = B.get("/api/skills").json()
+    check("toggle off removes A's skills from B", not any(x.get("source") == "mcp" for x in lst["skills"]), lst["skills"][-2:])
+    B.delete(f"/api/mcp/{ms['id']}")
+    A.delete("/api/skills/hub-e2e-demo")
+
     print("\n===== A2A =====")
     ac = httpx.get(A_BASE + "/.well-known/agent-card.json", trust_env=False).json()
     check("a2a card", ac["url"].endswith("/a2a") and ac["skills"], ac)

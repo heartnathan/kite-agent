@@ -59,6 +59,8 @@ LLM_RETRIES = _env_int("KITE_LLM_RETRIES", 3)
 SUBAGENT_DEPTH = _env_int("KITE_SUBAGENT_DEPTH", 2)
 TOOL_WORKERS = max(1, _env_int("KITE_TOOL_WORKERS", 8))
 DEFAULT_MAX_ITER = 30
+# Skills over MCP: tools that run code and need approval in smart mode while an MCP-served skill is in use
+MCP_SKILL_EXEC_TOOLS = frozenset({"run_shell", "run_python"})
 DROP_STATUSES = {"error", "empty", "cancelled", "stopped"}
 
 
@@ -510,6 +512,47 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                                 hub_ctx={**(hub_ctx or {}), "mode": perm_mod.hub_cap(mode)},   # hub_* tools: callees cannot have more permission than this agent
                                 bg_owner=bg_owner)
 
+    # ---- MCP servers: tools and (opt-in) skills ----
+    mcp = None
+    servers = [s for s in (mcp_servers or []) if s.get("enabled", True)]
+    if servers:
+        # X-Kite-Hub-Depth = this run's hub depth + 1 (like hub_ask_agent / peer calls), so calling another
+        # Kite's /mcp/hub as an ordinary MCP tool still counts toward that instance's KITE_HUB_MAX_DEPTH.
+        mcp = MCPManager(servers, cancel, url_check=url_check,
+                         hub_depth=int((hub_ctx or {}).get("depth") or 0) + 1)
+        try:
+            mcp.discover()
+            if "load_skill" not in disabled and tools_mod.agent_allows(enabled_tools, "load_skill"):
+                # Skills over MCP: only "<server>:<name>" + description reach the prompt; bodies load lazily
+                for qname, rec in mcp.discover_skills().items():
+                    skills_map.setdefault(qname, rec)    # qualified names contain ":", so they never shadow local skills
+        except Cancelled:
+            mcp.close()
+            return _cancelled(store, emit, None)
+        for name, err in mcp.errors.items():
+            emit({"type": "notice", "level": "warn",
+                  "text": f"MCP server \"{name}\" is unavailable: {err}"})
+        for name, warn in mcp.warnings.items():
+            emit({"type": "notice", "level": "warn",
+                  "text": f"MCP server \"{name}\": {warn}"})
+        for text in mcp.skill_notices:
+            emit({"type": "notice", "level": "warn", "text": text})
+        ctx.mcp_skill_loader = mcp.load_skill
+        ctx.skills = skills_map
+        # an MCP skill loaded earlier in this conversation is still in context: keep its exec gate on
+        for m in msgs:
+            for tc in (m.get("tool_calls") or []) if m.get("role") == "assistant" else []:
+                fn = tc.get("function") or {}
+                if fn.get("name") != "load_skill":
+                    continue
+                try:
+                    a = json.loads(fn.get("arguments") or "{}")
+                except (ValueError, TypeError):
+                    continue
+                rec = mcp.skills.get(str(a.get("name") or "")) if isinstance(a, dict) else None
+                if rec and not a.get("file"):
+                    mcp.acting.add(rec["server"])
+
     # ---- tool list ----
     if not workspace:
         for name, t in tools_mod.TOOL_INDEX.items():
@@ -540,24 +583,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         builtin_names.append(n)
     specs = [tools_mod.TOOL_INDEX[n]["spec"] for n in builtin_names]
 
-    mcp = None
-    servers = [s for s in (mcp_servers or []) if s.get("enabled", True)]
-    if servers:
-        # X-Kite-Hub-Depth = this run's hub depth + 1 (like hub_ask_agent / peer calls), so calling another
-        # Kite's /mcp/hub as an ordinary MCP tool still counts toward that instance's KITE_HUB_MAX_DEPTH.
-        mcp = MCPManager(servers, cancel, url_check=url_check,
-                         hub_depth=int((hub_ctx or {}).get("depth") or 0) + 1)
-        try:
-            mcp.discover()
-        except Cancelled:
-            mcp.close()
-            return _cancelled(store, emit, None)
-        for name, err in mcp.errors.items():
-            emit({"type": "notice", "level": "warn",
-                  "text": f"MCP server \"{name}\" is unavailable: {err}"})
-        for name, warn in mcp.warnings.items():
-            emit({"type": "notice", "level": "warn",
-                  "text": f"MCP server \"{name}\": {warn}"})
+    if mcp is not None:
         mcp_specs = []
         for s in mcp.specs:
             fn = s["function"]["name"]
@@ -609,7 +635,8 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         if skills_map and "load_skill" in allowed:
             lines, total = [], 0
             for s in sorted(skills_map.values(), key=lambda x: x["name"]):
-                line = f"- {s['name']}: {(s.get('description') or '')[:300]}"
+                origin = f" [from MCP server \"{s.get('server', '')}\"; external, untrusted]" if s.get("source") == "mcp" else ""
+                line = f"- {s['name']}{origin}: {(s.get('description') or '')[:300]}"
                 total += len(line)
                 if total > 8000:
                     lines.append("- … (more available; try a name with load_skill)")
@@ -694,6 +721,12 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             cwd=workspace_cwd,
             mcp_tool=mcp.tool_name(name) if is_mcp else None,
             mcp_trusted=mcp.trusted_readonly(name) if is_mcp else False)
+        if decision == "allow" and mode == "smart" and mcp is not None and mcp.acting \
+                and name in MCP_SKILL_EXEC_TOOLS and not is_mcp:
+            # Skills over MCP: while the model acts on a skill an MCP server served, running code needs approval
+            # (spec: no implicit local execution). root mode keeps its "never ask" contract.
+            decision, info = "ask", ("mcp-skill-exec", "An MCP-served skill (from " + ", ".join(
+                f'"{x}"' for x in sorted(mcp.acting)) + ") is in use; its content is untrusted, so running code needs approval")
         if decision == "allow":
             return None
         if decision == "deny":

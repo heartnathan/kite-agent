@@ -39,6 +39,7 @@ import hub as hub_mod
 import hub_api
 import llm as llm_mod
 import mcp_client
+import mcp_skills
 import netguard
 import permissions as perm_mod
 import skills as skills_mod
@@ -1780,12 +1781,53 @@ def _skill_summary(s: dict, source: str | None = None) -> dict:
             "metadata": s.get("metadata") or {}, "allowed_tools": s.get("allowed_tools") or []}
 
 
+MCP_SKILLS_API_TIMEOUT = 15.0   # per MCP request when GET /api/skills lists external skills (listings are cached)
+
+
+def _external_skills(refresh: bool = False) -> tuple[list[dict], dict]:
+    """Skills served by MCP servers whose "Import skills" toggle is on (server mode). Read-only summaries."""
+    if db is None or not mcp_skills.feature_enabled():
+        return [], {}
+    servers = [s for s in db.list_mcp() if s.get("enabled") and s.get("import_skills")]
+    if not servers:
+        return [], {}
+    if refresh:
+        for s in servers:
+            try:
+                mcp_skills.invalidate(mcp_client._cfg_key(mcp_client.validate_config(s)))
+            except mcp_client.MCPError:
+                pass
+    from runctl import CancelToken
+    mgr = mcp_client.MCPManager(servers, CancelToken(), url_check=outbound_check,
+                                request_timeout=MCP_SKILLS_API_TIMEOUT)
+    try:
+        found = mgr.discover_skills()
+    except Exception as exc:  # noqa: BLE001
+        return [], {"_error": str(exc)}
+    finally:
+        mgr.close()
+    status = dict(mgr.skill_status)
+    for name, err in mgr.errors.items():
+        status[name] = {"supported": None, "count": 0, "warnings": [], "error": err}
+    return [mcp_skills.summary(r) for r in sorted(found.values(), key=lambda x: x["name"])], status
+
+
 @app.get("/api/skills")
-def list_skills():
+def list_skills(mcp: int = 1, refresh: int = 0):
+    """Local skills plus (server mode) read-only skills imported from MCP servers: those carry
+    source "mcp", server and read_only. ?mcp=0 skips contacting MCP servers; ?refresh=1 re-lists them."""
     builtin = [_skill_summary(s, "folder") for s in FOLDER_SKILLS]
     if db is None:
-        return {"skills": [], "builtin": builtin, "mode": MODE}
-    return {"skills": [_skill_summary(s) for s in db.list_skills()], "builtin": builtin, "mode": MODE}
+        return {"skills": [], "builtin": builtin, "mode": MODE, "mcp_skills": {}}
+    external, status = _external_skills(bool(refresh)) if mcp else ([], {})
+    return {"skills": [_skill_summary(s) for s in db.list_skills()] + external, "builtin": builtin,
+            "mode": MODE, "mcp_skills": status}
+
+
+def _reject_external(name: str):
+    if ":" in (name or ""):
+        raise HTTPException(400, "Skills from MCP servers are read-only; manage them on the server, or turn off "
+                                 "\"Import skills\" for that server in the MCP settings")
 
 
 @app.get("/api/skills/builtin/{name}")
@@ -1798,6 +1840,11 @@ def get_builtin_skill(name: str):
 
 @app.get("/api/skills/{name}")
 def get_skill(name: str):
+    if ":" in name:
+        for ext in _external_skills()[0]:
+            if ext["name"] == name:
+                return {"skill": ext}
+        raise HTTPException(404, "Skill not found")
     s = need_db().get_skill(name)
     if not s:
         raise HTTPException(404, "Skill not found")
@@ -1831,6 +1878,7 @@ async def upload_skill(file: UploadFile = File(...)):
 
 @app.patch("/api/skills/{name}")
 def update_skill(name: str, body: SkillPatch):
+    _reject_external(name)
     d = need_db()
     s = d.get_skill(name)
     if not s:
@@ -1859,6 +1907,7 @@ def update_skill(name: str, body: SkillPatch):
 
 @app.delete("/api/skills/{name}")
 def delete_skill(name: str):
+    _reject_external(name)
     if not need_db().delete_skill(name):
         raise HTTPException(404, "Skill not found")
     return {"ok": True}
@@ -1876,6 +1925,7 @@ class MCPIn(BaseModel):
     clear_headers: bool = False         # 編輯時清除已存的自訂標頭
     enabled: bool = True
     trust_readonly_hints: bool = False  # 「信任唯讀標註」：只讀模式下 readOnlyHint 工具免核准
+    import_skills: bool = False         # Skills over MCP: import this server's skills (opt-in)
     command: str | None = None    # 只為了明確拒絕 stdio
     args: list | None = None
 
@@ -1890,6 +1940,7 @@ class MCPPatch(BaseModel):
     clear_headers: bool = False
     enabled: bool | None = None
     trust_readonly_hints: bool | None = None
+    import_skills: bool | None = None
 
 
 def _public_mcp(s: dict) -> dict:
@@ -1958,18 +2009,28 @@ def update_mcp(sid: str, body: MCPPatch):
     cfg = _validate_mcp(merged)
     try:
         s = d.update_mcp(sid, {k: cfg[k] for k in ("name", "url", "transport", "enabled",
-                                                    "trust_readonly_hints")} |
+                                                    "trust_readonly_hints", "import_skills")} |
                          ({"headers": cfg["headers"]} if hdrs is not None else {}))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"Update failed: {exc}")
+    _forget_mcp_skills(cur)          # settings changed: re-list skills on next use
     return {"server": _public_mcp(s)}
 
 
 @app.delete("/api/mcp/{sid}")
 def delete_mcp(sid: str):
-    if not need_db().delete_mcp(sid):
+    cur = need_db().get_mcp(sid)
+    if not cur or not need_db().delete_mcp(sid):
         raise HTTPException(404, "MCP server not found")
+    _forget_mcp_skills(cur)          # spec: remove a server's cached skill content when it is removed
     return {"ok": True}
+
+
+def _forget_mcp_skills(cfg: dict):
+    try:
+        mcp_skills.forget_server(mcp_client._cfg_key(mcp_client.validate_config(cfg)))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _run_mcp_test(cfg: dict) -> dict:

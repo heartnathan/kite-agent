@@ -478,6 +478,8 @@ body {
 .tag { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border);
   color: var(--muted); }
 .tag.on { color: var(--ok); border-color: rgba(47,191,113,.5); }
+.tag.mcp { color: var(--link); border-color: var(--link); }
+.item.ro .nm { opacity: .92; }
 .toolGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; max-height: 260px;
   overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
   background: var(--bg); }
@@ -1066,6 +1068,12 @@ body.artDrag iframe { pointer-events: none; }
           <button class="btn primary" id="skillSave" data-i18n="common.save">Save</button>
         </div>
       </section>
+      <section class="spSec hidden" id="mcpSkillSec">
+        <div class="spSecHead"><b data-i18n="skills.mcp">Skills from MCP servers</b><span class="spHint" data-i18n="skills.mcpHint">Read-only; turn "Import skills" on or off per server in the MCP tab</span>
+          <span class="acts"><button class="btn sm" id="mcpSkillRefresh" data-i18n="skills.mcpRefresh">↻ Refresh</button></span></div>
+        <div id="mcpSkillList"></div>
+        <div class="spMsg" id="mcpSkillMsg"></div>
+      </section>
       <section class="spSec">
         <div class="spSecHead"><b data-i18n="skills.builtin">Built-in server skills</b><span class="spHint" data-i18n="skills.builtinHint">From the data/skills/ and skills/ folders</span></div>
         <div id="builtinSkillList"></div>
@@ -1103,6 +1111,8 @@ body.artDrag iframe { pointer-events: none; }
         </details>
         <div class="field inline"><input type="checkbox" id="mEnabled" checked><label for="mEnabled" data-i18n="common.enabled">Enabled</label></div>
         <div class="field inline"><input type="checkbox" id="mTrustRo"><label for="mTrustRo" data-i18n="mcp.trustRo">Trust read-only hints</label></div>
+        <div class="field inline"><input type="checkbox" id="mImportSkills"><label for="mImportSkills" data-i18n="mcp.importSkills">Import skills</label></div>
+        <div class="spHint" style="margin:-4px 0 8px" data-i18n-html="mcp.importSkillsHint">Off by default. When on, skills this server offers (MCP Skills extension) appear as <code>server:skill</code>: only their name and description go into the system prompt, the instructions are fetched and verified when the agent loads one. Skill content is untrusted, gets no extra permissions (<code>allowed-tools</code> is ignored), and in "🧠 Smart" mode running code while such a skill is in use needs your approval. Turn on only for servers you trust.</div>
         <div class="spHint" style="margin:-4px 0 8px" data-i18n-html="mcp.trustHint">Off by default: in "👁 Read-only" mode, tools this server marks with <code>readOnlyHint</code> need your approval every time. The MCP spec says annotations are only hints from the server, not a security guarantee; turn this on only if you trust this server (read-only mode then runs these tools directly).</div>
         <div class="actions">
           <button class="btn" id="mCancel" data-i18n="common.cancel">Cancel</button>
@@ -1452,6 +1462,14 @@ I18N["zh-Hant"] = {
   "skills.edit": "編輯 skill：{name}",
   "skills.template": "---\nname: my-skill\ndescription: 說明什麼情況該使用這個 skill\n---\n\n# 步驟\n1. \n",
   "skills.imported": "✓ 已匯入：{names}",
+  "skills.mcpTag": "MCP：{server}",
+  "skills.mcpTagTitle": "由 MCP 伺服器「{server}」提供（唯讀、外部內容）",
+  "skills.mcpNone": "（啟用「匯入 skills」的伺服器目前沒有提供 skill）",
+  "skills.mcpView": "MCP skill：{name}（唯讀）",
+  "skills.mcpViewBody": "來源伺服器：{server}\nURI：{uri}\n\n說明：{desc}\n\n附檔：{files}\n{ignored}{warnings}\n完整說明在 agent 呼叫 load_skill 時才向伺服器取得並驗證。",
+  "skills.mcpIgnored": "已忽略的 allowed-tools：{tools}\n",
+  "skills.mcpWarnings": "警告：{w}\n",
+  "skills.mcpErr": "MCP 伺服器「{server}」：{msg}",
   "mcp.headersJsonErr": "自訂標頭 JSON 格式錯誤：{msg}",
   "common.disabled": "停用",
   "mcp.authTag": "🔒 認證",
@@ -1581,6 +1599,9 @@ I18N["zh-Hant"] = {
   "skills.ph": "---\nname: my-skill\ndescription: 什麼時候該用這個 skill\n---\n\n# 步驟\n1. …",
   "skills.builtin": "伺服器內建 Skills",
   "skills.builtinHint": "來自 data/skills/ 與 skills/ 資料夾",
+  "skills.mcp": "來自 MCP 伺服器的 Skills",
+  "skills.mcpHint": "唯讀；在 MCP 分頁逐一開關各伺服器的「匯入 skills」",
+  "skills.mcpRefresh": "↻ 重新整理",
   "mcp.intro": "只支援<b>遠端</b> MCP 伺服器（Streamable HTTP 或 SSE），不支援 stdio。工具會以 <code>mcp__伺服器__工具</code> 名稱提供給 agent。",
   "mcp.servers": "MCP 伺服器",
   "mcp.newTitle": "新增 MCP 伺服器",
@@ -1597,6 +1618,12 @@ I18N["zh-Hant"] = {
   "mcp.clearHeaders": "清除已存的自訂標頭",
   "common.enabled": "啟用",
   "mcp.trustRo": "信任唯讀標註",
+  "mcp.importSkills": "匯入 skills",
+  "mcp.importSkillsHint": "預設關閉。開啟後，這個伺服器提供的 skill（MCP Skills 擴充）會以 <code>伺服器:skill</code> 出現：系統提示只放名稱與描述，agent 載入時才取得完整說明並驗證。Skill 內容視為不可信，不會取得額外權限（忽略 <code>allowed-tools</code>），在「🧠 智能」模式下使用這類 skill 期間執行程式碼需要你核准。只對信任的伺服器開啟。",
+  "mcp.skillsTag": "Skills",
+  "mcp.skillsTagTitle": "匯入這個伺服器的 skills",
+  "mcp.skillsFound": "提供 {n} 個 skill（{names}）",
+  "mcp.skillsOffHint": "（尚未開啟「匯入 skills」）",
   "mcp.trustHint": "預設關閉：「👁 只讀」模式下，這個伺服器標示 <code>readOnlyHint</code> 的工具每次都要你核准。MCP 規格明定 annotations 只是伺服器提供的提示、不是安全保證；只有在你信任這個伺服器時才開啟（開啟後只讀模式直接執行這些工具）。",
   "mem.intro": "agent 會用 <code>memory_save</code> 記住跨對話的事實與偏好，並自動把相關記憶放進系統提示。你也可以手動新增或刪除。",
   "mem.addPh": "新增一筆記憶，例如：我偏好用正體中文回答",
@@ -1992,6 +2019,14 @@ I18N.en = {
   "skills.edit": "Edit skill: {name}",
   "skills.template": "---\nname: my-skill\ndescription: Describe when this skill should be used\n---\n\n# Steps\n1. \n",
   "skills.imported": "✓ Imported: {names}",
+  "skills.mcpTag": "MCP: {server}",
+  "skills.mcpTagTitle": "Served by MCP server \"{server}\" (read-only, external content)",
+  "skills.mcpNone": "(servers with \"Import skills\" on offer no skills right now)",
+  "skills.mcpView": "MCP skill: {name} (read-only)",
+  "skills.mcpViewBody": "Server: {server}\nURI: {uri}\n\nDescription: {desc}\n\nFiles: {files}\n{ignored}{warnings}\nThe full instructions are fetched from the server and verified only when the agent calls load_skill.",
+  "skills.mcpIgnored": "Ignored allowed-tools: {tools}\n",
+  "skills.mcpWarnings": "Warnings: {w}\n",
+  "skills.mcpErr": "MCP server \"{server}\": {msg}",
   "mcp.headersJsonErr": "Invalid JSON in custom headers: {msg}",
   "common.disabled": "Disabled",
   "mcp.authTag": "🔒 Auth",
@@ -2121,6 +2156,9 @@ I18N.en = {
   "skills.ph": "---\nname: my-skill\ndescription: When to use this skill\n---\n\n# Steps\n1. …",
   "skills.builtin": "Built-in server skills",
   "skills.builtinHint": "From the data/skills/ and skills/ folders",
+  "skills.mcp": "Skills from MCP servers",
+  "skills.mcpHint": "Read-only; turn \"Import skills\" on or off per server in the MCP tab",
+  "skills.mcpRefresh": "↻ Refresh",
   "mcp.intro": "Only <b>remote</b> MCP servers (Streamable HTTP or SSE) are supported; stdio is not. Tools are offered to the agent as <code>mcp__server__tool</code>.",
   "mcp.servers": "MCP servers",
   "mcp.newTitle": "New MCP server",
@@ -2137,6 +2175,12 @@ I18N.en = {
   "mcp.clearHeaders": "Clear saved custom headers",
   "common.enabled": "Enabled",
   "mcp.trustRo": "Trust read-only hints",
+  "mcp.importSkills": "Import skills",
+  "mcp.importSkillsHint": "Off by default. When on, skills this server offers (MCP Skills extension) appear as <code>server:skill</code>: only their name and description go into the system prompt, the instructions are fetched and verified when the agent loads one. Skill content is untrusted, gets no extra permissions (<code>allowed-tools</code> is ignored), and in \"🧠 Smart\" mode running code while such a skill is in use needs your approval. Turn on only for servers you trust.",
+  "mcp.skillsTag": "Skills",
+  "mcp.skillsTagTitle": "Imports this server's skills",
+  "mcp.skillsFound": "offers {n} skill(s) ({names})",
+  "mcp.skillsOffHint": "(\"Import skills\" is off)",
   "mcp.trustHint": "Off by default: in \"👁 Read-only\" mode, tools this server marks with <code>readOnlyHint</code> need your approval every time. The MCP spec says annotations are only hints from the server, not a security guarantee; turn this on only if you trust this server (read-only mode then runs these tools directly).",
   "mem.intro": "The agent uses <code>memory_save</code> to remember facts and preferences across conversations, and relevant memories are added to the system prompt automatically. You can also add or delete them here.",
   "mem.addPh": "Add a memory, e.g. I prefer answers in English",
@@ -2600,7 +2644,7 @@ const ServerStore = {
   async setDefault(pid, model) { return api("/api/default", { method: "PUT", body: J({ provider_id: pid, model }) }); },
   async fetchModels(id) { return api(`/api/providers/${id}/models`, { method: "POST" }); },
   async testProvider(id) { return api(`/api/providers/${id}/test`, { method: "POST" }); },
-  async listSkills() { return api("/api/skills"); },
+  async listSkills(refresh) { return api("/api/skills" + (refresh ? "?refresh=1" : "")); },
   async getSkill(name, builtin) {
     return (await api(builtin ? `/api/skills/builtin/${encodeURIComponent(name)}` : `/api/skills/${encodeURIComponent(name)}`)).skill;
   },
@@ -5597,9 +5641,40 @@ function renderModels() {
 }
 
 /* ---------- Skills ---------- */
-async function loadSkills() {
+function renderMcpSkills(d) {
+  const ext = (d.skills || []).filter((s) => s.source === "mcp");
+  const status = d.mcp_skills || {};
+  const sec = $("#mcpSkillSec");
+  if (!sec) return;
+  const errs = Object.entries(status).filter(([, v]) => v && v.error).map(([k, v]) => t("skills.mcpErr", { server: k, msg: v.error }));
+  sec.classList.toggle("hidden", !ext.length && !Object.keys(status).length);
+  $("#mcpSkillList").innerHTML = ext.length ? ext.map((s) => `<div class="item ro"><div class="l1">
+      <span class="nm">🧩 ${esc(s.name)}</span><span class="tag mcp" title="${esc(t("skills.mcpTagTitle", { server: s.server }))}">${esc(t("skills.mcpTag", { server: s.server }))}</span>
+      ${s.files?.length ? `<span class="tag">${t("skills.files", { n: s.files.length })}</span>` : ""}
+      <span class="acts"><button class="btn sm" data-mview="${esc(s.name)}">👁</button></span></div>
+      <div class="ds">${esc(s.description)}</div></div>`).join("") : `<div class="spEmpty">${t("skills.mcpNone")}</div>`;
+  const msg = $("#mcpSkillMsg");
+  msg.textContent = errs.join(" · "); msg.className = errs.length ? "spMsg warn" : "spMsg";
+  $$("#mcpSkillList button[data-mview]").forEach((b) => b.onclick = () => {
+    const s = ext.find((x) => x.name === b.dataset.mview);
+    if (!s) return;
+    state.editingSkill = null;
+    $("#skillEditTitle").textContent = t("skills.mcpView", { name: s.name });
+    $("#skillContent").value = t("skills.mcpViewBody", { server: s.server, uri: s.uri, desc: s.description || "",
+      files: (s.files || []).join(t("common.listSep")) || "-",
+      ignored: s.allowed_tools_ignored?.length ? t("skills.mcpIgnored", { tools: s.allowed_tools_ignored.join(" ") }) : "",
+      warnings: s.warnings?.length ? t("skills.mcpWarnings", { w: s.warnings.join("; ") }) : "" });
+    $("#skillContent").readOnly = true;
+    $("#skillSave").classList.add("hidden");
+    $("#skillEditSec").classList.remove("hidden");
+    $("#skillEditSec").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+}
+async function loadSkills(refresh) {
   try {
-    const d = await S.listSkills();
+    const d = await S.listSkills(refresh);
+    renderMcpSkills(d);
+    d.skills = (d.skills || []).filter((s) => s.source !== "mcp");
     const render = (arr, builtin) => arr.length ? arr.map((s) => `<div class="item"><div class="l1">
         <span class="nm">🧩 ${esc(s.name)}</span>${s.files?.length ? `<span class="tag">${t("skills.files", { n: s.files.length })}</span>` : ""}
         <span class="acts">
@@ -5633,6 +5708,7 @@ async function loadSkills() {
     });
   } catch (e) { $("#skillList").innerHTML = `<div class="spEmpty">${esc(e.message)}</div>`; }
 }
+if ($("#mcpSkillRefresh")) $("#mcpSkillRefresh").onclick = () => loadSkills(true);
 $("#skillNewBtn").onclick = () => {
   state.editingSkill = null;
   $("#skillEditTitle").textContent = t("skills.newTitle");
@@ -5744,6 +5820,7 @@ async function loadMcp() {
         <span class="tag ${s.enabled ? "on" : ""}">${s.enabled ? t("common.enabled") : t("common.disabled")}</span>
         ${s.has_auth ? `<span class="tag">${t("mcp.authTag")}</span>` : ""}
         ${s.trust_readonly_hints ? `<span class="tag" title="${t("mcp.trustTagTitle")}">${t("mcp.trustRo")}</span>` : ""}
+        ${s.import_skills ? `<span class="tag mcp" title="${t("mcp.skillsTagTitle")}">${t("mcp.skillsTag")}</span>` : ""}
         <span class="acts"><button class="btn sm" data-test="${esc(s.id)}">🧪</button>
           <button class="btn sm" data-edit="${esc(s.id)}">✏️</button>
           <button class="btn sm danger" data-del="${esc(s.id)}">🗑</button></span></div>
@@ -5764,6 +5841,7 @@ async function loadMcp() {
       $("#mName").value = s.name; $("#mUrl").value = s.url; $("#mTransport").value = s.transport || "auto";
       $("#mHeaders").value = ""; $("#mEnabled").checked = !!s.enabled; $("#mToken").value = "";
       $("#mTrustRo").checked = !!s.trust_readonly_hints;
+      $("#mImportSkills").checked = !!s.import_skills;
       $("#mAuth").checked = !!s.has_auth; syncAuthField();
       $("#mToken").placeholder = s.has_auth ? t("mcp.tokenSaved", { token: s.auth_masked }) : TOKEN_PH;
       $("#mHeadersHint").textContent = hasCustom ? t("mcp.curHeaders", { names: Object.keys(custom).join(t("common.listSep")) }) : HDR_HINT;
@@ -5777,7 +5855,7 @@ async function loadMcp() {
       const el = document.getElementById("mcpres_" + s.id);
       el.textContent = t("common.testing"); el.className = "spMsg warn";
       try {
-        const r = await S.testMcp({ name: s.name, url: s.url, transport: s.transport, headers: {} }, s.id);
+        const r = await S.testMcp({ name: s.name, url: s.url, transport: s.transport, headers: {}, import_skills: !!s.import_skills }, s.id);
         showMcpTest(el, r);
       } catch (e) { el.textContent = "✗ " + e.message; el.className = "spMsg err"; }
     });
@@ -5804,7 +5882,9 @@ function mcpDiagHtml(d) {
 }
 function showMcpTest(el, r) {
   const head = r.ok ? `✓ ${r.transport}: ` + t("mcp.toolsFound", { n: r.tools.length, names: r.tools.map((x) => x.name).join(t("common.listSep")) }) +
-    (r.warning ? `  ⚠ ${r.warning}` : "") : "✗ " + r.error;
+    (r.warning ? `  ⚠ ${r.warning}` : "") +
+    (r.skills && r.skills.supported && r.skills.count != null ? " · " + t("mcp.skillsFound", { n: r.skills.count, names: (r.skills.names || []).join(t("common.listSep")) }) +
+      (r.skills.import_enabled ? "" : " " + t("mcp.skillsOffHint")) : "") : "✗ " + r.error;
   el.innerHTML = esc(head) + mcpDiagHtml(r.diagnostics);
   el.className = "spMsg " + (r.ok ? (r.warning ? "warn" : "ok") : "err");
 }
@@ -5814,6 +5894,7 @@ $("#mcpNewBtn").onclick = () => {
   ["mName", "mUrl", "mHeaders", "mToken"].forEach((i) => ($("#" + i).value = ""));
   $("#mTransport").value = "auto"; $("#mEnabled").checked = true; $("#mMsg").textContent = "";
   $("#mTrustRo").checked = false;
+  $("#mImportSkills").checked = false;
   $("#mAuth").checked = false; syncAuthField(); $("#mAdv").open = false;
   $("#mToken").placeholder = TOKEN_PH; $("#mHeadersHint").textContent = HDR_HINT;
   $("#mClearHeaders").checked = false; $("#mClearHdrRow").classList.add("hidden");
@@ -5824,7 +5905,8 @@ function mcpForm() {
   const auth = $("#mAuth").checked;
   const cfg = { name: $("#mName").value.trim(), url: cleanVal($("#mUrl").value), transport: $("#mTransport").value,
     headers: parseHeaders($("#mHeaders").value), auth, enabled: $("#mEnabled").checked,
-    trust_readonly_hints: $("#mTrustRo").checked, clear_headers: $("#mClearHeaders").checked };
+    trust_readonly_hints: $("#mTrustRo").checked, import_skills: $("#mImportSkills").checked,
+    clear_headers: $("#mClearHeaders").checked };
   const tok = auth ? cleanVal($("#mToken").value) : "";
   if (tok) cfg.auth_token = tok;
   return cfg;

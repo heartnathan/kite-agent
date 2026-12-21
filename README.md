@@ -206,6 +206,7 @@ Settings → 🔗 MCP → ＋ Add; the fields match other agents:
 | Requires authentication + Token | When ticked, paste a token and Kite sends `Authorization: Bearer <token>` automatically; pasting `Bearer xxx` or the whole line `Authorization: Bearer xxx` still sends only one Bearer. When editing, an empty Token keeps the existing token; unticking removes it |
 | Custom headers (optional) | Tucked into the advanced section; usually not needed. One `Key: Value` per line (full-width colons accepted) or JSON; names are de-duplicated case-insensitively, empty values aren't sent, and quotes / BOM / newlines are stripped. `User-Agent` can override the default UA (`Content-Type` / `Accept` are fixed by Kite, same as the official SDK) |
 | Trust read-only hints | Off by default. When off, this server's `readOnlyHint` tools need your approval every time in "👁 Read-only" mode; only turn it on if you trust this server (v2.4.4) |
+| Import skills | Off by default. Imports the skills this server offers (MCP Skills extension) as `<server>:<skill>`; see "Skills from MCP servers" (v2.10) |
 
 Connection behavior:
 
@@ -223,6 +224,20 @@ Connection behavior:
 - **Auto type**: first initializes with POST (Streamable HTTP); only a 400 / 404 / 405 / 406 falls back to legacy SSE (GET). 401 / 403 and the like do not fall back. If both fail, the error message lists both attempts.
 - **Error messages and "Diagnostics"**: show the failing method, URL (query hidden) and status code; HTML error pages are converted to plain text. Below the Test connection result is an expandable "Diagnostics" section: for every HTTP round trip, the method, URL, HTTP version, status code, the address actually connected to, whether a proxy was used, which proxy environment variables were detected (names only), key response headers (`via`, `server`, `www-authenticate`…), and the names of the headers sent (values masked). If you see Google front end's `403 … Your client does not have permission to get URL /mcp`, the request was blocked at the front end and never reached the MCP server program; check "a proxy was actually used for this request" and the connection address in Diagnostics first.
 - **Compatibility**: an `Authorization` stored in `headers` by older versions still works; when editing it shows as "Requires authentication" ticked, with the token masked. Server mode (database) and browser mode (IndexedDB) follow the same rules.
+## Skills from MCP servers (v2.10)
+
+Kite's MCP client can import the skills an external MCP server offers through the [MCP Skills extension](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) (`io.modelcontextprotocol/skills`; generally available in Claude Code 2.1.353). Kite's own `/mcp/hub` serves this extension, so one Kite instance can use another instance's skills.
+
+- **Opt-in per server**: Settings → 🔗 MCP → edit a server → tick **Import skills** (off by default, also for servers added before v2.10). `KITE_MCP_SKILLS=off` turns the feature off everywhere.
+- **Discovery**: Kite looks for the extension in the server's capabilities (`capabilities.extensions["io.modelcontextprotocol/skills"]`) and only then calls `skills/list`, following `nextCursor` (up to 50 pages, up to `KITE_MCP_SKILLS_MAX_PER_SERVER` skills per server). Servers without the extension, or answering `-32601 Method not found`, are ignored quietly.
+- **Names**: `<server>:<skill>` (as in Claude Code; characters other than letters, digits, `_` and `-` in the server name become `_`). Two skills with the same name on one server are shown by their full path (`docs:acme/billing/refunds`). The colon keeps them apart from local skills, which they can never shadow.
+- **Validation**: each entry is checked with the Agent Skills rules in non-strict mode. Entries with an invalid name, no description, a URI whose last segment differs from the name, a bad or missing file manifest, `"resources": "dynamic"` (no digests to verify), more than 512 files / 16 MiB, or a `SKILL.md` larger than `KITE_MCP_SKILL_MAX_BYTES` are skipped with a warning (shown once as a chat notice and in the Skills tab); minor problems (e.g. an overlong `compatibility`) are kept as warnings.
+- **Lazy loading**: only the name and description go into the system prompt, tagged with the server. When the agent calls `load_skill("<server>:<skill>")`, Kite calls `skills/get` for a fresh entry, reads `SKILL.md` with `resources/read`, checks its size and sha256 digest against the entry and compares its frontmatter field by field; any mismatch means the content is not used. `load_skill(name, file=...)` reads one supporting file the same way, only if it is listed in the entry and within the size cap.
+- **Caching**: listings are cached per server for the shorter of the server's `ttlMs` and `KITE_MCP_SKILLS_TTL_SEC`, and dropped on reconnect, on `notifications/skills/list_changed` or `notifications/resources/list_changed`, and when the server's settings change. Verified file content is cached in memory only (keyed by digest, re-hashed on every use) and is removed when the server is deleted.
+- **Safety**: skill content is treated as untrusted. It is tagged with its server when it enters the model's context, never written to disk or to a local skills folder (so nothing it bundles can be executed from there), `allowed-tools` is ignored (reported as `allowed_tools_ignored`), and resource reads only go to the skill's own server. In 🧠 Smart mode, `run_shell` / `run_python` need your approval while an MCP-served skill is in use in the chat (category `mcp-skill-exec`, which "allow for this chat" can remember); ⚡ root keeps its never-ask behavior.
+- **UI and API**: the Skills tab has a read-only "Skills from MCP servers" section with a server badge; "Test connection" also reports how many skills a server offers. `GET /api/skills` (server mode) includes them in `skills` with `source: "mcp"`, `server`, `read_only: true` (`?mcp=0` skips contacting servers, `?refresh=1` re-lists), plus a per-server `mcp_skills` status; `PATCH` / `DELETE` on them return 400.
+
+Differences from the spec / Claude Code, by design: Kite declines `"dynamic"` skills (the spec allows this), caps `SKILL.md` and supporting files at 64 KB by default (the spec's 16 MiB per skill is the most a host must accept; raise `KITE_MCP_SKILL_MAX_BYTES` if needed), has no per-skill approval prompt (the per-server toggle is the approval), and also accepts the extension under `capabilities.experimental`. `notifications/skills/list_changed` is not defined by the spec; Kite honors it if a server sends it, and also re-lists on `notifications/resources/list_changed`. Kite's client still negotiates protocol `2025-11-25` and reads the capability from `initialize`; the spec text targets `2026-07-28` with `server/discover`.
 
 ## 🤝 Collaboration console (multi-agent collaboration, v2.5)
 
@@ -370,6 +385,10 @@ python test_smoke.py
 | `KITE_MCP_REQUEST_TIMEOUT_SEC` | `60` | Overall time limit for each MCP request (seconds); `0` = unlimited |
 | `KITE_MCP_USE_ENV_PROXY` | empty | `1` = MCP connections use the `HTTP(S)_PROXY` / `ALL_PROXY` environment variables (direct connection by default) |
 | `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT` | empty | `1` = follow cross-origin redirects, without sending the token / custom headers to the new origin (refused by default) |
+| `KITE_MCP_SKILLS` | on | `off` = never import skills from MCP servers, whatever the per-server "Import skills" toggle says |
+| `KITE_MCP_SKILL_MAX_BYTES` | `65536` | Largest `SKILL.md` / supporting file read from an MCP server (bytes); bigger skills are skipped, bigger files refused |
+| `KITE_MCP_SKILLS_TTL_SEC` | `300` | Longest a server's skill list is cached (seconds; the server's `ttlMs` wins when shorter; `0` = no cache) |
+| `KITE_MCP_SKILLS_MAX_PER_SERVER` | `100` | Skills imported per MCP server |
 | `KITE_CONTEXT_CHARS` | `120000` | Context character budget; summarizes beyond it |
 | `KITE_LLM_RETRIES` / `KITE_LLM_RETRY_DELAY` | `3` / `1` | LLM retry count / initial wait in seconds |
 | `KITE_SUBAGENT_DEPTH` | `2` | Maximum subagent depth |
@@ -427,7 +446,7 @@ python test_smoke.py
 | GET/POST | `/api/providers`, PATCH/DELETE `/api/providers/{id}` | Server | Providers (keys always masked; PATCH with an empty key = keep, `clear_api_key` = clear) |
 | POST | `/api/providers/{id}/models`, `/test` | Server | Fetch models, test connection |
 | GET/PUT | `/api/default` | Server | Default provider + model |
-| GET | `/api/skills` | Both | My skills (server mode) + built-in folder skills |
+| GET | `/api/skills` | Both | My skills (server mode) + built-in folder skills; in server mode also read-only skills from MCP servers with "Import skills" on (`source: "mcp"`, `server`, `read_only`; `?mcp=0` / `?refresh=1`) and a per-server `mcp_skills` status |
 | POST | `/api/skills`, `/api/skills/upload`, `/api/skills/parse` | Both | Create / upload .md, .zip / parse only (browser mode only parses and returns, doesn't save) |
 | GET/PATCH/DELETE | `/api/skills/{name}` | Server | Read, edit (including rename), enable / disable, delete |
 | GET | `/api/skills/builtin/{name}` | Both | Read a built-in folder skill |
@@ -485,6 +504,7 @@ llm.py            OpenAI-compatible client (streaming + tool calls merged across
 tools.py          Built-in tools, tool policy (disabled list, per-agent allowlist)
 permissions.py    Permission modes (Read-only / Smart / root): tool filtering, high-risk operation classifier (shell / Python / MCP)
 mcp_client.py     Remote MCP client (Streamable HTTP / SSE, JSON-RPC implemented in pure Python)
+mcp_skills.py     Skills over MCP (client side): entry validation, digest / frontmatter verification, in-memory caches
 skills.py         SKILL.md / .zip parsing, folder import
 netguard.py       SSRF protection, pinned-IP transport (DNS rebinding) used by MCP and the hub
 version.py        Single version constant (web.py VERSION, MCP clientInfo / User-Agent)
@@ -501,6 +521,7 @@ test_smoke.py     Smoke tests (no keys, no external connections)
 test_hub.py       Collaboration console tests (starts two interconnected instances, no keys, no external connections)
 fake_llm.py       Fake OpenAI-compatible server (for tests, can simulate tool calls)
 mock_mcp.py       Fake remote MCP server (for tests)
+test_mcp_skills.py Skills over MCP client tests (mock skills server, no keys, no external connections)
 Dockerfile / docker-compose.yml / .env.example / requirements.txt
 ```
 

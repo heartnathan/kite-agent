@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     headers TEXT DEFAULT '{}',
     enabled INTEGER DEFAULT 1,
     trust_readonly_hints INTEGER DEFAULT 0,
+    import_skills INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -428,7 +429,9 @@ class DB:
                      # 釘選對話（v2.8，側欄置頂）
                      "ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0",
                      # Projects (v2.9): a chat can belong to one project; NULL = no project
-                     "ALTER TABLE sessions ADD COLUMN project_id TEXT"):
+                     "ALTER TABLE sessions ADD COLUMN project_id TEXT",
+                     # Skills over MCP (v2.10): import a server's skills; off by default
+                     "ALTER TABLE mcp_servers ADD COLUMN import_skills INTEGER DEFAULT 0"):
             try:
                 cur.execute(stmt)
             except Exception:  # noqa: BLE001
@@ -869,6 +872,7 @@ class DB:
             r["headers"] = {}
         r["enabled"] = bool(r.get("enabled"))
         r["trust_readonly_hints"] = bool(r.get("trust_readonly_hints"))
+        r["import_skills"] = bool(r.get("import_skills"))
         return r
 
     def list_mcp(self) -> list[dict]:
@@ -883,11 +887,12 @@ class DB:
         now = _now()
         self.execute(
             "INSERT INTO mcp_servers (id, name, url, transport, headers, enabled, trust_readonly_hints, "
-            "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            "import_skills, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (sid, cfg["name"], cfg["url"], cfg.get("transport") or "auto",
              json.dumps(cfg.get("headers") or {}, ensure_ascii=False),
              1 if cfg.get("enabled", True) else 0,
-             1 if cfg.get("trust_readonly_hints") else 0, now, now))
+             1 if cfg.get("trust_readonly_hints") else 0,
+             1 if cfg.get("import_skills") else 0, now, now))
         return self.get_mcp(sid)
 
     def update_mcp(self, sid: str, cfg: dict) -> dict | None:
@@ -905,6 +910,9 @@ class DB:
         if cfg.get("trust_readonly_hints") is not None:
             fields.append("trust_readonly_hints = ?")
             params.append(1 if cfg["trust_readonly_hints"] else 0)
+        if cfg.get("import_skills") is not None:
+            fields.append("import_skills = ?")
+            params.append(1 if cfg["import_skills"] else 0)
         if fields:
             fields.append("updated_at = ?")
             params += [_now(), sid]

@@ -206,6 +206,7 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 | 需要認證 + Token | 勾選後貼上 token，Kite 自動送 `Authorization: Bearer <token>`；貼成 `Bearer xxx` 或整行 `Authorization: Bearer xxx` 也只會送一個 Bearer。編輯時 Token 留空＝保留原本的 token；取消勾選＝移除 |
 | 自訂標頭（選填） | 收在進階區，一般不用填。每行一個 `Key: Value`（也接受全形冒號）或 JSON；名稱不分大小寫去重，空值不送，引號 / BOM / 換行會清掉。可用 `User-Agent` 覆寫預設 UA（`Content-Type` / `Accept` 由 Kite 固定，與官方 SDK 相同） |
 | 信任唯讀標註 | 預設關閉。關閉時「👁 只讀」模式下這個伺服器的 `readOnlyHint` 工具每次都要你核准；只有信任這個伺服器時才開啟（v2.4.4） |
+| 匯入 skills | 預設關閉。把這個伺服器提供的 skills（MCP Skills 擴充）以 `<伺服器>:<skill>` 匯入；見「來自 MCP 伺服器的 Skills」（v2.10） |
 
 連線行為：
 
@@ -223,6 +224,21 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 - **自動類型**：先 POST（Streamable HTTP）初始化；只有回 400 / 404 / 405 / 406 才改試舊版 SSE（GET）。401 / 403 等不會退回。兩種都失敗時，錯誤訊息同時列出兩次嘗試。
 - **錯誤訊息與「診斷」**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字。測試連線的結果下方有可展開的「診斷」：每一次 HTTP 往返的方法、網址、HTTP 版本、狀態碼、實際連線的位址、是否經過 proxy、偵測到哪些 proxy 環境變數（只顯示名稱）、重點回應標頭（`via`、`server`、`www-authenticate`…）與送出的標頭名稱（值遮罩）。看到 Google 前端的 `403 … Your client does not have permission to get URL /mcp` 時，代表請求在前端就被擋下、沒有到達 MCP 伺服器程式，先看診斷裡「這次實際經過 proxy」與連線位址。
 - **相容性**：舊版存在 `headers` 裡的 `Authorization` 照常使用，編輯時會顯示為「需要認證」已勾選、token 遮罩。伺服器模式（資料庫）與瀏覽器模式（IndexedDB）規則相同。
+
+## 來自 MCP 伺服器的 Skills（v2.10）
+
+Kite 的 MCP 用戶端可以匯入外部 MCP 伺服器透過 [MCP Skills 擴充](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx)（`io.modelcontextprotocol/skills`；Claude Code 2.1.353 已正式推出）提供的 skills。Kite 自己的 `/mcp/hub` 就有提供這個擴充，所以一個 Kite 實例可以使用另一個實例的 skills。
+
+- **逐一伺服器開啟**：設定 → 🔗 MCP → 編輯伺服器 → 勾選 **匯入 skills**（預設關閉，v2.10 之前加入的伺服器也一樣）。`KITE_MCP_SKILLS=off` 會全面關閉這個功能。
+- **探索**：Kite 先在伺服器的 capabilities 找這個擴充（`capabilities.extensions["io.modelcontextprotocol/skills"]`），有宣告才呼叫 `skills/list`，並跟著 `nextCursor` 分頁（最多 50 頁，每個伺服器最多 `KITE_MCP_SKILLS_MAX_PER_SERVER` 個 skill）。沒有這個擴充、或回 `-32601 Method not found` 的伺服器會被安靜略過。
+- **名稱**：`<伺服器>:<skill>`（與 Claude Code 相同；伺服器名稱中字母、數字、`_`、`-` 以外的字元會變成 `_`）。同一個伺服器上同名的兩個 skill 會以完整路徑顯示（`docs:acme/billing/refunds`）。冒號讓它們和本機 skill 分開，永遠不會蓋掉本機 skill。
+- **驗證**：每筆項目都用 Agent Skills 規則以非嚴格模式檢查。名稱不合規、沒有描述、URI 最後一段和名稱不同、檔案清單錯誤或缺少、`"resources": "dynamic"`（沒有可驗證的 digest）、超過 512 個檔案 / 16 MiB、或 `SKILL.md` 大於 `KITE_MCP_SKILL_MAX_BYTES` 的項目會被略過並附上警告（在對話中提示一次，Skills 分頁也看得到）；小問題（例如 `compatibility` 太長）保留為警告。
+- **延遲載入**：系統提示只放名稱與描述，並標示來源伺服器。agent 呼叫 `load_skill("<伺服器>:<skill>")` 時，Kite 先呼叫 `skills/get` 取得最新項目，再用 `resources/read` 讀取 `SKILL.md`，核對大小與 sha256 digest，並逐欄比對 frontmatter；任何不符都不會使用該內容。`load_skill(name, file=...)` 以相同方式讀取一個附檔，前提是它列在項目清單中且不超過大小上限。
+- **快取**：清單依伺服器快取，時間取伺服器 `ttlMs` 與 `KITE_MCP_SKILLS_TTL_SEC` 中較短者；重新連線、收到 `notifications/skills/list_changed` 或 `notifications/resources/list_changed`、或伺服器設定變更時清除。已驗證的檔案內容只快取在記憶體（以 digest 為鍵，每次使用都重新計算雜湊），刪除伺服器時一併移除。
+- **安全**：skill 內容一律視為不可信。進入模型脈絡時會標示來源伺服器；不會寫入磁碟或本機 skills 資料夾（所以它附帶的任何東西都無法從那裡執行）；`allowed-tools` 會被忽略（以 `allowed_tools_ignored` 回報）；讀取資源只會向該 skill 自己的伺服器發出。在「🧠 智能」模式下，對話中使用 MCP 提供的 skill 期間，`run_shell` / `run_python` 需要你核准（類別 `mcp-skill-exec`，可用「本對話都允許」記住）；「⚡ root」維持永不詢問。
+- **介面與 API**：Skills 分頁新增唯讀的「來自 MCP 伺服器的 Skills」區塊並顯示伺服器標籤；「測試連線」也會回報伺服器提供幾個 skill。`GET /api/skills`（伺服器模式）會把它們放在 `skills` 中，帶有 `source: "mcp"`、`server`、`read_only: true`（`?mcp=0` 不連線伺服器，`?refresh=1` 重新取得清單），並附上每個伺服器的 `mcp_skills` 狀態；對它們 `PATCH` / `DELETE` 會回 400。
+
+刻意與規格 / Claude Code 不同之處：Kite 不載入 `"dynamic"` skill（規格允許）；`SKILL.md` 與附檔預設上限 64 KB（規格的每個 skill 16 MiB 是主機必須接受的上限；需要時調高 `KITE_MCP_SKILL_MAX_BYTES`）；沒有逐一 skill 的核准提示（伺服器開關就是核准）；也接受宣告在 `capabilities.experimental` 下的擴充。規格並未定義 `notifications/skills/list_changed`；伺服器送出時 Kite 會照做，收到 `notifications/resources/list_changed` 也會重新取得清單。Kite 用戶端仍協商 `2025-11-25` 協定並從 `initialize` 讀取 capability；規格文字以 `2026-07-28` 與 `server/discover` 為準。
 
 ## 🤝 協作主控臺（多 agent 協作，v2.5）
 
@@ -370,6 +386,10 @@ python test_smoke.py
 | `KITE_MCP_REQUEST_TIMEOUT_SEC` | `60` | 每個 MCP 請求的總時間上限（秒）；`0` = 不限 |
 | `KITE_MCP_USE_ENV_PROXY` | 空 | `1` = MCP 連線使用 `HTTP(S)_PROXY` / `ALL_PROXY` 環境變數（預設直連） |
 | `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT` | 空 | `1` = 跟隨跨來源轉址，但不對新來源送 Token / 自訂標頭（預設拒絕） |
+| `KITE_MCP_SKILLS` | 開啟 | `off` = 一律不從 MCP 伺服器匯入 skills（不論各伺服器的「匯入 skills」開關） |
+| `KITE_MCP_SKILL_MAX_BYTES` | `65536` | 從 MCP 伺服器讀取的 `SKILL.md` / 附檔大小上限（位元組）；超過的 skill 略過、超過的附檔拒絕讀取 |
+| `KITE_MCP_SKILLS_TTL_SEC` | `300` | 伺服器 skill 清單最長快取秒數（伺服器的 `ttlMs` 較短時以它為準；`0` = 不快取） |
+| `KITE_MCP_SKILLS_MAX_PER_SERVER` | `100` | 每個 MCP 伺服器最多匯入的 skill 數 |
 | `KITE_CONTEXT_CHARS` | `120000` | 上下文字元預算，超過就摘要 |
 | `KITE_LLM_RETRIES` / `KITE_LLM_RETRY_DELAY` | `3` / `1` | LLM 重試次數 / 起始等待秒數 |
 | `KITE_SUBAGENT_DEPTH` | `2` | 子代理最大層數 |
@@ -427,7 +447,7 @@ python test_smoke.py
 | GET/POST | `/api/providers`、PATCH/DELETE `/api/providers/{id}` | 伺服器 | 供應商（金鑰一律遮罩；PATCH 金鑰留空＝保留，`clear_api_key`＝清除） |
 | POST | `/api/providers/{id}/models`、`/test` | 伺服器 | 拉取模型、測試連線 |
 | GET/PUT | `/api/default` | 伺服器 | 預設供應商 + 模型 |
-| GET | `/api/skills` | 兩者 | 我的 skills（伺服器模式）＋資料夾內建 skills |
+| GET | `/api/skills` | 兩者 | 我的 skills（伺服器模式）＋資料夾內建 skills；伺服器模式另含開啟「匯入 skills」的 MCP 伺服器提供的唯讀 skills（`source: "mcp"`、`server`、`read_only`；`?mcp=0` / `?refresh=1`）與各伺服器的 `mcp_skills` 狀態 |
 | POST | `/api/skills`、`/api/skills/upload`、`/api/skills/parse` | 兩者 | 新增 / 上傳 .md、.zip / 只解析（瀏覽器模式只解析回傳，不保存） |
 | GET/PATCH/DELETE | `/api/skills/{name}` | 伺服器 | 讀取、編輯（可改名）、啟用 / 停用、刪除 |
 | GET | `/api/skills/builtin/{name}` | 兩者 | 讀取資料夾內建 skill |
@@ -493,6 +513,7 @@ db.py             Turso（HTTP API）/ 本機 SQLite 資料層 + schema（舊資
 hub.py            協作主控臺核心：群組、發言排程、任務 / 相依 / 目標拆解、跨實例 / A2A / OpenAI / Webhook 呼叫、hub_* 工具
 hub_api.py        協作主控臺 HTTP：主控臺 API、實例互連 /api/hub/v1、MCP 伺服器 /mcp/hub、A2A /a2a
 hub_skills.py     /mcp/hub 的 MCP Skills 擴充
+mcp_skills.py     MCP Skills 用戶端：項目驗證、digest / frontmatter 核對、記憶體快取
 static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
 static/console.html 協作主控臺前端（/console）
 static/theme.css  共用的淺色／深色主題變數
@@ -501,6 +522,7 @@ test_smoke.py     冒煙測試（不需金鑰、不連外）
 test_hub.py       協作主控臺測試（啟動兩個實例互連，不需金鑰、不連外）
 fake_llm.py       假的 OpenAI 相容伺服器（測試用，可模擬工具呼叫）
 mock_mcp.py       假的遠端 MCP 伺服器（測試用）
+test_mcp_skills.py MCP Skills 用戶端測試（假的 skills 伺服器，不需金鑰、不連外部服務）
 Dockerfile / docker-compose.yml / .env.example / requirements.txt
 ```
 

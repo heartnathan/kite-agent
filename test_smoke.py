@@ -3429,7 +3429,7 @@ check("run_agent passes hub depth + 1 to MCP (hub run at depth 2 → 3; plain ch
 
 section("Single version constant")
 import version as _ver  # noqa: E402
-check("version.py VERSION is 2.9.2", _ver.VERSION == "2.9.2", _ver.VERSION)
+check("version.py VERSION is 2.10.0", _ver.VERSION == "2.10.0", _ver.VERSION)
 check("mcp_client CLIENT_VERSION / clientInfo / User-Agent come from version.py",
       mcp_client.CLIENT_VERSION == _ver.VERSION and mcp_client.CLIENT_INFO["version"] == _ver.VERSION
       and _ver.VERSION in mcp_client.user_agent())
