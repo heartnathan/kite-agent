@@ -21,7 +21,7 @@ The same port serves:
 | How to enable | Set `DATABASE_URL` (Turso) + `TURSO_AUTH_TOKEN`, or `KITE_LOCAL_DB=1` (local SQLite, v2.5) | Leave `DATABASE_URL` empty |
 | Where data lives | The Turso database (survives changing machines or browsers) | Only in the browser's IndexedDB; the server **stores no user data at all** |
 | `KITE_PASSWORD` | **Required** (refuses to start without it) | Optional |
-| File / shell / python tools | Available (shared workspace `DATA_DIR/agent_workspace`) | Only with a password; each browser gets its own temporary workspace (auto-deleted after 24 hours unused); disabled automatically without a password |
+| File / shell / python tools | Available (shared workspace stored in the database; `run_shell` / `run_python` work in a temporary copy that is synced back after each call) | Only with a password; each browser gets its own temporary workspace (auto-deleted after 24 hours unused); disabled automatically without a password |
 | Backup | The database itself | "⚙️ Settings → Data" export / import JSON (includes API keys, keep it safe) |
 
 In browser mode, before each chat turn the frontend sends everything needed (provider base_url / api_key / model, agent settings, chat history, Skills, MCP settings, memories, to-dos) to `/api/chat`. The server uses it in memory only, writes nothing to any database, and does not log keys. New messages, to-dos and memory changes produced by the agent are sent back to the browser as SSE events to be saved there.
@@ -404,7 +404,9 @@ python test_smoke.py
 | `KITE_SSE_KEEPALIVE_SEC` | `15` | Interval (seconds) for keepalive comments on idle SSE; lower it if your proxy's idle timeout is short |
 | `KITE_ORPHAN_APPROVAL_SEC` | `600` | Stuck waiting for approval with no client connected for this many seconds → treated as denied and stopped |
 | `KITE_CANCEL_ON_DISCONNECT` | empty | `1` = old behavior: stop the run when the last SSE connection drops (not recommended, breaks resume) |
-| `DATA_DIR` | `./data` | Server-mode workspace and `data/skills` folder (with `KITE_LOCAL_DB=1` the database lives here too: `local.db`) |
+| `DATA_DIR` | `./data` | `data/skills` folder (imported into the database at startup; optional) and, with `KITE_LOCAL_DB=1`, the database `local.db`. Server mode keeps workspace files in the database; an old on-disk `DATA_DIR/agent_workspace` is imported once when the database has no files yet |
+| `KITE_CACHE_DIR` | system temp dir + `/kite-cache` | Server mode: temporary copy of the workspace used only by `run_shell` / `run_python` (created on first use, safe to delete at any time) |
+| `KITE_DB_FILE_MAX_MB` | `200` | Server mode: largest single file stored in the database (files are stored in 1 MiB chunks) |
 | `KITE_LOCAL_DB` | empty | `1` = server mode using local SQLite instead of Turso (requires `KITE_PASSWORD` and a persistent mounted disk) |
 | `KITE_HUB_TOKEN` | empty | Collaboration interconnect secret: other instances / A2A / instance-level MCP call this instance with `Bearer`; empty = not accepted |
 | `KITE_HUB_NAME` | `Kite` | This instance's display name in collaboration |

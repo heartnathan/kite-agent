@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 import llm as llm_mod
 import permissions as perm_mod
 import tools as tools_mod
+import wsfs
 from mcp_client import MCPManager
 from runctl import Cancelled, CancelToken, iter_cancellable, run_cancellable
 
@@ -360,7 +361,8 @@ def load_project_instructions(workspace: str | None, cwd: str = "") -> list[tupl
     if not workspace:
         return []
     root = os.path.realpath(workspace)
-    if not os.path.isdir(root):
+    fs = wsfs.fs_for(workspace)    # 伺服器模式：工作區在資料庫
+    if not fs.isdir(root):
         return []
     rel = (cwd or "").replace("\\", "/").strip("/")
     dirs, parts = [], [p for p in rel.split("/") if p and p not in (".", "..")]
@@ -376,11 +378,10 @@ def load_project_instructions(workspace: str | None, cwd: str = "") -> list[tupl
             if full in seen or not (full == root or full.startswith(root + os.sep)):
                 continue
             seen.add(full)
-            if not os.path.isfile(full):
+            if not fs.isfile(full):
                 continue
             try:
-                with open(full, "rb") as f:
-                    raw = f.read(PROJECT_INSTRUCTION_MAX + 1)
+                raw = fs.read_bytes(full, PROJECT_INSTRUCTION_MAX + 1)
             except OSError:
                 continue
             if b"\x00" in raw[:8000]:

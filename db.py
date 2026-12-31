@@ -46,7 +46,9 @@ def _from_val(c):
     if t == "float":
         return float(c["value"])
     if t == "blob":
-        return base64.b64decode(c.get("base64", ""))
+        # Hrana 伺服器（sqld / Turso）輸出的是不補 = 的 base64（STANDARD_NO_PAD），這裡補齊再解碼
+        b = c.get("base64") or ""
+        return base64.b64decode(b + "=" * (-len(b) % 4))
     return c.get("value")
 
 
@@ -413,7 +415,8 @@ class DB:
     # ---------- 基礎 ----------
     def init(self):
         cur = self._conn.cursor()
-        for stmt in [s.strip() for s in SCHEMA.split(";") if s.strip()]:
+        import wsfs   # 工作區檔案表（files / file_chunks，見 wsfs.py）
+        for stmt in [s.strip() for s in (SCHEMA + ";" + wsfs.SCHEMA).split(";") if s.strip()]:
             cur.execute(stmt)
         # 舊資料庫升級：補欄位（已存在會報錯，忽略即可）
         for stmt in ("ALTER TABLE agents ADD COLUMN enabled_tools TEXT",

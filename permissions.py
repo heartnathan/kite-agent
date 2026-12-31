@@ -389,8 +389,10 @@ def builtin_risk(name: str, args: dict, workspace: str | None = None,
         if workspace:
             try:
                 import tools as _tools
+                import wsfs as _wsfs
                 full = _tools.resolve_path(workspace, cwd, p)
-                if os.path.isdir(full) and not os.path.islink(full):
+                _fs = _wsfs.fs_for(workspace)
+                if _fs.isdir(full) and not _fs.islink(full):
                     return "delete_file:dir", "Deletes a folder"
             except Exception:  # noqa: BLE001
                 pass

@@ -42,10 +42,13 @@ from html.parser import HTMLParser
 import httpx
 
 import netguard
+import wsfs
 from runctl import Cancelled, CancelToken
 
 DATA_DIR = os.environ.get("DATA_DIR", "./data")
 WORKSPACE = os.path.join(os.path.abspath(DATA_DIR), "agent_workspace")
+# 改版前的磁碟工作區位置（伺服器模式改存資料庫後，只在啟動時用來一次性匯入舊檔案，見 web.py）
+LEGACY_WORKSPACE = WORKSPACE
 
 
 def _env_int(name: str, default: int) -> int:
@@ -83,8 +86,9 @@ def _legacy_migration_enabled() -> bool:
 def _pick_name(parent: str, new: str, old: str, given: str) -> str:
     """Which of new / old a path component should use inside parent.
     Both exist: keep what was given. Only old exists: old. Otherwise: new."""
-    ne = os.path.lexists(os.path.join(parent, new))
-    oe = os.path.lexists(os.path.join(parent, old))
+    fs = wsfs.fs_for(parent)
+    ne = fs.lexists(os.path.join(parent, new))
+    oe = fs.lexists(os.path.join(parent, old))
     if ne and oe:
         return given
     return old if oe else new
@@ -155,6 +159,8 @@ def migrate_legacy_layout(ws: str) -> list[str]:
 
 def ensure_workspace(path: str | None = None):
     path = path or WORKSPACE
+    if wsfs.fs_for(path).is_db:
+        return      # 資料庫工作區：根目錄永遠存在；舊資料夾名稱在匯入時就已改好（wsfs.import_disk_workspace）
     os.makedirs(path, exist_ok=True)
     key = os.path.realpath(path)
     if key in _MIGRATED:
@@ -334,6 +340,7 @@ class ToolContext:
         self.hub_ctx = hub_ctx      # collaboration hub: {hub, room_id, member_id, depth}
         self.bg_owner = bg_owner or ""   # owner of background shells (one top-level run; shared with subagents)
         self.mcp_skill_loader = None     # callable(name, file) -> dict for skills served by MCP servers (source "mcp")
+        self.cache_mirror = None         # wsfs.CacheMirror while a real-process tool runs on a database workspace
 
     def for_call(self, call_id: str) -> "ToolContext":
         c = ToolContext.__new__(ToolContext)
@@ -430,7 +437,7 @@ def not_found(ctx: "ToolContext | None", ws: str, rel: str, full: str, what: str
                 p = safe_path(ws, t)
             except PermissionError:
                 continue
-            if p != full and os.path.exists(p):
+            if p != full and wsfs.fs_for(ws).exists(p):
                 cands.append("/" + _rel(ws, p))
     if cands:
         msg += "Found a path with the same name: " + ", ".join(cands) + " — did you mean that?"
@@ -462,17 +469,23 @@ def conversation_dir(ws: str, session_id: str, title: str = "") -> str:
     ensure_workspace(ws)
     conv = canonical_rel(ws, CONV_DIR)
     base = safe_path(ws, conv)
-    os.makedirs(base, exist_ok=True)
+    fs = wsfs.fs_for(ws)
+    fs.makedirs(base, exist_ok=True)
     try:
-        for n in os.listdir(base):
-            if n.endswith(tag) and os.path.isdir(os.path.join(base, n)) \
-                    and not os.path.islink(os.path.join(base, n)):
-                return f"{conv}/{n}"
+        if fs.is_db:
+            for e in fs.entries(base):
+                if e["name"].endswith(tag) and e["is_dir"]:
+                    return f"{conv}/{e['name']}"
+        else:
+            for n in os.listdir(base):
+                if n.endswith(tag) and os.path.isdir(os.path.join(base, n)) \
+                        and not os.path.islink(os.path.join(base, n)):
+                    return f"{conv}/{n}"
     except OSError:
         pass
     name = clean_folder_name(title, "Untitled chat") + tag
     full = safe_path(ws, f"{conv}/{name}")
-    os.makedirs(full, exist_ok=True)
+    fs.makedirs(full, exist_ok=True)
     return f"{conv}/{name}"
 
 
@@ -480,7 +493,7 @@ def _cwd_abs(ctx: "ToolContext", ws: str) -> str:
     if not ctx.cwd:
         return os.path.realpath(ws)
     full = safe_path(ws, ctx.cwd)
-    os.makedirs(full, exist_ok=True)
+    wsfs.fs_for(ws).makedirs(full, exist_ok=True)
     return full
 
 
@@ -680,14 +693,23 @@ def http_request(ctx: ToolContext, url: str, method: str = "GET",
 
 def list_files(ctx: ToolContext, path: str = ".") -> dict:
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     base = _p(ctx, ws, path)
-    if not os.path.exists(base):
+    if not fs.exists(base):
         return not_found(ctx, ws, path, base, "Path")
-    if os.path.isfile(base):
-        st = os.stat(base)
+    if fs.isfile(base):
+        st = fs.stat(base)
         return {"ok": True, "files": [{"name": os.path.basename(base),
                                        "type": "file", "size": st.st_size}]}
     entries = []
+    if fs.is_db:    # 資料庫：一次查詢取得整層
+        for e in sorted(fs.entries(base), key=lambda e: e["name"]):
+            if e["name"] in HIDDEN_NAMES or e["name"].startswith(".kite_save_"):
+                continue
+            entries.append({"name": e["name"], "type": "dir" if e["is_dir"] else "file",
+                            "size": None if e["is_dir"] else e["size"]})
+        return {"ok": True, "path": _disp(ctx, ws, base), "files": entries[:500],
+                "truncated": len(entries) > 500}
     for name in sorted(os.listdir(base)):
         if name in HIDDEN_NAMES or name.startswith(".kite_save_"):
             continue
@@ -702,16 +724,16 @@ def list_files(ctx: ToolContext, path: str = ".") -> dict:
 def read_file(ctx: ToolContext, path: str, start_line: int = 1,
               max_lines: int = 400) -> dict:
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     full = _p(ctx, ws, path)
-    if not os.path.isfile(full):
-        if os.path.isdir(full):
+    if not fs.isfile(full):
+        if fs.isdir(full):
             return {"ok": False, "error": f"{path} is a folder, not a file (use list_files to see its contents)"}
         return not_found(ctx, ws, path, full)
-    size = os.path.getsize(full)
+    size = fs.getsize(full)
     if size > MAX_FILE_BYTES * 5:
         return {"ok": False, "error": f"File is too large ({size} bytes)"}
-    with open(full, "rb") as f:
-        raw = f.read()
+    raw = fs.read_bytes(full)
     if b"\x00" in raw[:8000]:
         hint = "; use read_document for document files" if _ext_of(full) in DOC_EXTS else ""
         return {"ok": False, "error": "This is a binary file and cannot be read as text" + hint,
@@ -731,33 +753,45 @@ def read_file(ctx: ToolContext, path: str, start_line: int = 1,
 
 def write_file(ctx: ToolContext, path: str, content: str, append: bool = False) -> dict:
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     full = _p(ctx, ws, path)
-    if full == os.path.realpath(ws) or os.path.isdir(full):
+    if full == os.path.realpath(ws) or fs.isdir(full):
         return {"ok": False, "error": "Specify a file name (this is a folder)"}
-    if is_root_file_target(ws, full) and not os.path.isfile(full):
+    if is_root_file_target(ws, full) and not fs.isfile(full):
         return root_file_error(ctx, full)
     content = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
     if len(content.encode("utf-8")) > MAX_FILE_BYTES:
         return {"ok": False, "error": "Content is too large (>2MB)"}
-    os.makedirs(os.path.dirname(full), exist_ok=True)
-    with open(full, "a" if append else "w", encoding="utf-8") as f:
-        n = f.write(content)
+    fs.makedirs(os.path.dirname(full), exist_ok=True)
+    if fs.is_db:
+        data = content.encode("utf-8")
+        if append and fs.isfile(full):
+            data = fs.read_bytes(full) + data
+        fs.write_bytes(full, data)
+        n = len(content)
+    else:
+        with open(full, "a" if append else "w", encoding="utf-8") as f:
+            n = f.write(content)
     rel = _rel(ws, full)
     return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "chars_written": n,
             "mode": "append" if append else "write", "download_url": ctx.file_url(rel)}
 
 
 def _read_text_for_edit(full: str) -> str:
-    if os.path.getsize(full) > MAX_FILE_BYTES * 5:
+    fs = wsfs.fs_for(full)
+    if fs.getsize(full) > MAX_FILE_BYTES * 5:
         raise ValueError("File is too large to edit")
-    with open(full, "rb") as f:
-        raw = f.read()
+    raw = fs.read_bytes(full)
     if b"\x00" in raw[:8000]:
         raise ValueError("This is a binary file and cannot be edited as text")
     return raw.decode("utf-8", "replace")
 
 
 def _atomic_write(full: str, text: str):
+    fs = wsfs.fs_for(full)
+    if fs.is_db:     # 資料庫寫入本身就是整檔替換（新 blob 寫完才切換）
+        fs.write_bytes(full, text.encode("utf-8"))
+        return
     d = os.path.dirname(full)
     tmp = os.path.join(d, f".kite_save_{os.urandom(4).hex()}")
     try:
@@ -788,8 +822,9 @@ def edit_file(ctx: ToolContext, path: str, old_string: str, new_string: str,
               replace_all: bool = False) -> dict:
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
-    if not os.path.isfile(full):
-        if os.path.isdir(full):
+    fs = wsfs.fs_for(ws)
+    if not fs.isfile(full):
+        if fs.isdir(full):
             return {"ok": False, "error": f"{path} is a folder, not a file (use list_files to see its contents)"}
         return not_found(ctx, ws, path, full)
     try:
@@ -809,8 +844,9 @@ def multi_edit(ctx: ToolContext, path: str, edits: list) -> dict:
     """Apply several replacements at once (in order; written only if all succeed)."""
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
-    if not os.path.isfile(full):
-        if os.path.isdir(full):
+    fs = wsfs.fs_for(ws)
+    if not fs.isfile(full):
+        if fs.isdir(full):
             return {"ok": False, "error": f"{path} is a folder, not a file (use list_files to see its contents)"}
         return not_found(ctx, ws, path, full)
     if not isinstance(edits, list) or not edits:
@@ -841,8 +877,9 @@ def insert_lines(ctx: ToolContext, path: str, line: int, text: str) -> dict:
     """Insert text before line `line` (line=0 or beyond the last line = append at the end)."""
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
-    if not os.path.isfile(full):
-        if os.path.isdir(full):
+    fs = wsfs.fs_for(ws)
+    if not fs.isfile(full):
+        if fs.isdir(full):
             return {"ok": False, "error": f"{path} is a folder, not a file (use list_files to see its contents)"}
         return not_found(ctx, ws, path, full)
     try:
@@ -877,32 +914,34 @@ def delete_file(ctx: ToolContext, path: str, recursive: bool = False) -> dict:
         return {"ok": False, "error": "Cannot delete the whole workspace"}
     if ctx.cwd and full == safe_path(ws, ctx.cwd):
         return {"ok": False, "error": "Cannot delete the current conversation folder itself (you can delete the files in it)"}
-    if not os.path.lexists(full):
+    fs = wsfs.fs_for(ws)
+    if not fs.lexists(full):
         return not_found(ctx, ws, path, full, "Path")
-    if os.path.isdir(full) and not os.path.islink(full):
-        if not recursive and os.listdir(full):
+    if fs.isdir(full) and not fs.islink(full):
+        if not recursive and fs.listdir(full):
             return {"ok": False, "error": "The folder is not empty; set recursive=true to delete it"}
-        shutil.rmtree(full)
+        fs.rmtree(full)
     else:
-        os.remove(full)
+        fs.remove(full)
     return {"ok": True, "deleted": _disp(ctx, ws, full)}
 
 
 def _check_dest(ctx, ws, src, dst, overwrite):
     root = os.path.realpath(ws)
+    fs = wsfs.fs_for(ws)
     if src == root or dst == root:
         return None, {"ok": False, "error": "Invalid path"}
-    if not os.path.exists(src):
+    if not fs.exists(src):
         return None, {"ok": False, "error": "Source does not exist"}
-    if os.path.isdir(dst):
+    if fs.isdir(dst):
         dst = os.path.join(dst, os.path.basename(src))
-    if dst == src or (os.path.isdir(src) and dst.startswith(src + os.sep)):
+    if dst == src or (fs.isdir(src) and dst.startswith(src + os.sep)):
         return None, {"ok": False, "error": "The destination cannot be the source itself or a subfolder of it"}
-    if not os.path.isdir(src) and is_root_file_target(ws, dst):
+    if not fs.isdir(src) and is_root_file_target(ws, dst):
         return None, root_file_error(ctx, dst)
-    if os.path.isdir(dst) and not os.path.islink(dst):
+    if fs.isdir(dst) and not fs.islink(dst):
         return None, {"ok": False, "error": "A folder with the same name already exists at the destination (folders are never overwritten; rename or delete it first)"}
-    if os.path.lexists(dst) and not overwrite:
+    if fs.lexists(dst) and not overwrite:
         return None, {"ok": False, "error": "The destination already exists; set overwrite=true to overwrite it"}
     return dst, None
 
@@ -910,16 +949,20 @@ def _check_dest(ctx, ws, src, dst, overwrite):
 def move_file(ctx: ToolContext, source: str, destination: str,
               overwrite: bool = False) -> dict:
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     src, dst = _p(ctx, ws, source), _p(ctx, ws, destination)
-    if not os.path.exists(src):
+    if not fs.exists(src):
         return not_found(ctx, ws, source, src, "Source")
     dst, err = _check_dest(ctx, ws, src, dst, overwrite)
     if err:
         return err
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.move(src, dst)
+    fs.makedirs(os.path.dirname(dst), exist_ok=True)
+    if fs.is_db:
+        fs.move(src, dst)
+    else:
+        shutil.move(src, dst)
     out = {"ok": True, "from": _disp(ctx, ws, src), "to": _disp(ctx, ws, dst), "ws_path": _rel(ws, dst)}
-    if os.path.isfile(dst):
+    if fs.isfile(dst):
         out["download_url"] = ctx.file_url(_rel(ws, dst))
     return out
 
@@ -928,14 +971,28 @@ def copy_file(ctx: ToolContext, source: str, destination: str,
               overwrite: bool = False) -> dict:
     """Copy a file or folder (symlinks inside folders are copied as links, so nothing outside the workspace is pulled in)."""
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     src, dst = _p(ctx, ws, source), _p(ctx, ws, destination)
-    if not os.path.exists(src):
+    if not fs.exists(src):
         return not_found(ctx, ws, source, src, "Source")
     dst, err = _check_dest(ctx, ws, src, dst, overwrite)
     if err:
         return err
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if os.path.isdir(src):
+    fs.makedirs(os.path.dirname(dst), exist_ok=True)
+    if fs.is_db:
+        if fs.isdir(src):
+            n = 0
+
+            def _count(k):
+                nonlocal n
+                ctx.cancel.raise_if()
+                n += k
+                if n > 20000:
+                    raise ValueError("Too many files (>20000)")
+            fs.copytree(src, dst, ignore_names=HIDDEN_NAMES, on_names=_count)
+        else:
+            fs.copy2(src, dst)
+    elif os.path.isdir(src):
         n = 0
 
         def _ignore(d, names):
@@ -950,7 +1007,7 @@ def copy_file(ctx: ToolContext, source: str, destination: str,
         shutil.copy2(src, dst)
     rel = _rel(ws, dst)
     out = {"ok": True, "from": _disp(ctx, ws, src), "to": _disp(ctx, ws, dst), "ws_path": rel}
-    if os.path.isfile(dst):
+    if fs.isfile(dst):
         out["download_url"] = ctx.file_url(rel)
     return out
 
@@ -960,10 +1017,11 @@ def make_dir(ctx: ToolContext, path: str) -> dict:
     full = _p(ctx, ws, path)
     if full == os.path.realpath(ws):
         return {"ok": False, "error": "Specify a folder name"}
-    if os.path.exists(full) and not os.path.isdir(full):
+    fs = wsfs.fs_for(ws)
+    if fs.exists(full) and not fs.isdir(full):
         return {"ok": False, "error": "A file with the same name already exists"}
-    existed = os.path.isdir(full)
-    os.makedirs(full, exist_ok=True)
+    existed = fs.isdir(full)
+    fs.makedirs(full, exist_ok=True)
     return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
             "created": not existed}
 
@@ -977,22 +1035,27 @@ def file_info(ctx: ToolContext, path: str = ".") -> dict:
     import hashlib
     import mimetypes
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     full = _p(ctx, ws, path)
-    if not os.path.lexists(full):
+    if not fs.lexists(full):
         return not_found(ctx, ws, path, full, "Path")
-    st = os.stat(full)
+    st = fs.stat(full)
     out = {"ok": True, "path": _disp(ctx, ws, full), "ws_path": _rel(ws, full),
            "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))}
-    if os.path.isdir(full):
+    if fs.isdir(full):
         files = dirs = total = 0
-        for dp, dns, fns in os.walk(full):
+        sizes = {r["path"]: r["size"] for r in fs.rows_under(full) if not r["is_dir"]} if fs.is_db else None
+        for dp, dns, fns in fs.walk(full):
             ctx.cancel.raise_if()
             dns[:] = [d for d in dns if d not in HIDDEN_NAMES]
             dirs += len(dns)
             for fn in fns:
                 files += 1
                 try:
-                    total += os.path.getsize(os.path.join(dp, fn))
+                    if sizes is not None:
+                        total += int(sizes.get(fs.rel(os.path.join(dp, fn))) or 0)
+                    else:
+                        total += os.path.getsize(os.path.join(dp, fn))
                 except OSError:
                     pass
             if files > 100000:
@@ -1005,9 +1068,10 @@ def file_info(ctx: ToolContext, path: str = ".") -> dict:
     if st.st_size <= 50 * 1024 * 1024:
         h = hashlib.sha256()
         is_text, lines, last = True, 0, b""
-        with open(full, "rb") as f:
+        with (open(full, "rb") if not fs.is_db else _NullCtx()) as f:
             first = True
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            src = fs.iter_bytes(full) if fs.is_db else iter(lambda: f.read(1024 * 1024), b"")
+            for chunk in src:
                 ctx.cancel.raise_if()
                 h.update(chunk)
                 if first and b"\x00" in chunk[:8000]:
@@ -1023,8 +1087,16 @@ def file_info(ctx: ToolContext, path: str = ".") -> dict:
     return out
 
 
+class _NullCtx:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *a):
+        return False
+
+
 def _walk(ws: str, base: str):
-    for dp, dns, fns in os.walk(base):
+    for dp, dns, fns in wsfs.fs_for(ws).walk(base):
         dns[:] = [d for d in dns if d not in (".git", "node_modules", "__pycache__", ".kite_tmp", ".venv")]
         for fn in fns:
             yield os.path.join(dp, fn)
@@ -1034,7 +1106,7 @@ def glob_files(ctx: ToolContext, pattern: str, path: str = ".",
                max_results: int = 200) -> dict:
     ws = _ws(ctx)
     base = _p(ctx, ws, path)
-    if not os.path.exists(base):
+    if not wsfs.fs_for(ws).exists(base):
         return not_found(ctx, ws, path, base, "Path")
     max_results = max(1, min(int(max_results or 200), 2000))
     pat = pattern or "*"
@@ -1052,25 +1124,25 @@ def glob_files(ctx: ToolContext, pattern: str, path: str = ".",
 def grep_files(ctx: ToolContext, pattern: str, path: str = ".", glob: str = "",
                ignore_case: bool = False, max_results: int = 100) -> dict:
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     base = _p(ctx, ws, path)
-    if not os.path.exists(base):
+    if not fs.exists(base):
         return not_found(ctx, ws, path, base, "Path")
     try:
         rx = re.compile(pattern, re.I if ignore_case else 0)
     except re.error as exc:
         return {"ok": False, "error": f"Invalid regular expression: {exc}"}
     max_results = max(1, min(int(max_results or 100), 1000))
-    files = [base] if os.path.isfile(base) else _walk(ws, base)
+    files = [base] if fs.isfile(base) else _walk(ws, base)
     hits = []
     for full in files:
         ctx.cancel.raise_if()
         if glob and not fnmatch.fnmatch(os.path.basename(full), glob):
             continue
         try:
-            if os.path.getsize(full) > MAX_FILE_BYTES * 5:
+            if fs.getsize(full) > MAX_FILE_BYTES * 5:
                 continue
-            with open(full, "rb") as f:
-                raw = f.read()
+            raw = fs.read_bytes(full)
         except OSError:
             continue
         if b"\x00" in raw[:4000]:
@@ -1101,6 +1173,7 @@ def collect_zip_entries(ws: str, sources: list[str], skip: set[str] | None = Non
     Folders keep their structure (with the folder name as the top level); symlinks pointing outside the workspace are always skipped;
     paths in skip (e.g. the output file itself) are skipped. Raises ValueError past the count or size limits."""
     root = os.path.realpath(ws)
+    fs = wsfs.fs_for(ws)
     skip = {os.path.realpath(p) for p in (skip or set())}
     entries: list[tuple[str, str]] = []
     dir_entries: list[str] = []
@@ -1115,14 +1188,14 @@ def collect_zip_entries(ws: str, sources: list[str], skip: set[str] | None = Non
         nonlocal total
         if cancel is not None:
             cancel.raise_if()
-        if os.path.realpath(full) in skip or not inside(full) or not os.path.isfile(full):
+        if os.path.realpath(full) in skip or not inside(full) or not fs.isfile(full):
             return
         base, n = arc, 2
         while arc in used:
             stem, ext = os.path.splitext(base)
             arc, n = f"{stem} ({n}){ext}", n + 1
         used.add(arc)
-        total += os.path.getsize(full)
+        total += fs.getsize(full)
         if len(entries) + 1 > ZIP_MAX_FILES:
             raise ValueError(f"More than {ZIP_MAX_FILES} files (KITE_ZIP_MAX_FILES)")
         if total > ZIP_MAX_BYTES:
@@ -1131,11 +1204,11 @@ def collect_zip_entries(ws: str, sources: list[str], skip: set[str] | None = Non
 
     for src in sources:
         name = os.path.basename(src.rstrip(os.sep)) or "workspace"
-        if os.path.isdir(src):
+        if fs.isdir(src):
             top = name if os.path.realpath(src) != root else ""
-            for dp, dns, fns in os.walk(src):
+            for dp, dns, fns in fs.walk(src):
                 dns[:] = sorted(d for d in dns if d not in _ZIP_SKIP_DIRS and not _zip_skip_name(d)
-                                and not (os.path.islink(os.path.join(dp, d))))
+                                and not (fs.islink(os.path.join(dp, d))))
                 relp = os.path.relpath(dp, src).replace(os.sep, "/")
                 prefix = "/".join(x for x in (top, "" if relp == "." else relp) if x)
                 if prefix and not fns and not dns:
@@ -1149,8 +1222,9 @@ def collect_zip_entries(ws: str, sources: list[str], skip: set[str] | None = Non
     return entries, dir_entries, total
 
 
-def write_zip(target, entries, dir_entries=(), cancel=None):
-    """Write a zip (target may be a path or a writable file object). File names are always UTF-8."""
+def write_zip(target, entries, dir_entries=(), cancel=None, fs=None):
+    """Write a zip (target may be a path or a writable file object). File names are always UTF-8.
+    fs = the workspace backend the entries live in (wsfs.DBFS: contents are read from the database)."""
     import zipfile
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for d in dir_entries:
@@ -1158,7 +1232,20 @@ def write_zip(target, entries, dir_entries=(), cancel=None):
         for full, arc in entries:
             if cancel is not None:
                 cancel.raise_if()
-            z.write(full, arc)
+            if fs is not None and fs.is_db:
+                st = fs.stat(full)
+                info = zipfile.ZipInfo(arc, date_time=time.localtime(st.st_mtime)[:6])
+                info.external_attr = (st.st_mode & 0xFFFF) << 16
+                info.file_size = st.st_size
+                info.compress_type = z.compression
+                info._compresslevel = z.compresslevel    # 同 ZipFile.write 的壓縮等級
+                with z.open(info, "w", force_zip64=st.st_size > 2 ** 31) as w:
+                    for chunk in fs.iter_bytes(full):
+                        if cancel is not None:
+                            cancel.raise_if()
+                        w.write(chunk)
+            else:
+                z.write(full, arc)
 
 
 def zip_files(ctx: ToolContext, paths, output: str = "", overwrite: bool = False) -> dict:
@@ -1169,21 +1256,22 @@ def zip_files(ctx: ToolContext, paths, output: str = "", overwrite: bool = False
         paths = [paths]
     if not isinstance(paths, list) or not paths:
         return {"ok": False, "error": "paths must be a non-empty array, e.g. [\"/projects/website\"] or [\"report.md\", \"images\"]"}
+    fs = wsfs.fs_for(ws)
     sources = []
     for p in paths:
         full = _p(ctx, ws, str(p))
-        if not os.path.exists(full):
+        if not fs.exists(full):
             return not_found(ctx, ws, str(p), full, "Path to pack")
         sources.append(full)
     # output location: default = the current conversation folder; without one, next to the first source
     if len(sources) == 1:
         nm = os.path.basename(sources[0].rstrip(os.sep)) if sources[0] != root else "workspace"
-        default_name = (os.path.splitext(nm)[0] if os.path.isfile(sources[0]) else nm) + ".zip"
+        default_name = (os.path.splitext(nm)[0] if fs.isfile(sources[0]) else nm) + ".zip"
     else:
         default_name = "archive.zip"
     if output:
         out = _p(ctx, ws, str(output))
-        if os.path.isdir(out):
+        if fs.isdir(out):
             out = os.path.join(out, default_name)
         elif not out.lower().endswith(".zip"):
             out += ".zip"
@@ -1195,9 +1283,9 @@ def zip_files(ctx: ToolContext, paths, output: str = "", overwrite: bool = False
         return {"ok": False, "error": "Specify an output file name"}
     if is_root_file_target(ws, out):
         return root_file_error(ctx, out)
-    if os.path.isdir(out):
+    if fs.isdir(out):
         return {"ok": False, "error": f"The output location is a folder: {_disp(ctx, ws, out)}"}
-    if os.path.lexists(out) and not overwrite:
+    if fs.lexists(out) and not overwrite:
         return {"ok": False, "error": f"Output file already exists: {_disp(ctx, ws, out)}; set overwrite=true to overwrite it, or choose another output name"}
     try:
         entries, dirs, total = collect_zip_entries(ws, sources, skip={out}, cancel=ctx.cancel)
@@ -1205,17 +1293,27 @@ def zip_files(ctx: ToolContext, paths, output: str = "", overwrite: bool = False
         return {"ok": False, "error": str(exc)}
     if not entries and not dirs:
         return {"ok": False, "error": "Nothing to pack (the sources are empty, or contain only skipped temp files / links outside the workspace)"}
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    tmp = os.path.join(os.path.dirname(out), f".kite_save_{os.urandom(4).hex()}")
-    try:
-        write_zip(tmp, entries, dirs, cancel=ctx.cancel)
-        os.replace(tmp, out)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    fs.makedirs(os.path.dirname(out), exist_ok=True)
+    if fs.is_db:   # 在記憶體中打包，直接存進資料庫
+        import io
+        buf = io.BytesIO()
+        write_zip(buf, entries, dirs, cancel=ctx.cancel, fs=fs)
+        try:
+            fs.write_bytes(out, buf.getbuffer())
+        except wsfs.FileTooLarge as exc:
+            return {"ok": False, "error": str(exc.strerror)}
+        del buf
+    else:
+        tmp = os.path.join(os.path.dirname(out), f".kite_save_{os.urandom(4).hex()}")
+        try:
+            write_zip(tmp, entries, dirs, cancel=ctx.cancel)
+            os.replace(tmp, out)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
     rel = _rel(ws, out)
     return {"ok": True, "path": _disp(ctx, ws, out), "ws_path": rel, "files": len(entries),
-            "folders_only": len(dirs), "original_bytes": total, "zip_bytes": os.path.getsize(out),
+            "folders_only": len(dirs), "original_bytes": total, "zip_bytes": fs.getsize(out),
             "sample": [a for _, a in entries[:20]], "download_url": ctx.file_url(rel)}
 
 
@@ -1241,9 +1339,10 @@ def unzip_file(ctx: ToolContext, path: str, destination: str = "", overwrite: bo
     import stat as _stat
     import zipfile
     ws = _ws(ctx)
+    fs = wsfs.fs_for(ws)
     root = os.path.realpath(ws)
     src = _p(ctx, ws, path)
-    if not os.path.isfile(src):
+    if not fs.isfile(src):
         return not_found(ctx, ws, path, src, "Archive")
     if destination:
         dest = _p(ctx, ws, str(destination))
@@ -1252,10 +1351,14 @@ def unzip_file(ctx: ToolContext, path: str, destination: str = "", overwrite: bo
         dest = safe_path(ws, _rel(ws, dest))
     if dest == root:
         return {"ok": False, "error": f"Cannot extract directly into the workspace root (the root may only contain folders); specify a folder, e.g. /{PROJ_DIR}/<name>"}
-    if os.path.exists(dest) and not os.path.isdir(dest):
+    if fs.exists(dest) and not fs.isdir(dest):
         return {"ok": False, "error": f"The destination is a file: {_disp(ctx, ws, dest)}"}
     try:
-        z = zipfile.ZipFile(src)
+        if fs.is_db:
+            import io
+            z = zipfile.ZipFile(io.BytesIO(fs.read_bytes(src)))
+        else:
+            z = zipfile.ZipFile(src)
     except (zipfile.BadZipFile, OSError) as exc:
         return {"ok": False, "error": f"Not a valid zip file: {exc}"}
     plan, skipped, total = [], [], 0
@@ -1287,7 +1390,11 @@ def unzip_file(ctx: ToolContext, path: str, destination: str = "", overwrite: bo
                 if total > ZIP_MAX_BYTES:
                     return {"ok": False, "error": f"Total extracted size exceeds {ZIP_MAX_BYTES // 1024 // 1024}MB (KITE_ZIP_MAX_MB)"}
             plan.append((info, target, is_dir))
-        conflicts = [t for _, t, d in plan if not d and os.path.lexists(t)]
+        if fs.is_db:
+            _have = {r["path"] for r in fs.rows_under(root)} if plan else set()
+            conflicts = [t for _, t, d in plan if not d and fs.rel(t) in _have]
+        else:
+            conflicts = [t for _, t, d in plan if not d and os.path.lexists(t)]
         if conflicts and not overwrite:
             return {"ok": False, "error": f"{len(conflicts)} files with the same name already exist at the destination (e.g. {_disp(ctx, ws, conflicts[0])}); "
                                           "set overwrite=true to overwrite them, or choose another destination"}
@@ -1295,13 +1402,36 @@ def unzip_file(ctx: ToolContext, path: str, destination: str = "", overwrite: bo
         for info, target, is_dir in plan:
             ctx.cancel.raise_if()
             if is_dir:
-                if os.path.exists(target) and not os.path.isdir(target):
+                if fs.exists(target) and not fs.isdir(target):
                     return {"ok": False, "error": f"A folder has the same name as an existing file: {_disp(ctx, ws, target)}"}
-                os.makedirs(target, exist_ok=True)
+                fs.makedirs(target, exist_ok=True)
                 continue
-            if os.path.isdir(target):
+            if fs.isdir(target):
                 return {"ok": False, "error": f"A file has the same name as an existing folder: {_disp(ctx, ws, target)}"}
-            os.makedirs(os.path.dirname(target), exist_ok=True)
+            try:
+                fs.makedirs(os.path.dirname(target), exist_ok=True)
+            except OSError as exc:
+                if not fs.is_db:
+                    raise
+                return {"ok": False, "error": f"Extraction aborted: {exc}", "extracted_files": count}
+            if fs.is_db:
+                def _member(info=info):
+                    nonlocal written
+                    with z.open(info) as fi:
+                        while True:
+                            chunk = fi.read(1024 * 256)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > ZIP_MAX_BYTES:    # zip bomb lying about sizes in its headers
+                                raise ValueError(f"Total extracted size exceeds {ZIP_MAX_BYTES // 1024 // 1024}MB (KITE_ZIP_MAX_MB)")
+                            yield chunk
+                try:
+                    fs.write_chunks(target, _member())
+                    count += 1
+                except (ValueError, zipfile.BadZipFile, RuntimeError, wsfs.FileTooLarge) as exc:
+                    return {"ok": False, "error": f"Extraction aborted: {exc}", "extracted_files": count}
+                continue
             if os.path.islink(target):
                 os.remove(target)
             tmp = os.path.join(os.path.dirname(target), f".kite_save_{os.urandom(4).hex()}")
@@ -1503,18 +1633,18 @@ def extract_document_text(data: bytes, ext: str) -> str:
 def read_document(ctx: ToolContext, path: str, max_chars: int = 20000, start_char: int = 0) -> dict:
     ws = _ws(ctx)
     full = _p(ctx, ws, path)
-    if not os.path.isfile(full):
-        if os.path.isdir(full):
+    fs = wsfs.fs_for(ws)
+    if not fs.isfile(full):
+        if fs.isdir(full):
             return {"ok": False, "error": f"{path} is a folder, not a file (use list_files to see its contents)"}
         return not_found(ctx, ws, path, full)
     ext = _ext_of(full)
     if ext not in DOC_EXTS:
         return {"ok": False, "error": f"read_document only supports {', '.join(sorted(DOC_EXTS))}; use read_file for plain text files"}
-    size = os.path.getsize(full)
+    size = fs.getsize(full)
     if size > DOWNLOAD_MAX_BYTES:
         return {"ok": False, "error": f"File is too large ({size} bytes)"}
-    with open(full, "rb") as f:
-        data = f.read()
+    data = fs.read_bytes(full)     # 在記憶體中擷取（PDF 用 pypdf 或 pdftotext 的 stdin，不落地）
     try:
         text = extract_document_text(data, ext)
     except ValueError as exc:
@@ -1541,16 +1671,19 @@ def download_file(ctx: ToolContext, url: str, path: str = "", overwrite: bool = 
     name = os.path.basename(unquote(urlparse(str(url or "")).path).replace("\\", "/"))
     name = clean_folder_name(name, "download", 120) if name not in (".", "..") else "download"
     target = path or name
+    fs = wsfs.fs_for(ws)
     full = _p(ctx, ws, target)
-    if os.path.isdir(full):
+    if fs.isdir(full):
         full = safe_path(ws, _rel(ws, os.path.join(full, name)))
     if full == os.path.realpath(ws):
         return {"ok": False, "error": "Specify a file name"}
     if is_root_file_target(ws, full):
         return root_file_error(ctx, full)
-    if os.path.exists(full) and not overwrite:
+    if fs.exists(full) and not overwrite:
         return {"ok": False, "error": f"File already exists: {_disp(ctx, ws, full)}; set overwrite=true to overwrite it"}
-    os.makedirs(os.path.dirname(full), exist_ok=True)
+    fs.makedirs(os.path.dirname(full), exist_ok=True)
+    if fs.is_db:
+        return _download_to_db(ctx, ws, fs, url, full)
     tmp = os.path.join(os.path.dirname(full), f".kite_save_{os.urandom(4).hex()}")
     state = {"n": 0, "over": False}
     fh = open(tmp, "wb")
@@ -1579,6 +1712,37 @@ def download_file(ctx: ToolContext, url: str, path: str = "", overwrite: bool = 
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+    rel = _rel(ws, full)
+    return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "size": state["n"],
+            "url": final, "content_type": r.headers.get("content-type", ""),
+            "download_url": ctx.file_url(rel)}
+
+
+def _download_to_db(ctx: ToolContext, ws: str, fs, url: str, full: str) -> dict:
+    """download_file 的資料庫版：在記憶體中收（上限 DOWNLOAD_MAX_BYTES），成功才寫進資料庫。"""
+    state = {"n": 0, "over": False}
+    parts: list[bytes] = []
+
+    def sink(chunk: bytes) -> bool:
+        state["n"] += len(chunk)
+        if state["n"] > DOWNLOAD_MAX_BYTES:
+            state["over"] = True
+            return False
+        parts.append(chunk)
+        return True
+    try:
+        r, _, final = _guarded_request("GET", url, ctx, sink=sink, timeout=120.0)
+        if state["over"]:
+            return {"ok": False, "error": f"The file exceeds the download limit of {DOWNLOAD_MAX_BYTES // 1024 // 1024}MB; aborted"}
+        if r.status_code >= 400:
+            return {"ok": False, "status": r.status_code, "error": f"HTTP {r.status_code}, not saved"}
+        fs.write_chunks(full, parts)
+    except netguard.BlockedURL as exc:
+        return {"ok": False, "error": f"URL blocked: {exc}"}
+    except (httpx.HTTPError, ValueError) as exc:
+        return {"ok": False, "error": f"Download failed: {exc}"}
+    except wsfs.FileTooLarge as exc:
+        return {"ok": False, "error": str(exc.strerror)}
     rel = _rel(ws, full)
     return {"ok": True, "path": _disp(ctx, ws, full), "ws_path": rel, "size": state["n"],
             "url": final, "content_type": r.headers.get("content-type", ""),
@@ -1888,6 +2052,16 @@ def _bg_start(ctx: ToolContext, command: str, timeout=None) -> dict:
     sh = _BgShell(sid, owner, os.path.realpath(ws), command, p, timeout)
     with _BG_LOCK:
         _BG[sid] = sh
+    mirror = getattr(ctx, "cache_mirror", None)
+    if mirror is not None:
+        # 資料庫工作區：背景程式結束（或被 kill_shell / 執行結束時停止）後，把它產生的檔案寫回資料庫
+        def _sync_on_exit():
+            p.wait()
+            try:
+                mirror.push()
+            except Exception as exc:  # noqa: BLE001
+                print(f"Background shell {sid}: could not save its files to the database: {exc}")
+        threading.Thread(target=_sync_on_exit, daemon=True).start()
     return {"ok": True, "shell_id": sid, "status": "running", "pid": p.pid,
             "message": "Started in the background. Use shell_output(shell_id) to read its output and "
                        "kill_shell(shell_id) to stop it. Background shells are stopped when this run ends."}
@@ -2351,6 +2525,11 @@ def catalog_info(disabled: dict[str, str]) -> list[dict]:
             for n, t in TOOL_INDEX.items()]
 
 
+# Tools that start real processes: with a database workspace they run in a temporary mirror of it
+# (wsfs.CacheMirror) that is synced from the database before the call and back right after it.
+REAL_FS_TOOLS = {"run_shell", "run_python", "shell_output", "kill_shell"}
+
+
 def run_tool(name: str, arguments: dict, ctx: ToolContext | None = None) -> str:
     """Run a built-in tool; always returns a JSON string."""
     ctx = ctx or ToolContext()
@@ -2361,6 +2540,38 @@ def run_tool(name: str, arguments: dict, ctx: ToolContext | None = None) -> str:
     if "_raw" in args and len(args) == 1:
         return json.dumps({"ok": False, "error": "Tool arguments are not valid JSON; please retry"},
                           ensure_ascii=False)
+    fs = wsfs.fs_for(ctx.workspace) if ctx.workspace else wsfs.DISK
+    if fs.is_db and name in REAL_FS_TOOLS:
+        return clip_json(_run_in_mirror(fs, t, ctx, args))
+    return clip_json(_call_tool(t, ctx, args))
+
+
+def _run_in_mirror(fs, t, ctx: ToolContext, args: dict) -> dict:
+    mirror = fs.mirror()
+    try:
+        mirror.pull()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"Could not prepare the temporary workspace for this command: {type(exc).__name__}: {exc}"}
+    c = ctx.for_call(ctx.call_id)
+    c.workspace = os.path.abspath(mirror.root)
+    c.cache_mirror = mirror
+    result = None
+    try:
+        result = _call_tool(t, c, args)
+    finally:
+        try:
+            sync = mirror.push()
+        except Exception as exc:  # noqa: BLE001
+            sync = {"error": f"{type(exc).__name__}: {exc}"}
+        if isinstance(result, dict):
+            if sync.get("error"):
+                result["files_not_saved"] = "Could not save the files this command changed to the database: " + sync["error"]
+            elif sync.get("skipped"):
+                result["files_not_saved"] = sync["skipped"][:20]
+    return result
+
+
+def _call_tool(t, ctx: ToolContext, args: dict) -> dict:
     try:
         result = t["impl"](ctx, **args)
     except Cancelled:
@@ -2371,7 +2582,7 @@ def run_tool(name: str, arguments: dict, ctx: ToolContext | None = None) -> str:
         result = {"ok": False, "error": f"Invalid arguments: {exc}"}
     except Exception as exc:  # noqa: BLE001
         result = {"ok": False, "error": f"Tool execution failed: {type(exc).__name__}: {exc}"}
-    return clip_json(result)
+    return result
 
 
 def _shrink(obj, n: int):

@@ -5378,6 +5378,13 @@ async function handleEvent(ev, ctx) {
     if ("model_selected" in ev) showModel(ev.model_provider_id, ev.model_selected);
     if (ev.model) $("#chatMeta").textContent = t("run.model", { model: ev.model });
     if (ev.workspace_dir && ctx.sid) { state.convDirs = state.convDirs || {}; state.convDirs[ctx.sid] = ev.workspace_dir; }
+    // 伺服器模式：標題在請求一開始就存好了，馬上刷新側欄與標題（不等整輪結束）
+    if (state.mode === "server" && ctx.sid && !state.sessions.some((x) => x.id === ctx.sid && x.title)) {
+      loadSessions().then(() => {
+        const s = state.sessions.find((x) => x.id === ctx.sid);
+        if (s && s.title && state.currentSessionId === ctx.sid) $("#chatTitle").textContent = s.title;
+      }).catch(() => {});
+    }
     return;
   }
   await S.onEvent(ev, ctx.sid);

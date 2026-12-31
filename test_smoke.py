@@ -2635,8 +2635,11 @@ check("工具卡片有 zip 標籤", all(x in open(os.path.join(ROOT, "static", "
 
 # 伺服器模式：資料夾下載為 ZIP
 _sws = web.workspace_for(None)
-os.makedirs(os.path.join(_sws, "projects", "下載測試", "子資料夾"), exist_ok=True)
-open(os.path.join(_sws, "projects", "下載測試", "子資料夾", "檔案.txt"), "w", encoding="utf-8").write("內容")
+# 伺服器模式的工作區存在資料庫（wsfs.DBFS），不在磁碟：測試直接透過同一個後端放檔案
+_SFS = web.wsfs.fs_for(_sws)
+check("伺服器模式：工作區存在資料庫，不在磁碟", _SFS.is_db and not os.path.exists(_sws), _sws)
+_SFS.makedirs(os.path.join(_sws, "projects", "下載測試", "子資料夾"), exist_ok=True)
+_SFS.write_bytes(os.path.join(_sws, "projects", "下載測試", "子資料夾", "檔案.txt"), "內容".encode("utf-8"))
 _rz = c.get("/api/files/projects/下載測試?zip=1")
 _zn = zipfile.ZipFile(io.BytesIO(_rz.content)).namelist() if _rz.status_code == 200 else []
 check("伺服器模式：資料夾下載為 ZIP", _rz.status_code == 200 and _zn == ["下載測試/子資料夾/檔案.txt"]
@@ -2843,7 +2846,7 @@ check("projects: create (name normalized, folder under the projects folder)", _r
       and _pj.get("id", "").startswith("pj_") and _pj.get("folder") == f"{web.tools_mod.PROJ_DIR}/Kite Docs", _r.text)
 _pid = _pj.get("id", "")
 _kdir = os.path.join(web.WORKSPACE, web.tools_mod.PROJ_DIR, "Kite Docs", web.PROJECT_KNOWLEDGE_DIR)
-check("projects: knowledge folder created in the workspace", os.path.isdir(_kdir), _kdir)
+check("projects: knowledge folder created in the workspace", _SFS.isdir(_kdir), _kdir)
 check("projects: blank name 400, too long 422", c.post("/api/projects", json={"name": "   "}).status_code == 400
       and c.post("/api/projects", json={"name": "x" * 101}).status_code == 422)
 _lst = c.get("/api/projects").json()
@@ -2854,7 +2857,7 @@ check("projects: patch keeps other fields", _r.status_code == 200 and _r.json()[
 check("projects: unknown / malformed id 404", c.get("/api/projects/pj_000000000000").status_code == 404
       and c.get("/api/projects/..%2F..%2Fetc").status_code == 404 and c.patch("/api/projects/nope", json={"name": "a"}).status_code == 404)
 # same-name folder adoption (extends the existing projects-folder concept)
-os.makedirs(os.path.join(web.WORKSPACE, web.tools_mod.PROJ_DIR, "Existing"), exist_ok=True)
+_SFS.makedirs(os.path.join(web.WORKSPACE, web.tools_mod.PROJ_DIR, "Existing"), exist_ok=True)
 _r2 = c.post("/api/projects", json={"name": "Existing"}).json()["project"]
 _r3 = c.post("/api/projects", json={"name": "Existing"}).json()["project"]
 check("projects: adopts an existing folder; a second project with that name gets its own",
@@ -2868,8 +2871,8 @@ _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("bin.dat", b"\x00\x
 check("project files: binary rejected 415", _r.status_code == 415, _r.text)
 _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("../../evil.md", b"x", "text/plain"))])
 check("project files: traversal in upload name stays inside the knowledge folder", _r.status_code == 201
-      and _r.json()["files"][0]["name"] == "evil.md" and os.path.isfile(os.path.join(_kdir, "evil.md"))
-      and not os.path.exists(os.path.join(web.WORKSPACE, "evil.md")), _r.text)
+      and _r.json()["files"][0]["name"] == "evil.md" and _SFS.isfile(os.path.join(_kdir, "evil.md"))
+      and not _SFS.exists(os.path.join(web.WORKSPACE, "evil.md")), _r.text)
 check("project files: hidden / empty names rejected", c.post(f"/api/projects/{_pid}/files", files=[("files", (".env", b"x", "text/plain"))]).status_code == 400)
 _old_fmax, _old_tmax, _old_nmax = web.PROJECT_FILE_MAX, web.PROJECT_TOTAL_MAX, web.PROJECT_MAX_FILES
 try:
@@ -2890,7 +2893,7 @@ try:
     check("project files: file-count cap 413", _r.status_code == 413, _r.text)
     _r = c.post(f"/api/projects/{_pid}/files", files=[("files", ("ok.txt", b"replaced", "text/plain"))])
     check("project files: re-upload replaces (does not count twice)", _r.status_code == 201
-          and open(os.path.join(_kdir, "ok.txt"), encoding="utf-8").read() == "replaced", _r.text)
+          and _SFS.read_bytes(os.path.join(_kdir, "ok.txt")).decode("utf-8") == "replaced", _r.text)
 finally:
     web.PROJECT_FILE_MAX, web.PROJECT_TOTAL_MAX, web.PROJECT_MAX_FILES = _old_fmax, _old_tmax, _old_nmax
 # symlink + traversal on read / delete
@@ -2993,7 +2996,7 @@ check("stream: plan event reaches the UI", any(e["type"] == "plan" and e.get("pl
 # delete project: chats stay, files stay on disk
 _r = c.delete(f"/api/projects/{_pid}")
 check("projects: delete detaches chats, keeps files", _r.status_code == 200 and web.db.get_session(_psid) is not None
-      and not web.db.get_session(_psid)["project_id"] and os.path.isfile(os.path.join(_kdir, "notes.md"))
+      and not web.db.get_session(_psid)["project_id"] and _SFS.isfile(os.path.join(_kdir, "notes.md"))
       and c.get(f"/api/projects/{_pid}").status_code == 404, _r.text)
 check("projects: delete unknown 404", c.delete(f"/api/projects/{_pid}").status_code == 404)
 _r = c.post(f"/api/projects/{_r2['id']}/files", files=[("files", ("d.txt", b"x", "text/plain"))])

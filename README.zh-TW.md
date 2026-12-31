@@ -21,7 +21,7 @@
 | 啟用方式 | 設定 `DATABASE_URL`（Turso）+ `TURSO_AUTH_TOKEN`，或 `KITE_LOCAL_DB=1`（本機 SQLite，v2.5） | `DATABASE_URL` 留空 |
 | 資料存在哪 | Turso 資料庫（換機器、換瀏覽器都在） | 只存在瀏覽器 IndexedDB，伺服器**不保存任何使用者資料** |
 | `KITE_PASSWORD` | **必填**（沒設就拒絕啟動） | 可選 |
-| 檔案 / shell / python 工具 | 可用（共用工作區 `DATA_DIR/agent_workspace`） | 有密碼才可用，每個瀏覽器一個獨立暫存工作區（24 小時未使用自動清除）；沒密碼時自動停用 |
+| 檔案 / shell / python 工具 | 可用（共用工作區存在資料庫；`run_shell` / `run_python` 在暫存副本執行，每次呼叫後同步回資料庫） | 有密碼才可用，每個瀏覽器一個獨立暫存工作區（24 小時未使用自動清除）；沒密碼時自動停用 |
 | 備份 | 資料庫本身 | 「⚙️ 設定 → 資料」匯出 / 匯入 JSON（含 API 金鑰，請妥善保管） |
 
 瀏覽器模式下，每次對話前端會把需要的資料（供應商 base_url / api_key / 模型、agent 設定、對話歷史、Skills、MCP 設定、記憶、待辦）一起送到 `/api/chat`，伺服器只在記憶體中使用，不寫入任何資料庫，也不記錄金鑰。agent 產生的新訊息、待辦、記憶變更會以 SSE 事件送回瀏覽器保存。
@@ -405,7 +405,9 @@ python test_smoke.py
 | `KITE_SSE_KEEPALIVE_SEC` | `15` | SSE 閒置時送 keepalive 註解的間隔（秒）；代理閒置逾時很短時可調小 |
 | `KITE_ORPHAN_APPROVAL_SEC` | `600` | 卡在等待核准、且這麼多秒沒有任何用戶端連著 → 視為拒絕並停止 |
 | `KITE_CANCEL_ON_DISCONNECT` | 空 | `1` = 舊行為：最後一個 SSE 連線中斷就停止執行（不建議，會讓續傳失效） |
-| `DATA_DIR` | `./data` | 伺服器模式工作區、`data/skills` 資料夾（`KITE_LOCAL_DB=1` 時資料庫也在這裡：`local.db`） |
+| `DATA_DIR` | `./data` | `data/skills` 資料夾（啟動時匯入資料庫，可不存在）；`KITE_LOCAL_DB=1` 時資料庫 `local.db` 也在這裡。伺服器模式的工作區檔案存在資料庫；舊版留在磁碟的 `DATA_DIR/agent_workspace` 會在資料庫還沒有檔案時匯入一次 |
+| `KITE_CACHE_DIR` | 系統暫存目錄 + `/kite-cache` | 伺服器模式：只給 `run_shell` / `run_python` 用的工作區暫存副本（第一次用到才建立，隨時可刪） |
+| `KITE_DB_FILE_MAX_MB` | `200` | 伺服器模式：存進資料庫的單一檔案大小上限（以 1 MiB 為一塊存放） |
 | `KITE_LOCAL_DB` | 空 | `1` = 不用 Turso，用本機 SQLite 的伺服器模式（需設 `KITE_PASSWORD`、掛載持久磁碟） |
 | `KITE_HUB_TOKEN` | 空 | 協作互連密鑰：其他實例 / A2A / 實例層級 MCP 用 `Bearer` 呼叫本實例；空 = 不接受 |
 | `KITE_HUB_NAME` | `Kite` | 本實例在協作中的顯示名稱 |

@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -31,7 +32,8 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 import db as db_mod
@@ -44,6 +46,7 @@ import netguard
 import permissions as perm_mod
 import skills as skills_mod
 import tools as tools_mod
+import wsfs
 import agent as agent_mod
 from agent import Store, _auto_title, db_history, resolve_default, run_agent, server_run_kwargs
 from runctl import RUNS, ApprovalGate, CancelToken, RunLog
@@ -176,6 +179,14 @@ def api_logout():
 db = db_mod.DB() if MODE == "server" else None
 DISABLED = tools_mod.server_disabled_tools(MODE, HAS_PASSWORD)
 
+# 伺服器模式：所有工作區檔案都存在資料庫（wsfs.DBFS，files / file_chunks 資料表），不使用伺服器硬碟；
+# 只有 run_shell / run_python 這類子行程會在暫存目錄（KITE_CACHE_DIR）用一份同步過的鏡像，隨時可刪。
+WS_FS = None
+if MODE == "server":
+    WS_FS = wsfs.DBFS(db)
+    wsfs.register(WS_FS)
+    WORKSPACE = tools_mod.WORKSPACE = WS_FS.root
+
 # 資料夾 skills：DATA_DIR/skills 與專案內 skills/
 FOLDER_SKILLS: list[dict] = []
 _seen = set()
@@ -209,10 +220,37 @@ def _seed_preset_agents():
     db.set_setting(db_mod.SETTING_PRESETS_SEEDED, json.dumps(sorted(seeded)))
 
 
+SETTING_WS_IMPORTED = "workspace_imported_from_disk"
+
+
+def _import_legacy_workspace():
+    """一次性遷移：舊版把工作區放在磁碟（DATA_DIR/agent_workspace）。資料庫的 files 表還是空的、
+    而且舊資料夾裡有東西時，整個匯入資料庫（只讀舊資料夾，不改它；順便套用 2.8 的舊資料夾名稱遷移）。"""
+    src = tools_mod.LEGACY_WORKSPACE
+    try:
+        if not os.path.isdir(src) or not os.listdir(src):
+            return
+    except OSError:
+        return
+    if db.get_setting(SETTING_WS_IMPORTED) or WS_FS.file_count():
+        return
+    res = wsfs.import_disk_workspace(WS_FS, src, tools_mod.LEGACY_ROOT_DIRS
+                                     if tools_mod._legacy_migration_enabled() else {},
+                                     tools_mod.LEGACY_SUBDIRS if tools_mod._legacy_migration_enabled() else {})
+    db.set_setting(SETTING_WS_IMPORTED, json.dumps({"from": src, "files": res["files"], "dirs": res["dirs"],
+                                                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    print(f"Workspace: imported {res['files']} files and {res['dirs']} folders from {src} into the database"
+          + (f" (renamed {res['renamed']})" if res["renamed"] else "")
+          + (f"; {len(res['skipped'])} skipped" if res["skipped"] else ""))
+
+
 if MODE == "server":
-    tools_mod.ensure_workspace()
     _ensure_builtin_agent()
     _seed_preset_agents()
+    try:
+        _import_legacy_workspace()
+    except Exception as _exc:  # noqa: BLE001
+        print(f"Workspace: importing the old on-disk workspace failed: {type(_exc).__name__}: {_exc}")
     # 啟動時把資料夾 skills 匯入資料庫（同名已存在則不覆蓋）
     for _sk in FOLDER_SKILLS:
         if not db.get_skill(_sk["name"]):
@@ -986,6 +1024,7 @@ def _project_kdir(p: dict, create: bool = False) -> tuple[str | None, str]:
     if not folder:
         return None, ""
     rel = f"{folder}/{PROJECT_KNOWLEDGE_DIR}"
+    fs = wsfs.fs_for(WORKSPACE)
     try:
         tools_mod.ensure_workspace()
         full = tools_mod.safe_path(WORKSPACE, rel)
@@ -993,16 +1032,24 @@ def _project_kdir(p: dict, create: bool = False) -> tuple[str | None, str]:
         return None, rel
     if create:
         try:
-            os.makedirs(full, exist_ok=True)
+            fs.makedirs(full, exist_ok=True)
         except OSError:
             return None, rel
-    return (full if os.path.isdir(full) else None), rel
+    return (full if fs.isdir(full) else None), rel
 
 
 def _project_files(p: dict) -> list[dict]:
     full, rel = _project_kdir(p)
     out = []
     if not full:
+        return out
+    fs = wsfs.fs_for(WORKSPACE)
+    if fs.is_db:     # 資料庫：一次查詢（資料庫裡沒有符號連結）
+        for e in sorted(fs.entries(full), key=lambda e: e["name"].lower()):
+            if e["name"].startswith(".") or e["is_dir"]:
+                continue
+            out.append({"name": e["name"], "size": e["size"], "mtime": e["mtime"], "path": f"{rel}/{e['name']}",
+                        "inline": e["size"] <= PROJECT_INLINE_FILE})
         return out
     try:
         names = sorted(os.listdir(full), key=str.lower)
@@ -1096,8 +1143,8 @@ def server_project_context(project: dict | None) -> str:
         item = {"name": f["name"], "path": f["path"], "size": f["size"]}
         if f["size"] <= PROJECT_INLINE_FILE:
             try:
-                with open(os.path.join(WORKSPACE, f["path"]), "rb") as fh:
-                    item["text"] = fh.read(PROJECT_INLINE_FILE + 1).decode("utf-8", "ignore")
+                item["text"] = wsfs.fs_for(WORKSPACE).read_bytes(
+                    os.path.join(WORKSPACE, f["path"]), PROJECT_INLINE_FILE + 1).decode("utf-8", "ignore")
             except OSError:
                 pass
         files.append(item)
@@ -1210,7 +1257,8 @@ def _project_file_path(p: dict, name: str) -> str:
         raise HTTPException(404, "File not found")
     fp = os.path.join(full, n)
     real = os.path.realpath(fp)
-    if os.path.islink(fp) or os.path.dirname(real) != os.path.realpath(full) or not os.path.isfile(real):
+    fs = wsfs.fs_for(WORKSPACE)
+    if fs.islink(fp) or os.path.dirname(real) != os.path.realpath(full) or not fs.isfile(real):
         raise HTTPException(404, "File not found")
     return real
 
@@ -1218,10 +1266,10 @@ def _project_file_path(p: dict, name: str) -> str:
 @app.post("/api/projects/{pid}/files", status_code=201)
 async def upload_project_files(pid: str, files: list[UploadFile] = File(...)):
     p = _project_or_404(pid)
-    full, rel = _project_kdir(p, create=True)
+    full, rel = await run_in_threadpool(_project_kdir, p, True)
     if not full:
         raise HTTPException(500, "Project folder is not available")
-    existing = {f["name"]: f["size"] for f in _project_files(p)}
+    existing = {f["name"]: f["size"] for f in await run_in_threadpool(_project_files, p)}
     added, errors = [], []
     for f in files:
         name = clean_project_file_name(f.filename or "")
@@ -1250,13 +1298,20 @@ async def upload_project_files(pid: str, files: list[UploadFile] = File(...)):
             errors.append({"name": name, "status": 413, "error": f"Project storage is full (limit {PROJECT_TOTAL_MAX // 1024 // 1024} MB per project)"})
             continue
         target = os.path.join(full, store_name)
-        if os.path.islink(target) or os.path.isdir(target):
-            errors.append({"name": name, "status": 409, "error": f"{store_name} cannot be replaced"})
-            continue
-        tmp = os.path.join(full, f".kite_save_{uuid.uuid4().hex[:8]}")
-        with open(tmp, "wb") as out:
-            out.write(data)
-        os.replace(tmp, target)
+        fs = wsfs.fs_for(WORKSPACE)
+        if fs.is_db:
+            if await run_in_threadpool(fs.isdir, target):
+                errors.append({"name": name, "status": 409, "error": f"{store_name} cannot be replaced"})
+                continue
+            await run_in_threadpool(fs.write_bytes, target, data)
+        else:
+            if os.path.islink(target) or os.path.isdir(target):
+                errors.append({"name": name, "status": 409, "error": f"{store_name} cannot be replaced"})
+                continue
+            tmp = os.path.join(full, f".kite_save_{uuid.uuid4().hex[:8]}")
+            with open(tmp, "wb") as out:
+                out.write(data)
+            os.replace(tmp, target)
         existing[store_name] = len(data)
         added.append({"name": store_name, "size": len(data), "path": f"{rel}/{store_name}",
                       "inline": len(data) <= PROJECT_INLINE_FILE})
@@ -1269,15 +1324,15 @@ async def upload_project_files(pid: str, files: list[UploadFile] = File(...)):
 @app.get("/api/projects/{pid}/files/{name}")
 def read_project_file(pid: str, name: str):
     fp = _project_file_path(_project_or_404(pid), name)
-    with open(fp, "rb") as fh:
-        raw = fh.read(PROJECT_FILE_MAX + 1)
-    return {"name": name, "size": os.path.getsize(fp), "content": raw[:PROJECT_FILE_MAX].decode("utf-8", "ignore")}
+    fs = wsfs.fs_for(WORKSPACE)
+    raw = fs.read_bytes(fp, PROJECT_FILE_MAX + 1)
+    return {"name": name, "size": fs.getsize(fp), "content": raw[:PROJECT_FILE_MAX].decode("utf-8", "ignore")}
 
 
 @app.delete("/api/projects/{pid}/files/{name}")
 def delete_project_file(pid: str, name: str):
     p = _project_or_404(pid)
-    os.remove(_project_file_path(p, name))
+    wsfs.fs_for(WORKSPACE).remove(_project_file_path(p, name))
     need_db().touch_project(pid)
     return {"ok": True, "project": _project_out(need_db().get_project(pid))}
 
@@ -1423,6 +1478,8 @@ def chat(body: ChatIn):
         if pmode != stored["mode"]:
             d.set_session_permission(sid, mode=pmode)
         provider, model, msel = _server_model(d, body, sid)
+        # 第一個請求就命名對話（不等整輪跑完；跑到一半斷線或出錯也有標題）
+        _auto_title(d, sid, body.message)
         conv_dir = _conv_dir(WORKSPACE, sid, session.get("title") or body.message)
         if provider:
             try:
@@ -1438,7 +1495,6 @@ def chat(body: ChatIn):
                                    approval_gate=gate, provider=provider, model=model,
                                    workspace_cwd=conv_dir)
             run_agent(user_message=body.message, **kw)
-            _auto_title(d, sid, body.message)
             d.touch_session(sid)
             if project:
                 d.touch_project(project["id"])
@@ -2133,7 +2189,38 @@ def _entry(root: str, full: str, client_id: str | None) -> dict | None:
             "mtime": st.st_mtime, "url": file_url_for(client_id)(rel)}
 
 
+def _db_list_dir(fs, root: str, full: str, client_id: str | None) -> tuple[list, list]:
+    """_list_dir 的資料庫版：一次查這一層、一次查每個子資料夾的項目數。"""
+    rel0 = fs.rel(full)
+    kids = [e for e in fs.children(full) if not _hidden(posixpath.basename(e["path"]))]
+    counts: dict[str, int] = {}
+    subdirs = [e["path"] for e in kids if e["is_dir"]]
+    skip = tuple(sorted(_LIST_SKIP))
+    for i in range(0, len(subdirs), 200):
+        part = subdirs[i:i + 200]
+        for r in fs.db.query(
+                "SELECT parent, COUNT(*) AS n FROM files WHERE parent IN (%s) "
+                "AND substr(path, length(parent) + 2) NOT IN (%s) "
+                "AND substr(path, length(parent) + 2) NOT LIKE '.kite!_save!_%%' ESCAPE '!' GROUP BY parent"
+                % (",".join("?" * len(part)), ",".join("?" * len(skip))), (*part, *skip)):
+            counts[r["parent"]] = int(r["n"])
+    dirs, files = [], []
+    for e in kids:
+        rel = e["path"]
+        name = posixpath.basename(rel)
+        if e["is_dir"]:
+            dirs.append({"name": name, "path": rel, "type": "dir", "mtime": float(e["mtime"] or 0),
+                         "items": counts.get(rel, 0)})
+        else:
+            files.append({"name": name, "path": rel, "type": "file", "size": int(e["size"] or 0),
+                          "mtime": float(e["mtime"] or 0), "url": file_url_for(client_id)(rel)})
+    return dirs, files
+
+
 def _list_dir(root: str, full: str, client_id: str | None) -> tuple[list, list]:
+    fs = wsfs.fs_for(root)
+    if fs.is_db:
+        return _db_list_dir(fs, root, full, client_id)
     dirs, files = [], []
     for name in os.listdir(full):
         if _hidden(name):
@@ -2154,6 +2241,7 @@ def list_ws_files(client_id: str | None = None, dir: str | None = None):
     不帶 dir：相容舊版，回傳全部檔案的扁平清單 files。"""
     ws = workspace_for(client_id)
     root = os.path.realpath(ws)
+    fs = wsfs.fs_for(ws)
     if dir is not None:
         try:
             full = tools_mod.safe_path(ws, dir)
@@ -2161,8 +2249,8 @@ def list_ws_files(client_id: str | None = None, dir: str | None = None):
             raise HTTPException(403, "Path is outside the workspace")
         if full == root:
             for n in tools_mod.ROOT_DIRS:
-                os.makedirs(os.path.join(root, n), exist_ok=True)
-        if not os.path.isdir(full):
+                fs.makedirs(os.path.join(root, n), exist_ok=True)
+        if not fs.isdir(full):
             raise HTTPException(404, "Folder not found")
         dirs, files = _list_dir(root, full, client_id)
         rel = "" if full == root else os.path.relpath(full, root).replace(os.sep, "/")
@@ -2178,6 +2266,17 @@ def list_ws_files(client_id: str | None = None, dir: str | None = None):
         files.sort(key=lambda e: e["name"])
         return {"dir": rel, "dirs": dirs, "files": files[:2000], "truncated": len(files) > 2000}
     out = []
+    if fs.is_db:
+        for r in fs.rows_under(root):
+            parts = r["path"].split("/")
+            if r["is_dir"] or _hidden(parts[-1]) or any(x in _LIST_SKIP for x in parts[:-1]):
+                continue
+            out.append({"path": r["path"], "size": int(r["size"] or 0), "mtime": float(r["mtime"] or 0),
+                        "url": file_url_for(client_id)(r["path"])})
+            if len(out) >= 1000:
+                break
+        out.sort(key=lambda x: x["path"])
+        return {"files": out}
     for dp, dns, fns in os.walk(root):
         dns[:] = [d for d in dns if d not in _LIST_SKIP]
         for fn in fns:
@@ -2217,6 +2316,8 @@ async def upload_files(files: list[UploadFile] = File(...), dir: str | None = Fo
     """上傳。給 session_id → 存到該對話的資料夾（dir 則是對話資料夾內的子資料夾）；
     否則存到 dir（預設 uploads/）。工作區根目錄不能直接放檔案。"""
     ws = workspace_for(client_id)
+    if wsfs.fs_for(ws).is_db:
+        return await run_in_threadpool(_upload_files_db, ws, files, dir, client_id, session_id, session_title)
     root = os.path.realpath(ws)
     base = ""
     if session_id:
@@ -2258,6 +2359,65 @@ async def upload_files(files: list[UploadFile] = File(...), dir: str | None = Fo
     return {"files": saved, "dir": os.path.relpath(target_dir, root).replace(os.sep, "/")}
 
 
+class _UploadTooLarge(Exception):
+    pass
+
+
+def _upload_files_db(ws, files, dir, client_id, session_id, session_title):
+    """upload_files 的資料庫版（同步，在執行緒池裡跑）：每個檔案邊讀邊寫進資料庫，超過上限就整個丟掉。"""
+    fs = wsfs.fs_for(ws)
+    root = os.path.realpath(ws)
+    base = ""
+    if session_id:
+        if not _SID_RE.match(session_id):
+            raise HTTPException(400, "Invalid session_id format")
+        base = tools_mod.conversation_dir(ws, session_id, _session_title(session_id, session_title))
+    sub = (dir if dir is not None else ("" if base else "uploads")).replace("\\", "/").strip("/")
+    target_dir_rel = "/".join(x for x in (base, sub) if x)
+    try:
+        target_dir = tools_mod.safe_path(ws, target_dir_rel or ".")
+    except PermissionError as exc:
+        raise HTTPException(400, str(exc))
+    if target_dir == root:
+        raise HTTPException(400, ROOT_FILE_MSG)
+    saved = []
+    for f in files:
+        name = os.path.basename((f.filename or "").replace("\\", "/")) or f"file_{uuid.uuid4().hex[:6]}"
+        try:
+            target = tools_mod.safe_path(ws, os.path.join(target_dir_rel, name))
+        except PermissionError as exc:
+            raise HTTPException(400, str(exc))
+        if tools_mod.is_root_file_target(ws, target):
+            raise HTTPException(400, ROOT_FILE_MSG)
+        try:
+            fs.makedirs(os.path.dirname(target), exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(409, f"Cannot create the folder: {exc.strerror or exc}")
+        if fs.isdir(target):
+            raise HTTPException(409, "A folder with that name already exists")
+        state = {"n": 0}
+
+        def chunks(fh=f.file):
+            fh.seek(0)
+            while True:
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                state["n"] += len(chunk)
+                if state["n"] > UPLOAD_MAX_BYTES:
+                    raise _UploadTooLarge()
+                yield chunk
+        try:
+            fs.write_chunks(target, chunks())
+        except _UploadTooLarge:
+            raise HTTPException(413, f"File too large (limit {UPLOAD_MAX_BYTES // 1024 // 1024}MB)")
+        except wsfs.FileTooLarge as exc:
+            raise HTTPException(413, exc.strerror)
+        rel = os.path.relpath(target, root).replace(os.sep, "/")
+        saved.append({"path": rel, "size": state["n"], "url": file_url_for(client_id)(rel)})
+    return {"files": saved, "dir": os.path.relpath(target_dir, root).replace(os.sep, "/")}
+
+
 class MkdirIn(BaseModel):
     path: str = Field(..., min_length=1, max_length=1000)
     client_id: str | None = None
@@ -2273,10 +2433,16 @@ def make_ws_dir(body: MkdirIn, client_id: str | None = None):
     root = os.path.realpath(ws)
     if full == root:
         raise HTTPException(400, "Please specify a folder name")
-    if os.path.exists(full) and not os.path.isdir(full):
+    fs = wsfs.fs_for(ws)
+    if fs.exists(full) and not fs.isdir(full):
         raise HTTPException(409, "A file with that name already exists")
-    existed = os.path.isdir(full)
-    os.makedirs(full, exist_ok=True)
+    existed = fs.isdir(full)
+    try:
+        fs.makedirs(full, exist_ok=True)
+    except (FileExistsError, NotADirectoryError):
+        if not fs.is_db:
+            raise
+        raise HTTPException(409, "A file with that name already exists")
     return {"ok": True, "path": os.path.relpath(full, root).replace(os.sep, "/"), "created": not existed}
 
 
@@ -2363,11 +2529,12 @@ def _ws_file(path: str, client_id: str | None, must_exist: bool = True,
     root = os.path.realpath(ws)
     if full == root:
         raise HTTPException(400, "Please specify a file name")
-    if allow_dir and os.path.isdir(full):
+    fs = wsfs.fs_for(ws)
+    if allow_dir and fs.isdir(full):
         return root, full
-    if must_exist and not os.path.isfile(full):
+    if must_exist and not fs.isfile(full):
         raise HTTPException(404, "File not found")
-    if os.path.isdir(full):
+    if fs.isdir(full):
         raise HTTPException(400, "This is a folder")
     return root, full
 
@@ -2392,7 +2559,8 @@ def _decode_text(raw: bytes, complete: bool) -> str | None:
 
 
 def _file_view(root: str, full: str, client_id: str | None) -> dict:
-    st = os.stat(full)
+    fs = wsfs.fs_for(root)
+    st = fs.stat(full)
     rel = os.path.relpath(full, root).replace(os.sep, "/")
     ext = _ext(full)
     kind = _EXT_KIND.get(ext, "text")
@@ -2405,8 +2573,7 @@ def _file_view(root: str, full: str, client_id: str | None) -> dict:
            "limits": {"preview_max_bytes": PREVIEW_MAX_BYTES, "edit_max_bytes": EDIT_MAX_BYTES}}
     if kind in ("image", "pdf", "audio", "video", "binary"):
         return out
-    with open(full, "rb") as f:
-        raw = f.read(PREVIEW_MAX_BYTES + 1)
+    raw = fs.read_bytes(full, PREVIEW_MAX_BYTES + 1)
     complete = len(raw) <= PREVIEW_MAX_BYTES
     raw = raw[:PREVIEW_MAX_BYTES]
     text = _decode_text(raw, complete)
@@ -2432,6 +2599,16 @@ def _zip_download(root: str, full: str) -> FileResponse:
         entries, dirs, _total = tools_mod.collect_zip_entries(root, [full])
     except ValueError as exc:
         raise HTTPException(413, str(exc))
+    fs = wsfs.fs_for(root)
+    if fs.is_db:     # 資料庫：在記憶體中打包，不落地
+        import io
+        buf = io.BytesIO()
+        tools_mod.write_zip(buf, entries, dirs, fs=fs)
+        base = os.path.basename(full.rstrip(os.sep)) or "workspace"
+        name = (os.path.splitext(base)[0] if fs.isfile(full) else base) + ".zip"
+        return Response(buf.getvalue(), media_type="application/zip",
+                        headers={**_SAFE_HEADERS, "Content-Security-Policy": _SANDBOX_CSP, "Cache-Control": "no-store",
+                                 "content-disposition": _content_disposition("attachment", name)})
     fd, tmp = tempfile.mkstemp(prefix="kite_zip_", suffix=".zip")
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -2450,6 +2627,31 @@ def _zip_download(root: str, full: str) -> FileResponse:
                         background=BackgroundTask(lambda: os.path.exists(tmp) and os.remove(tmp)))
 
 
+def _content_disposition(kind: str, filename: str) -> str:
+    """與 Starlette FileResponse 相同的 content-disposition 寫法。"""
+    q = quote(filename)
+    return f"{kind}; filename*=utf-8''{q}" if q != filename else f'{kind}; filename="{filename}"'
+
+
+def _ws_file_response(full: str, filename: str, media_type: str | None = None,
+                      disposition: str = "attachment", headers: dict | None = None):
+    """工作區檔案回應：磁碟用 FileResponse；資料庫逐塊串流（標頭與 FileResponse 相同，但不支援 Range）。"""
+    fs = wsfs.fs_for(WORKSPACE if MODE == "server" else None)
+    if not fs.is_db:
+        return FileResponse(full, media_type=media_type, filename=filename,
+                            content_disposition_type=disposition, headers=headers)
+    import mimetypes
+    from email.utils import formatdate
+    st = fs.stat(full)
+    h = dict(headers or {})
+    h.setdefault("content-disposition", _content_disposition(disposition, filename))
+    h["content-length"] = str(st.st_size)
+    h["last-modified"] = formatdate(st.st_mtime, usegmt=True)
+    h["etag"] = '"' + hashlib.md5(f"{st.st_mtime}-{st.st_size}".encode(), usedforsecurity=False).hexdigest() + '"'
+    mt = media_type or mimetypes.guess_type(filename)[0] or "text/plain"
+    return StreamingResponse(fs.iter_bytes(full), media_type=mt, headers=h)
+
+
 @app.get("/api/files/{path:path}")
 def download_file(path: str, client_id: str | None = None, inline: int = 0, view: int = 0,
                   zip: int = 0):  # noqa: A002
@@ -2457,7 +2659,7 @@ def download_file(path: str, client_id: str | None = None, inline: int = 0, view
     ?zip=1：把資料夾（或檔案）打包成 .zip 下載（上限 KITE_ZIP_MAX_MB）。"""
     if zip:
         root, full = _ws_file(path, client_id, allow_dir=True)
-        if not os.path.exists(full):
+        if not wsfs.fs_for(root).exists(full):
             raise HTTPException(404, "Folder not found")
         return _zip_download(root, full)
     root, full = _ws_file(path, client_id)
@@ -2471,17 +2673,14 @@ def download_file(path: str, client_id: str | None = None, inline: int = 0, view
         if mime:
             if ext != "pdf":   # Chrome 的內建 PDF 檢視器在 sandbox 下會拒絕顯示
                 headers["Content-Security-Policy"] = _SANDBOX_CSP
-            return FileResponse(full, media_type=mime, filename=name,
-                                content_disposition_type="inline", headers=headers)
-        with open(full, "rb") as f:
-            head = f.read(8192)
+            return _ws_file_response(full, name, media_type=mime, disposition="inline", headers=headers)
+        head = wsfs.fs_for(root).read_bytes(full, 8192)
         if _EXT_KIND.get(ext) != "binary" and _decode_text(head, False) is not None:
             headers["Content-Security-Policy"] = _SANDBOX_CSP
-            return FileResponse(full, media_type="text/plain; charset=utf-8", filename=name,
-                                content_disposition_type="inline", headers=headers)
+            return _ws_file_response(full, name, media_type="text/plain; charset=utf-8", disposition="inline",
+                                     headers=headers)
         # 其他二進位：照樣下載
-    return FileResponse(full, filename=name,
-                        headers={**_SAFE_HEADERS, "Content-Security-Policy": _SANDBOX_CSP})
+    return _ws_file_response(full, name, headers={**_SAFE_HEADERS, "Content-Security-Policy": _SANDBOX_CSP})
 
 
 class FileSaveIn(BaseModel):
@@ -2509,40 +2708,47 @@ def save_ws_file(path: str, body: FileSaveIn, request: Request, client_id: str |
     if len(data) > EDIT_MAX_BYTES:
         raise HTTPException(413, f"Content too large (online editing limit {EDIT_MAX_BYTES // 1024 // 1024}MB)")
     want = body.etag or (request.headers.get("if-match") or "").strip('"') or None
-    if not os.path.isfile(full) and tools_mod.is_root_file_target(root, full):
+    fs = wsfs.fs_for(root)
+    if not fs.isfile(full) and tools_mod.is_root_file_target(root, full):
         raise HTTPException(400, ROOT_FILE_MSG)
     with _SAVE_LOCK:
-        exists = os.path.isfile(full)
+        exists = fs.isfile(full)
         if exists:
-            if os.path.getsize(full) > EDIT_MAX_BYTES:
+            if fs.getsize(full) > EDIT_MAX_BYTES:
                 raise HTTPException(413, "The file is too large to edit online")
-            with open(full, "rb") as f:
-                cur = f.read()
+            cur = fs.read_bytes(full)
             if _decode_text(cur, True) is None:
                 raise HTTPException(415, "This is not a UTF-8 text file and cannot be edited online")
             cur_etag = _etag_bytes(cur)
             if not body.overwrite and want != cur_etag:
-                st = os.stat(full)
+                st = fs.stat(full)
                 raise HTTPException(409, {
                     "message": "The file was modified elsewhere (by an agent or another tab)" if want else "The file already exists",
                     "etag": cur_etag, "mtime": st.st_mtime, "size": st.st_size})
         elif want and not body.overwrite:
             raise HTTPException(409, {"message": "The file was deleted or renamed", "etag": None})
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".kite_save_", dir=os.path.dirname(full))
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            if exists:
-                shutil.copymode(full, tmp)
-            os.replace(tmp, full)
-        except BaseException:
+        if fs.is_db:
             try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise
-    st = os.stat(full)
+                fs.makedirs(os.path.dirname(full), exist_ok=True)
+            except (FileExistsError, NotADirectoryError):
+                raise HTTPException(409, "A file is in the way of that folder path")
+            fs.write_bytes(full, data)
+        else:
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".kite_save_", dir=os.path.dirname(full))
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                if exists:
+                    shutil.copymode(full, tmp)
+                os.replace(tmp, full)
+            except BaseException:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+    st = fs.stat(full)
     rel = os.path.relpath(full, root).replace(os.sep, "/")
     return {"ok": True, "path": rel, "etag": _etag_bytes(data), "size": st.st_size,
             "mtime": st.st_mtime, "created": not exists, "url": file_url_for(cid)(rel)}
@@ -2553,17 +2759,23 @@ def rename_ws_file(path: str, body: FileRenameIn, client_id: str | None = None):
     """重新命名 / 移動檔案或資料夾（例如把根目錄舊檔移到資料夾）。"""
     cid = body.client_id or client_id
     root, full = _ws_file(path, cid, allow_dir=True)
-    is_dir = os.path.isdir(full)
+    fs = wsfs.fs_for(root)
+    is_dir = fs.isdir(full)
     _, dest = _ws_file(body.to, cid, must_exist=False, allow_dir=True)
     if not is_dir and tools_mod.is_root_file_target(root, dest):
         raise HTTPException(400, ROOT_FILE_MSG)
     if is_dir and (dest == full or dest.startswith(full + os.sep)):
         raise HTTPException(400, "Cannot move a folder into itself")
     with _SAVE_LOCK:
-        if os.path.exists(dest):
+        if fs.exists(dest):
             raise HTTPException(409, "The target name already exists")
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.rename(full, dest)
+        try:
+            fs.makedirs(os.path.dirname(dest), exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            if not fs.is_db:
+                raise
+            raise HTTPException(409, "A file is in the way of that folder path")
+        fs.rename(full, dest)
     rel = os.path.relpath(dest, root).replace(os.sep, "/")
     return {"ok": True, "path": rel, "url": file_url_for(cid)(rel)}
 
@@ -2575,12 +2787,13 @@ def delete_ws_file(path: str, client_id: str | None = None):
         full = tools_mod.safe_path(ws, path)
     except PermissionError:
         raise HTTPException(403, "Path is outside the workspace")
-    if full == os.path.realpath(ws) or not os.path.exists(full):
+    fs = wsfs.fs_for(ws)
+    if full == os.path.realpath(ws) or not fs.exists(full):
         raise HTTPException(404, "File not found")
-    if os.path.isdir(full):
-        shutil.rmtree(full)
+    if fs.isdir(full):
+        fs.rmtree(full)
     else:
-        os.remove(full)
+        fs.remove(full)
     return {"ok": True}
 
 

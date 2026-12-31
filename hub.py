@@ -41,6 +41,7 @@ import agent as agent_mod
 import llm as llm_mod
 import netguard
 import tools as tools_mod
+import wsfs
 from runctl import RUNS, ApprovalGate, Cancelled, CancelToken, RunLog
 
 # ---------------------------------------------------------------- settings
@@ -897,7 +898,7 @@ class Hub:
         tools_mod.ensure_workspace(self.workspace)
         rel = tools_mod.canonical_rel(self.workspace, f"{tools_mod.PROJ_DIR}/{COLLAB_DIR}/{name}·{rid[-8:]}")
         try:
-            os.makedirs(os.path.join(self.workspace, rel), exist_ok=True)
+            wsfs.fs_for(self.workspace).makedirs(os.path.join(self.workspace, rel), exist_ok=True)
         except OSError:
             return ""
         return rel
