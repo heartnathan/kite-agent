@@ -68,6 +68,39 @@ Next to the input box, to the left of the permission mode, is the **model picker
 - Server mode: stored in `sessions.model` / `sessions.model_provider_id` (columns are added automatically to older databases on startup; old chats = follow the default). Browser mode: stored in the chat data in IndexedDB.
 - On send, it is passed to `/api/chat` as `model` (plus `provider_id` in server mode), overriding the agent / global default; **subagents use the same model**. The model actually used appears in `run_started.model`.
 
+## Embeddings, rerank, web search and automatic memory (server mode)
+
+All of this lives in **⚙️ Settings → 🔌 Model providers** and needs server mode (the database). Keys come only from your own provider / search settings (bring your own key); none are built in.
+
+**Model types.** A provider is one entry; its chat, embedding and rerank models are listed together. Each model has a type (`chat` / `embedding` / `rerank`) and a marker for where the type came from:
+
+| Marker | Source | Meaning |
+|---|---|---|
+| ✓ detected | `metadata` | The provider's `/models` response said so. Only fields checked against the vendors' docs are used: Cohere `endpoints` (`chat` / `embed` / `rerank`), OpenRouter `architecture.output_modalities` and `endpoints` (`/api/v1/embeddings`, `/api/v1/rerank`), Jina `output_modalities: ["embeddings"]`, Mistral `capabilities.embedding` / `capabilities.completion_chat` |
+| ✓ tested | `probe` | 🔍 made a tiny test call: `/embeddings`, then `/rerank`, then `/chat/completions`; the first that answers decides |
+| ~ guessed from name | `name` | The id contains `rerank` → rerank, `embed` → embedding (OpenAI's `/models` has no type field, so OpenAI models are always guessed) |
+| ~ unknown, assumed chat | `default` | Nothing known |
+| ✎ set by you | `user` | Changed in the list or added by hand; fetching models again never overwrites it, and 🔍 only reports what it found |
+
+Models the `/models` list does not return can be added by hand with a type (`＋ Add model`). The chat box model menu only shows chat models.
+
+**Calls.** Embeddings use the OpenAI-compatible `POST {base_url}/embeddings` with `{model, input: [...]}` and read `data[i].embedding` (sorted by `index`). Rerank uses `POST {base_url}/rerank` with `{model, query, documents}` and reads `results[]` (Cohere v2, Jina) or `data[]` (Voyage), each `{index, relevance_score}`; `top_n` / `top_k` is not sent because the name differs between vendors (all of them return every document when it is omitted). For Cohere's rerank the provider base URL must be `https://api.cohere.com/v2`; for Jina, `https://api.jina.ai/v1` (Jina's `/models` ids are listed as `jina-ai/<model>`; the prefix is dropped for `api.jina.ai` because its embeddings / rerank requests use the bare name).
+
+**Memory retrieval.** Pick a **default embedding model** (and optionally a **default rerank model**):
+- each memory is embedded when it is saved; older memories (or memories embedded with another model) are embedded the next time memory is searched (at most `KITE_EMBED_LAZY_MAX` per search);
+- vectors are stored in the `memory_vectors` table (memory id, model, dimension, float32 BLOB); cosine similarity is computed in Python, so it works the same on local SQLite and Turso / sqld without libSQL vector functions; memories are searched in memory, which is fine for the 2000 memories the server keeps;
+- the score is `0.7 × cosine + 0.3 × keyword score`; with a rerank model, the top 20 are reordered by the reranker;
+- used by the `memory_search` tool, the memory block in the system prompt, and the search box in the Long-term memory tab;
+- no embedding model, or any embedding error (HTTP error, timeout, blocked URL, unexpected response) → the old keyword search, silently (each distinct error is logged once per process). A rerank error keeps the hybrid order.
+
+Browser mode keeps keyword search only (no database to hold vectors) and always searches the web with DuckDuckGo.
+
+**Web search.** `search_web` uses the provider chosen in Settings → 🔎 Web search: **DuckDuckGo** (default, no key), **Tavily** (`POST https://api.tavily.com/search`, `Authorization: Bearer`), **Jina** (`POST https://s.jina.ai/`, `Authorization: Bearer`, `Accept: application/json`, `X-Respond-With: no-content` for snippets only) or **SearXNG** (`GET {base}/search?q=…&format=json`; the instance must allow the json format; an optional key is sent as `Authorization`). The tool's output is the same for every provider: titles, URLs and snippets. Keys are stored in the database like provider keys and the API only ever returns them masked. Requests follow the same SSRF rules as `web_fetch`: no private / loopback / metadata addresses (checked on the IP actually dialled), no redirects; `KITE_ALLOW_PRIVATE_URLS=1` allows a SearXNG on your own network (metadata addresses stay blocked). `KITE_TAVILY_ENDPOINT` / `KITE_JINA_SEARCH_ENDPOINT` point at other endpoints (e.g. `https://eu.s.jina.ai/`).
+
+**Automatic memory** (toggle, **on by default**). After each completed reply (not stopped, not an error, not a plan), the server makes **one extra model call** — with the **memory model** from Settings, or the chat's own model — that reads your last message and the reply and returns lasting facts about you as JSON (at most 3; task details and secrets are excluded). Candidates already in memory are skipped (vector similarity ≥ `KITE_MEMORY_DEDUP_SIM` when an embedding model is set, otherwise same text or 80 % word overlap). New ones are saved like `memory_save` (tagged `auto`) and appear in the chat as "🧠 Remembered automatically". Agents whose tool list has no memory tools are skipped. Any failure is logged and ignored; the chat is never affected.
+
+*Why it runs before the end of the stream:* on function hosts (Enzonic and similar) an instance can be frozen as soon as the response ends, so work started after `stream_end` may never finish. The extraction therefore runs inside the run, after the reply has been streamed and the `done` event sent, and before `stream_end`, with a hard limit of `KITE_AUTO_MEMORY_TIMEOUT` seconds (default 20). The reply is never delayed; the cost is that the run (and the POST) stays open for that one extra call, up to the limit. Pressing ■ Stop during it skips it.
+
 ## Streaming and resume after disconnect (v2.2)
 
 Behind a reverse proxy / PaaS, SSE connections may be timed out, buffered, cut off or rewritten by the proxy. Since v2.2, **execution is decoupled from the connection**:
@@ -128,14 +161,14 @@ Kite now works much like Claude Code / claude.ai:
 
 | Feature | Description |
 |---|---|
-| 💬 Streaming chat | OpenAI-compatible APIs (OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…), `stream=true` sends token by token to the browser over SSE; a keepalive is sent every 15 seconds during long tool runs (`KITE_SSE_KEEPALIVE_SEC`), and responses carry `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` to avoid proxy buffering; **automatic resume after disconnect** (see "Streaming and resume after disconnect" above) |
+| 💬 Streaming chat | OpenAI-compatible APIs (OpenAI / Mistral / OpenRouter / Groq / Ollama / vLLM…), `stream=true` sends token by token to the browser over SSE; a keepalive is sent every 15 seconds during long tool runs (`KITE_SSE_KEEPALIVE_SEC`), and responses carry `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` to avoid proxy buffering; **automatic resume after disconnect** (see "Streaming and resume after disconnect" above) |
 | ⏱ No timeouts | LLM chat requests use `timeout=None`, the agent loop has no overall time limit, and `run_shell` / `run_python` have no timeout by default; interrupt with the **■ Stop button** (it really kills child processes and closes connections). MCP requests are the exception: each request is limited to 60 seconds by default (`KITE_MCP_REQUEST_TIMEOUT_SEC`, 0 = unlimited), so a server that only sends keep-alives can't hang forever |
 | 🔁 Agent loop | Up to 30 rounds by default (adjustable up to 500), multiple tool calls in one round **run in parallel**, automatic retries for LLM errors (network errors / 429 / 5xx, exponential backoff), automatic summarization of older content when the chat gets too long |
 | 🔧 Built-in tools | See the table below; every tool call in the chat is a collapsible card: icon, name, a one-line argument summary (URL / path / command), status (spinner while running / done / failed) and duration; expanded, it shows the full arguments and result (syntax highlighting, long content truncated with "Show all", copy button, terminal styling for shell output), and generated files open directly in the preview panel; consecutive tool calls are grouped automatically |
 | 🧩 Skills | `SKILL.md` format (front matter `name` / `description` + body); only names and descriptions go into the system prompt, and the agent fetches the full text with `load_skill`; upload a `.md` or a `.zip` (a folder containing SKILL.md; bundled text files are included too); the `data/skills/` and `skills/` folders are imported automatically on startup |
 | 🔗 Remote MCP | Both Streamable HTTP and SSE transports (auto-detected); the form only needs a name, URL and type, plus "Requires authentication" with a pasted token when needed; custom headers are optional (see "Remote MCP setup"); tools are exposed as `mcp__<server>__<tool>`; **stdio is not supported**; includes "Test connection" |
 | 📝 To-do list | The agent maintains a plan with `todo_write`, shown live in the right panel and injected into the system prompt |
-| 🧠 Long-term memory | `memory_save` / `memory_search` / `memory_delete`; relevant memories are injected into the system prompt automatically and can be managed in the settings panel |
+| 🧠 Long-term memory | `memory_save` / `memory_search` / `memory_delete`; relevant memories are injected into the system prompt automatically and can be managed in the settings panel; server mode: search by meaning with an embedding model (+ optional rerank) and **automatic memory** after each reply (see "Embeddings, rerank, web search and automatic memory") |
 | 🤖 Subagents | `spawn_subagent` hands a subtask to another agent (its own tool loop), up to 2 levels deep by default |
 | 📁 Files | Upload from the UI (📎, drag and drop, paste) into **the current chat's folder** (see "Workspace folders"); files in the right panel, file links in the chat, and files on tool cards can all be **previewed and edited in the page** (see "Online preview and editing"), and downloading is still available |
 | 🤖 Multiple agents | Each with its own system prompt, temperature, max tokens, max rounds, **available-tools checkboxes** (including MCP servers), and default permission mode |
@@ -145,7 +178,7 @@ Kite now works much like Claude Code / claude.ai:
 
 | Tool | Description |
 |---|---|
-| `search_web` | DuckDuckGo search (no key needed) |
+| `search_web` | Web search: DuckDuckGo (no key needed) by default; server mode can use Tavily, Jina or SearXNG instead |
 | `web_fetch` | Fetches a web page and turns it into readable plain text (strips nav bars / footers / scripts, adds the meta description, converts links to absolute URLs; extracts text from PDFs; reads long pages in chunks with `start_char`), with SSRF protection |
 | `http_request` | Arbitrary HTTP requests (calling public APIs), with SSRF protection |
 | `calculator` | Safe AST calculator |
@@ -163,7 +196,7 @@ Kite now works much like Claude Code / claude.ai:
 | `unzip_file` | Extracts a `.zip` (by default into a same-named folder next to the archive); archives containing entries with `..`, absolute paths or drive letters (zip-slip) are rejected entirely, symlinks are skipped, size / count limits apply, same-named files need `overwrite=true`; Windows Chinese archives (Big5 / GBK file names) are detected automatically (v2.4.3) |
 | `run_shell` / `run_python` | Run in the workspace (cwd = current chat folder), output truncated in the middle (head and tail kept), no timeout by default (optional `timeout` argument), the Stop button kills the whole process group |
 | `todo_write` | To-do list |
-| `memory_save` / `memory_search` / `memory_delete` | Long-term memory |
+| `memory_save` / `memory_search` / `memory_delete` | Long-term memory (`memory_search`: vectors + keywords when an embedding model is set, keywords otherwise) |
 | `load_skill` | Loads a skill's full text or a bundled file |
 | `spawn_subagent` | Subagent |
 | `mcp__*` | Tools from remote MCP servers (dynamic) |
@@ -381,7 +414,13 @@ python test_smoke.py
 | `KITE_PASSWORD` | empty | Login password (required in server mode; password only, no username; the login cookie lasts 30 days) |
 | `KITE_DISABLE_SHELL` | empty | `1` = disable `run_shell`, `run_python` |
 | `KITE_DISABLE_TOOLS` | empty | Comma-separated tool names (wildcards allowed), all disabled |
-| `KITE_ALLOW_PRIVATE_URLS` | empty | `1` = let LLM / MCP connect to private networks even in open browser mode |
+| `KITE_ALLOW_PRIVATE_URLS` | empty | `1` = let LLM / MCP connect to private networks even in open browser mode; also lets the SearXNG / search endpoints be on a private network (metadata addresses always blocked) |
+| `KITE_AUTO_MEMORY_TIMEOUT` | `20` | Hard limit (seconds) for the automatic-memory call after a reply (runs before `stream_end`) |
+| `KITE_MEMORY_DEDUP_SIM` | `0.9` | Cosine similarity at or above which an automatic memory counts as already saved |
+| `KITE_EMBED_TIMEOUT` | `15` | Timeout (seconds) for each embedding / rerank call during memory search |
+| `KITE_EMBED_LAZY_MAX` | `256` | Most memories without a vector embedded during one search |
+| `KITE_TAVILY_ENDPOINT` | `https://api.tavily.com/search` | Tavily search endpoint |
+| `KITE_JINA_SEARCH_ENDPOINT` | `https://s.jina.ai/` | Jina search endpoint (e.g. `https://eu.s.jina.ai/`) |
 | `KITE_MCP_REQUEST_TIMEOUT_SEC` | `60` | Overall time limit for each MCP request (seconds); `0` = unlimited |
 | `KITE_MCP_USE_ENV_PROXY` | empty | `1` = MCP connections use the `HTTP(S)_PROXY` / `ALL_PROXY` environment variables (direct connection by default) |
 | `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT` | empty | `1` = follow cross-origin redirects, without sending the token / custom headers to the new origin (refused by default) |
@@ -446,7 +485,11 @@ python test_smoke.py
 | PATCH | `/api/sessions/{id}` | Server | Change title, `permission_mode`, `model` + `provider_id` (`model: ""` = back to following the default); `clear_permission_allow: true` clears the "allow for this chat" list |
 | GET | `/api/sessions/{id}/history`, `/state`, `/messages` | Server | OpenAI-format history (also includes `model` and the running task `active_run: {run_id, resume_after}`), to-dos and summary, legacy display format |
 | GET/POST | `/api/providers`, PATCH/DELETE `/api/providers/{id}` | Server | Providers (keys always masked; PATCH with an empty key = keep, `clear_api_key` = clear) |
-| POST | `/api/providers/{id}/models`, `/test` | Server | Fetch models, test connection |
+| POST | `/api/providers/{id}/models`, `/test` | Server | Fetch models (also stores each model's detected type; returns `entries: [{model, type, type_source, manual}]`), test connection |
+| POST/DELETE | `/api/providers/{id}/model-entries` | Server | POST `{model, type}` = add a model by hand or set its type (`type_source: user`); DELETE `?model=` = remove |
+| POST | `/api/providers/{id}/model-entries/detect` | Server | `{model}` → tiny test calls; `{type, detail, entry}` (a type set by hand is kept) |
+| GET/PUT | `/api/memory-settings` | Server | `{embedding, rerank, memory_model, auto_memory}`; each model is `{provider_id, model}`, empty strings clear it |
+| GET/PUT | `/api/search-settings`, POST `/api/search-settings/test` | Server | Search provider (`duckduckgo` / `tavily` / `jina` / `searxng`), SearXNG URL; keys write-only (responses carry `*_masked` / `has_*` only; empty = keep, `clear_*_key` = clear) |
 | GET/PUT | `/api/default` | Server | Default provider + model |
 | GET | `/api/skills` | Both | My skills (server mode) + built-in folder skills; in server mode also read-only skills from MCP servers with "Import skills" on (`source: "mcp"`, `server`, `read_only`; `?mcp=0` / `?refresh=1`) and a per-server `mcp_skills` status |
 | POST | `/api/skills`, `/api/skills/upload`, `/api/skills/parse` | Both | Create / upload .md, .zip / parse only (browser mode only parses and returns, doesn't save) |
@@ -508,7 +551,8 @@ permissions.py    Permission modes (Read-only / Smart / root): tool filtering, h
 mcp_client.py     Remote MCP client (Streamable HTTP / SSE, JSON-RPC implemented in pure Python)
 mcp_skills.py     Skills over MCP (client side): entry validation, digest / frontmatter verification, in-memory caches
 skills.py         SKILL.md / .zip parsing, folder import
-netguard.py       SSRF protection, pinned-IP transport (DNS rebinding) used by MCP and the hub
+netguard.py       SSRF protection, pinned-IP transport (DNS rebinding) used by MCP, the hub and web search
+memsearch.py      Server mode: memory vectors, hybrid / rerank retrieval, keyword fallback, automatic memory
 version.py        Single version constant (web.py VERSION, MCP clientInfo / User-Agent)
 runctl.py         Stop (cancel tokens), approval gate (Smart mode waits for user approval), running-task registry and resumable event log (RunLog)
 db.py             Turso (HTTP API) / local SQLite data layer + schema (adds columns to older databases automatically)
@@ -524,6 +568,8 @@ test_hub.py       Collaboration console tests (starts two interconnected instanc
 fake_llm.py       Fake OpenAI-compatible server (for tests, can simulate tool calls)
 mock_mcp.py       Fake remote MCP server (for tests)
 test_mcp_skills.py Skills over MCP client tests (mock skills server, no keys, no external connections)
+test_retrieval.py Model types, memory vectors (SQLite + optional sqld), rerank, search providers, automatic memory
+test_retrieval_ui.py Headless-browser check of those settings (needs Playwright; skipped without it)
 Dockerfile / docker-compose.yml / .env.example / requirements.txt
 ```
 

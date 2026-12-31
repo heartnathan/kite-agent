@@ -254,7 +254,7 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
 # 設定鍵
 SETTING_DEFAULT_PROVIDER = "default_provider"
 SETTING_DEFAULT_MODEL = "default_model"
-# Retrieval / memory (v2.11): each is JSON {"provider_id", "model"} or empty
+# Retrieval / memory: each is JSON {"provider_id", "model"} or empty
 SETTING_EMBEDDING_MODEL = "embedding_model"
 SETTING_RERANK_MODEL = "rerank_model"
 SETTING_MEMORY_MODEL = "memory_model"     # model for automatic memory extraction; empty = the chat's own model
