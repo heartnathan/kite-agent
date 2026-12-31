@@ -257,6 +257,24 @@ Connection behavior:
 - **Auto type**: first initializes with POST (Streamable HTTP); only a 400 / 404 / 405 / 406 falls back to legacy SSE (GET). 401 / 403 and the like do not fall back. If both fail, the error message lists both attempts.
 - **Error messages and "Diagnostics"**: show the failing method, URL (query hidden) and status code; HTML error pages are converted to plain text. Below the Test connection result is an expandable "Diagnostics" section: for every HTTP round trip, the method, URL, HTTP version, status code, the address actually connected to, whether a proxy was used, which proxy environment variables were detected (names only), key response headers (`via`, `server`, `www-authenticate`…), and the names of the headers sent (values masked). If you see Google front end's `403 … Your client does not have permission to get URL /mcp`, the request was blocked at the front end and never reached the MCP server program; check "a proxy was actually used for this request" and the connection address in Diagnostics first.
 - **Compatibility**: an `Authorization` stored in `headers` by older versions still works; when editing it shows as "Requires authentication" ticked, with the token masked. Server mode (database) and browser mode (IndexedDB) follow the same rules.
+## MCP authorization (OAuth, server mode)
+
+For MCP servers that use OAuth (they answer `401` with `WWW-Authenticate: Bearer resource_metadata=…`), press **🔐 Connect** under the server in Settings → 🔗 MCP. A window opens at the provider's sign-in / consent page; after you approve, it returns to Kite, closes itself, and the server shows **OAuth: connected**. **Reconnect** starts over (e.g. after the provider revoked access); **Disconnect** deletes the stored tokens. Static tokens / custom headers keep working as before; when a server is connected with OAuth, its OAuth token is sent instead of a static `Authorization`.
+
+Implemented after the MCP authorization specification (revision `2026-07-28`, https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization):
+
+- **Discovery**: the `resource_metadata` URL from the 401's `WWW-Authenticate`, else the well-known URIs (`/.well-known/oauth-protected-resource/<path>`, then the root) — RFC 9728; its `resource` must match the resource it was requested for. Authorization server metadata from the first `authorization_servers` entry, trying RFC 8414 and OpenID Connect discovery in the spec's order; the document's `issuer` must be identical to the issuer used.
+- **PKCE**: S256 only; if the metadata lacks `S256` in `code_challenge_methods_supported`, Kite refuses to continue (as the spec requires).
+- **Client registration**, in the spec's priority order: a client ID / secret you entered → Client ID Metadata Document (when the authorization server sets `client_id_metadata_document_supported` and Kite has an https public URL; Kite serves the document at `/api/mcp/oauth/client-metadata.json`) → Dynamic Client Registration (RFC 7591; deprecated by the spec but kept for compatibility) → otherwise Kite asks you for a client ID / secret registered with the provider and shows the redirect URI to register. Credentials are bound to the authorization server's issuer and are not reused for another one.
+- **Authorization request**: `response_type=code`, `code_challenge` (S256), `state`, `resource` (the MCP server's canonical URI, RFC 8707; also sent in every token request), `scope` from the `WWW-Authenticate` challenge, else the resource metadata's `scopes_supported` (plus `offline_access` when the authorization server lists it, to get a refresh token).
+- **Callback**: `/api/mcp/oauth/callback` (no login needed: the browser arrives from another site; it is protected by the single-use `state`, valid 10 minutes). The `iss` parameter is checked against the recorded issuer (RFC 9207) before the code is sent anywhere.
+- **Redirect URI** = public base URL + `/api/mcp/oauth/callback`. The base URL is `KITE_PUBLIC_URL` if set, otherwise built from `X-Forwarded-Proto` / `X-Forwarded-Host` (Enzonic, Pxxl and most proxies send these), otherwise the request URL. It must be https (or localhost). If the provider shows a redirect-URI error, set `KITE_PUBLIC_URL` to the exact https address you open Kite with.
+- **Storage**: client registration, `state`, PKCE verifier and tokens live in the database (`mcp_oauth`, `mcp_oauth_pending`), so the callback may land on any instance (function hosts, several instances). Tokens are never sent to the browser; the settings UI only sees the status, issuer, scope and expiry.
+- **Refresh**: a token expiring within 60 seconds is refreshed before use, and a `401` from the MCP server triggers one refresh and a retry. When two instances refresh at once (refresh-token rotation), the loser uses the token the winner stored. If refreshing fails (revoked), the server shows **OAuth: reconnect needed** and tool calls report it.
+- **Security**: every discovered URL (metadata, token and registration endpoints) goes through the SSRF checks (cloud metadata always blocked; a public MCP server cannot point Kite at private addresses), is fetched without following redirects over the pinned-IP transport, and authorization server endpoints must be https (http only for private / loopback hosts, for local testing). Changing a server's URL or deleting the server drops its tokens.
+- **Not implemented**: step-up authorization on `403 insufficient_scope` (press Reconnect), `private_key_jwt` client authentication.
+- **Browser mode**: not supported (there is no database to keep tokens, `state` and the PKCE verifier on the server, and tokens must not live in the page). Use a static token there.
+
 ## Skills from MCP servers (v2.10)
 
 Kite's MCP client can import the skills an external MCP server offers through the [MCP Skills extension](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) (`io.modelcontextprotocol/skills`; generally available in Claude Code 2.1.353). Kite's own `/mcp/hub` serves this extension, so one Kite instance can use another instance's skills.
@@ -415,6 +433,7 @@ python test_smoke.py
 | `KITE_DISABLE_SHELL` | empty | `1` = disable `run_shell`, `run_python` |
 | `KITE_DISABLE_TOOLS` | empty | Comma-separated tool names (wildcards allowed), all disabled |
 | `KITE_ALLOW_PRIVATE_URLS` | empty | `1` = let LLM / MCP connect to private networks even in open browser mode; also lets the SearXNG / search endpoints be on a private network (metadata addresses always blocked) |
+| `KITE_PUBLIC_URL` | empty | Public https address of Kite (e.g. `https://kite.example.com`), used for the MCP OAuth redirect URI and client metadata; empty = from `X-Forwarded-Proto` / `X-Forwarded-Host`, else the request URL |
 | `KITE_AUTO_MEMORY_TIMEOUT` | `20` | Hard limit (seconds) for the automatic-memory call after a reply (runs before `stream_end`) |
 | `KITE_MEMORY_DEDUP_SIM` | `0.9` | Cosine similarity at or above which an automatic memory counts as already saved |
 | `KITE_EMBED_TIMEOUT` | `15` | Timeout (seconds) for each embedding / rerank call during memory search |
@@ -488,6 +507,8 @@ python test_smoke.py
 | POST | `/api/providers/{id}/models`, `/test` | Server | Fetch models (also stores each model's detected type; returns `entries: [{model, type, type_source, manual}]`), test connection |
 | POST/DELETE | `/api/providers/{id}/model-entries` | Server | POST `{model, type}` = add a model by hand or set its type (`type_source: user`); DELETE `?model=` = remove |
 | POST | `/api/providers/{id}/model-entries/detect` | Server | `{model}` → tiny test calls; `{type, detail, entry}` (a type set by hand is kept) |
+| POST | `/api/mcp/{id}/oauth/connect`, `/oauth/disconnect` | Server | MCP OAuth: `{client_id?, client_secret?}` → `{authorize_url}` or `{needs_client, detail, redirect_uri}`; disconnect deletes tokens (`?forget_client=1` also the client registration) |
+| GET | `/api/mcp/oauth/callback`, `/api/mcp/oauth/client-metadata.json` | Server | OAuth redirect target and Client ID Metadata Document (no login needed) |
 | GET/PUT | `/api/memory-settings` | Server | `{embedding, rerank, memory_model, auto_memory}`; each model is `{provider_id, model}`, empty strings clear it |
 | GET/PUT | `/api/search-settings`, POST `/api/search-settings/test` | Server | Search provider (`duckduckgo` / `tavily` / `jina` / `searxng`), SearXNG URL; keys write-only (responses carry `*_masked` / `has_*` only; empty = keep, `clear_*_key` = clear) |
 | GET/PUT | `/api/default` | Server | Default provider + model |
@@ -549,6 +570,7 @@ llm.py            OpenAI-compatible client (streaming + tool calls merged across
 tools.py          Built-in tools, tool policy (disabled list, per-agent allowlist)
 permissions.py    Permission modes (Read-only / Smart / root): tool filtering, high-risk operation classifier (shell / Python / MCP)
 mcp_client.py     Remote MCP client (Streamable HTTP / SSE, JSON-RPC implemented in pure Python)
+mcp_oauth.py      MCP authorization (OAuth 2.1): discovery, client registration, PKCE, callback, tokens in the database, refresh
 mcp_skills.py     Skills over MCP (client side): entry validation, digest / frontmatter verification, in-memory caches
 skills.py         SKILL.md / .zip parsing, folder import
 netguard.py       SSRF protection, pinned-IP transport (DNS rebinding) used by MCP, the hub and web search
@@ -570,6 +592,9 @@ mock_mcp.py       Fake remote MCP server (for tests)
 test_mcp_skills.py Skills over MCP client tests (mock skills server, no keys, no external connections)
 test_retrieval.py Model types, memory vectors (SQLite + optional sqld), rerank, search providers, automatic memory
 test_retrieval_ui.py Headless-browser check of those settings (needs Playwright; skipped without it)
+mock_oauth_mcp.py Fake OAuth authorization server + protected MCP server (for tests)
+test_mcp_oauth.py MCP OAuth flow: discovery, DCR, PKCE, callback on another instance, refresh, revoked tokens (optional sqld)
+test_mcp_oauth_ui.py Headless-browser check of the Connect flow (needs Playwright)
 Dockerfile / docker-compose.yml / .env.example / requirements.txt
 ```
 

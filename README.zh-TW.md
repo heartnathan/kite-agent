@@ -258,6 +258,24 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 - **錯誤訊息與「診斷」**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字。測試連線的結果下方有可展開的「診斷」：每一次 HTTP 往返的方法、網址、HTTP 版本、狀態碼、實際連線的位址、是否經過 proxy、偵測到哪些 proxy 環境變數（只顯示名稱）、重點回應標頭（`via`、`server`、`www-authenticate`…）與送出的標頭名稱（值遮罩）。看到 Google 前端的 `403 … Your client does not have permission to get URL /mcp` 時，代表請求在前端就被擋下、沒有到達 MCP 伺服器程式，先看診斷裡「這次實際經過 proxy」與連線位址。
 - **相容性**：舊版存在 `headers` 裡的 `Authorization` 照常使用，編輯時會顯示為「需要認證」已勾選、token 遮罩。伺服器模式（資料庫）與瀏覽器模式（IndexedDB）規則相同。
 
+## MCP 授權（OAuth，伺服器模式）
+
+使用 OAuth 的 MCP 伺服器（回 `401`，並帶 `WWW-Authenticate: Bearer resource_metadata=…`），在「設定 → 🔗 MCP」該伺服器下方按 **🔐 連線（OAuth）**。會開一個視窗到服務的登入／同意頁；你同意之後會回到 Kite、自動關閉視窗，伺服器顯示 **OAuth：已連線**。**重新連線**會重跑一次流程（例如服務撤銷了授權之後）；**中斷連線**會刪除存著的權杖。原本的固定 Token／自訂標頭照樣能用；用 OAuth 連線的伺服器會改送 OAuth 權杖，取代固定的 `Authorization`。
+
+依 MCP 授權規格實作（版本 `2026-07-28`，https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization）：
+
+- **探索**：先用 401 回應 `WWW-Authenticate` 裡的 `resource_metadata` 網址，沒有就依序試 well-known 網址（`/.well-known/oauth-protected-resource/<路徑>`，再試根目錄）——RFC 9728；文件裡的 `resource` 必須和當初請求的資源相符。授權伺服器的中繼資料取自 `authorization_servers` 的第一個，依規格的順序試 RFC 8414 與 OpenID Connect 探索；文件的 `issuer` 必須和使用的 issuer 完全相同。
+- **PKCE**：只用 S256；中繼資料的 `code_challenge_methods_supported` 沒有 `S256` 時，Kite 會拒絕繼續（規格要求）。
+- **用戶端註冊**，依規格的優先順序：你填的用戶端 ID／密鑰 → Client ID Metadata Document（授權伺服器有 `client_id_metadata_document_supported`，而且 Kite 有 https 公開網址時；文件放在 `/api/mcp/oauth/client-metadata.json`）→ 動態用戶端註冊（RFC 7591；規格已標為棄用，為了相容仍支援）→ 都不行就請你填在該服務註冊好的用戶端 ID／密鑰，並顯示要登記的重新導向 URI。用戶端資料綁定授權伺服器的 issuer，不會拿去給別的授權伺服器用。
+- **授權請求**：`response_type=code`、`code_challenge`（S256）、`state`、`resource`（MCP 伺服器的標準 URI，RFC 8707；每次權杖請求也都會帶）、`scope` 取自 `WWW-Authenticate` 的 challenge，沒有就用資源中繼資料的 `scopes_supported`（授權伺服器有列 `offline_access` 時會一併請求，才拿得到 refresh token）。
+- **回呼**：`/api/mcp/oauth/callback`（不需要登入：瀏覽器是從別的網站跳回來的；靠一次性、10 分鐘內有效的 `state` 保護）。在授權碼送出之前，會先把 `iss` 參數和記錄下來的 issuer 比對（RFC 9207）。
+- **重新導向 URI** = 公開網址 + `/api/mcp/oauth/callback`。公開網址優先用 `KITE_PUBLIC_URL`，沒設就用 `X-Forwarded-Proto`／`X-Forwarded-Host`（Enzonic、Pxxl 和多數反向代理都會送），再沒有就用請求本身的網址。必須是 https（或 localhost）。服務顯示 redirect URI 錯誤時，把 `KITE_PUBLIC_URL` 設成你開啟 Kite 用的那個 https 網址。
+- **儲存**：用戶端註冊資料、`state`、PKCE verifier 和權杖都存在資料庫（`mcp_oauth`、`mcp_oauth_pending`），所以回呼落在哪個實例都可以（函式主機、多個實例）。權杖絕不會送到瀏覽器；設定畫面只看得到狀態、issuer、scope 和到期時間。
+- **更新**：60 秒內就要到期的權杖會在使用前先更新；MCP 伺服器回 `401` 時會更新一次再重試。兩個實例同時更新（refresh token 輪替）時，輸的那一方會改用贏的那一方存下的權杖。更新失敗（被撤銷）時，伺服器會顯示 **OAuth：需要重新連線**，工具呼叫也會告知。
+- **安全**：每個探索到的網址（中繼資料、權杖端點、註冊端點）都經過 SSRF 檢查（雲端中繼資料位址一律封鎖；公開的 MCP 伺服器不能把 Kite 導向私有網段），以固定 IP 的連線取得、不跟隨轉址；授權伺服器端點必須是 https（只有私有／迴路位址允許 http，方便本機測試）。改了伺服器網址或刪除伺服器，它的權杖就會刪掉。
+- **尚未實作**：`403 insufficient_scope` 的逐步加權授權（請按重新連線）、`private_key_jwt` 用戶端驗證。
+- **瀏覽器模式**：不支援（伺服器沒有資料庫可以保存權杖、`state` 和 PKCE verifier，而權杖也不該放在網頁裡）。瀏覽器模式請用固定 Token。
+
 ## 來自 MCP 伺服器的 Skills（v2.10）
 
 Kite 的 MCP 用戶端可以匯入外部 MCP 伺服器透過 [MCP Skills 擴充](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx)（`io.modelcontextprotocol/skills`；Claude Code 2.1.353 已正式推出）提供的 skills。Kite 自己的 `/mcp/hub` 就有提供這個擴充，所以一個 Kite 實例可以使用另一個實例的 skills。
@@ -416,6 +434,7 @@ python test_smoke.py
 | `KITE_DISABLE_SHELL` | 空 | `1` = 停用 `run_shell`、`run_python` |
 | `KITE_DISABLE_TOOLS` | 空 | 逗號分隔的工具名稱（可用萬用字元）全部停用 |
 | `KITE_ALLOW_PRIVATE_URLS` | 空 | `1` = 開放式瀏覽器模式也允許 LLM / MCP 連私有網段；SearXNG／搜尋端點也可以在內網（中繼資料位址一律封鎖） |
+| `KITE_PUBLIC_URL` | 空 | Kite 對外的 https 網址（例如 `https://kite.example.com`），用在 MCP OAuth 的重新導向 URI 與用戶端中繼資料；空白＝依 `X-Forwarded-Proto`／`X-Forwarded-Host`，再沒有就用請求網址 |
 | `KITE_AUTO_MEMORY_TIMEOUT` | `20` | 回覆後自動記憶那次呼叫的硬性上限（秒；在 `stream_end` 之前執行） |
 | `KITE_MEMORY_DEDUP_SIM` | `0.9` | 餘弦相似度達到這個值，自動記憶就視為已經記過 |
 | `KITE_EMBED_TIMEOUT` | `15` | 搜尋記憶時每次嵌入／重排序呼叫的逾時（秒） |
@@ -489,6 +508,8 @@ python test_smoke.py
 | POST | `/api/providers/{id}/models`、`/test` | 伺服器 | 拉取模型（同時存下偵測到的類型，回傳 `entries: [{model, type, type_source, manual}]`）、測試連線 |
 | POST/DELETE | `/api/providers/{id}/model-entries` | 伺服器 | POST `{model, type}` = 手動新增模型或設定類型（`type_source: user`）；DELETE `?model=` = 移除 |
 | POST | `/api/providers/{id}/model-entries/detect` | 伺服器 | `{model}` → 小小的測試呼叫，回傳 `{type, detail, entry}`（手動設定的類型不會被改） |
+| POST | `/api/mcp/{id}/oauth/connect`、`/oauth/disconnect` | 伺服器 | MCP OAuth：`{client_id?, client_secret?}` → `{authorize_url}` 或 `{needs_client, detail, redirect_uri}`；中斷連線會刪除權杖（`?forget_client=1` 連用戶端註冊一起刪） |
+| GET | `/api/mcp/oauth/callback`、`/api/mcp/oauth/client-metadata.json` | 伺服器 | OAuth 回呼與 Client ID Metadata Document（不需登入） |
 | GET/PUT | `/api/memory-settings` | 伺服器 | `{embedding, rerank, memory_model, auto_memory}`；模型格式是 `{provider_id, model}`，送空字串就是清除 |
 | GET/PUT | `/api/search-settings`、POST `/api/search-settings/test` | 伺服器 | 搜尋服務（`duckduckgo`／`tavily`／`jina`／`searxng`）、SearXNG 位址；金鑰只能寫入（回應只有 `*_masked`／`has_*`；留空＝保留，`clear_*_key`＝清除） |
 | GET/PUT | `/api/default` | 伺服器 | 預設供應商 + 模型 |
@@ -559,6 +580,7 @@ db.py             Turso（HTTP API）/ 本機 SQLite 資料層 + schema（舊資
 hub.py            協作主控臺核心：群組、發言排程、任務 / 相依 / 目標拆解、跨實例 / A2A / OpenAI / Webhook 呼叫、hub_* 工具
 hub_api.py        協作主控臺 HTTP：主控臺 API、實例互連 /api/hub/v1、MCP 伺服器 /mcp/hub、A2A /a2a
 hub_skills.py     /mcp/hub 的 MCP Skills 擴充
+mcp_oauth.py      MCP 授權（OAuth 2.1）：探索、用戶端註冊、PKCE、回呼、權杖存資料庫、自動更新
 mcp_skills.py     MCP Skills 用戶端：項目驗證、digest / frontmatter 核對、記憶體快取
 static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
 static/console.html 協作主控臺前端（/console）
@@ -571,6 +593,9 @@ mock_mcp.py       假的遠端 MCP 伺服器（測試用）
 test_mcp_skills.py MCP Skills 用戶端測試（假的 skills 伺服器，不需金鑰、不連外部服務）
 test_retrieval.py 模型類型、記憶向量（SQLite，有 sqld 時也測）、重排序、搜尋服務、自動記憶
 test_retrieval_ui.py 用無頭瀏覽器檢查上述設定（需要 Playwright，沒有就略過）
+mock_oauth_mcp.py 假的 OAuth 授權伺服器＋受保護的 MCP 伺服器（測試用）
+test_mcp_oauth.py MCP OAuth 流程：探索、DCR、PKCE、回呼落在另一個實例、更新、撤銷的權杖（有 sqld 時也測）
+test_mcp_oauth_ui.py 用無頭瀏覽器檢查「連線」流程（需要 Playwright）
 Dockerfile / docker-compose.yml / .env.example / requirements.txt
 ```
 
