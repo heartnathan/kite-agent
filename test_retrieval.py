@@ -580,7 +580,7 @@ def server_scenario(label, extra, db_open):
         check(f"[{label}] GET search settings never returns a full key",
               "tvly-test-key-123456" not in r.text and "jina_testkey_0123456789abcdef" not in r.text
               and r.json()["tavily_key_masked"])
-        r = c.put("/api/search-settings", json={"provider": "brave"})
+        r = c.put("/api/search-settings", json={"provider": "bing"})
         check(f"[{label}] unknown search provider refused (422)", r.status_code == 422)
         r = c.put("/api/search-settings", json={"searxng_url": "ftp://x"})
         check(f"[{label}] SearXNG URL must be http(s)", r.status_code == 400)
