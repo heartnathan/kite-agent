@@ -379,6 +379,12 @@ body {
 .tsrc.metadata, .tsrc.probe { color: var(--ok); border-color: var(--ok); }
 .tsrc.user { color: var(--accent); border-color: var(--accent); }
 .tsrc.name, .tsrc.default { color: var(--warn, #c98a00); border-color: var(--warn, #c98a00); border-style: dashed; }
+.oauthRow { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.oauthRow .acts { margin-left: auto; }
+.oauthRow .tag.ok { color: var(--ok); border-color: var(--ok); }
+.oauthRow .tag.warn { color: var(--warn, #c98a00); border-color: var(--warn, #c98a00); }
+.oauthRow .tag.err { color: var(--err, #c0392b); border-color: var(--err, #c0392b); }
+.oauthClient { margin-top: 6px; padding: 8px; border: 1px dashed var(--border); border-radius: 8px; }
 .addModelRow { display: flex; gap: 6px; margin: 6px 0; align-items: center; }
 .addModelRow input, .addModelRow select { background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
   color: var(--text); padding: 6px 8px; font-size: 13px; font-family: inherit; }
@@ -1485,6 +1491,25 @@ I18N["zh-Hant"] = {
   "prov.provider": "供應商",
   "prov.model": "模型",
   "prov.saveDefault": "✓ 儲存預設",
+  "oauth.connect": "🔐 連線（OAuth）",
+  "oauth.reconnect": "🔄 重新連線",
+  "oauth.disconnect": "中斷連線",
+  "oauth.confirmDisc": "中斷 OAuth 連線？存著的權杖會被刪除。",
+  "oauth.st.none": "OAuth：未連線",
+  "oauth.st.connected": "OAuth：已連線",
+  "oauth.st.needs_reconnect": "OAuth：需要重新連線",
+  "oauth.st.expired": "OAuth：已過期",
+  "oauth.st.error": "OAuth：失敗",
+  "oauth.hint": "伺服器需要登入授權時，按「連線」在新視窗完成授權",
+  "oauth.via": "授權伺服器：{issuer}",
+  "oauth.expires": "權杖到期：{time}",
+  "oauth.opening": "⏳ 正在開啟授權視窗…",
+  "oauth.waiting": "⏳ 請在新開的視窗完成授權…",
+  "oauth.done": "✓ 已連線",
+  "oauth.failed": "✗ 授權沒有完成（細節見上方狀態）",
+  "oauth.needsClient": "這個授權伺服器不支援自動註冊：請到該服務註冊一個 OAuth 用戶端（重新導向 URI：{uri}），把用戶端 ID／密鑰填在下面。",
+  "oauth.clientId": "用戶端 ID（client ID）",
+  "oauth.clientSecret": "用戶端密鑰（選填）",
   "retr.title": "🧭 嵌入、重排序與記憶",
   "retr.hint": "從下方的供應商挑選模型（拉取供應商的模型，或手動新增並設定類型）。設定嵌入模型後，長期記憶會依語意搜尋（並結合關鍵字）；沒有設定時只用關鍵字搜尋。",
   "retr.embedding": "預設嵌入模型",
@@ -2097,6 +2122,25 @@ I18N.en = {
   "prov.provider": "Provider",
   "prov.model": "Model",
   "prov.saveDefault": "✓ Save default",
+  "oauth.connect": "🔐 Connect (OAuth)",
+  "oauth.reconnect": "🔄 Reconnect",
+  "oauth.disconnect": "Disconnect",
+  "oauth.confirmDisc": "Disconnect OAuth? The stored tokens are deleted.",
+  "oauth.st.none": "OAuth: not connected",
+  "oauth.st.connected": "OAuth: connected",
+  "oauth.st.needs_reconnect": "OAuth: reconnect needed",
+  "oauth.st.expired": "OAuth: expired",
+  "oauth.st.error": "OAuth: failed",
+  "oauth.hint": "If the server needs you to sign in, press Connect and finish in the new window",
+  "oauth.via": "Authorization server: {issuer}",
+  "oauth.expires": "token expires {time}",
+  "oauth.opening": "⏳ Opening the authorization window…",
+  "oauth.waiting": "⏳ Finish the authorization in the new window…",
+  "oauth.done": "✓ Connected",
+  "oauth.failed": "✗ Authorization did not complete (see the status above)",
+  "oauth.needsClient": "This authorization server does not support automatic registration: register an OAuth client with the service (redirect URI: {uri}) and enter its client ID / secret below.",
+  "oauth.clientId": "Client ID",
+  "oauth.clientSecret": "Client secret (optional)",
   "retr.title": "🧭 Embedding, rerank & memory",
   "retr.hint": "Pick models from the providers below (fetch a provider's models, or add one by hand, and set its type). With an embedding model, long-term memory is searched by meaning (combined with keywords); without one it is searched by keywords.",
   "retr.embedding": "Default embedding model",
@@ -2842,6 +2886,8 @@ const ServerStore = {
     return (await api("/api/mcp", { method: "POST", body: J(cfg) })).server;
   },
   async deleteMcp(id) { await api(`/api/mcp/${id}`, { method: "DELETE" }); },
+  async oauthConnect(id, body) { return api(`/api/mcp/${id}/oauth/connect`, { method: "POST", body: J(body || {}) }); },
+  async oauthDisconnect(id, forget) { return api(`/api/mcp/${id}/oauth/disconnect${forget ? "?forget_client=1" : ""}`, { method: "POST" }); },
   async testMcp(cfg, id) { return api("/api/mcp/test", { method: "POST", body: J({ ...cfg, id }) }); },
   async listMemories(q) { return (await api(`/api/memories?q=${encodeURIComponent(q || "")}`)).memories; },
   async addMemory(content) { return (await api("/api/memories", { method: "POST", body: J({ content }) })).memory; },
@@ -6182,6 +6228,7 @@ async function loadMcp() {
           <button class="btn sm" data-edit="${esc(s.id)}">✏️</button>
           <button class="btn sm danger" data-del="${esc(s.id)}">🗑</button></span></div>
         <div class="ds">${esc(s.url)}${s.has_auth ? " · Token: " + esc(s.auth_masked) : ""}${Object.keys(custom).length ? " · " + t("mcp.customLabel") + ": " + esc(Object.keys(custom).join(t("common.listSep"))) : ""}</div>
+        ${mcpOauthHtml(s)}
         <div class="spMsg" id="mcpres_${esc(s.id)}"></div></div>`;
     }).join("")
       : `<div class="spEmpty">${t("mcp.none")}</div>`;
@@ -6207,6 +6254,7 @@ async function loadMcp() {
       $("#mMsg").textContent = "";
       $("#mcpEditSec").classList.remove("hidden");
     });
+    bindMcpOauth(list);
     $$("#mcpList button[data-test]").forEach((b) => b.onclick = async () => {
       const s = list.find((x) => x.id === b.dataset.test);
       const el = document.getElementById("mcpres_" + s.id);
@@ -6217,6 +6265,76 @@ async function loadMcp() {
       } catch (e) { el.textContent = "✗ " + e.message; el.className = "spMsg err"; }
     });
   } catch (e) { $("#mcpList").innerHTML = `<div class="spEmpty">${esc(e.message)}</div>`; }
+}
+/* ---------- MCP OAuth (server mode): Connect / Reconnect / Disconnect ---------- */
+function mcpOauthHtml(s) {
+  if (state.mode !== "server" || !s.oauth) return "";
+  const o = s.oauth, st = o.status || "none";
+  const tag = { connected: "ok", needs_reconnect: "warn", expired: "warn", error: "err" }[st] || "";
+  const exp = o.expires_at ? " · " + t("oauth.expires", { time: new Date(o.expires_at * 1000).toLocaleString() }) : "";
+  const btns = st === "none"
+    ? `<button class="btn sm" data-oconnect="${esc(s.id)}">${t("oauth.connect")}</button>`
+    : `<button class="btn sm" data-oconnect="${esc(s.id)}">${t("oauth.reconnect")}</button>
+       ${st !== "error" || o.has_refresh_token ? `<button class="btn sm danger" data-odisc="${esc(s.id)}">${t("oauth.disconnect")}</button>` : ""}`;
+  return `<div class="oauthRow" data-oauth="${esc(s.id)}"><span class="tag ${tag}" data-ostatus="${esc(st)}">${esc(t("oauth.st." + st))}</span>
+      <span class="spHint">${o.issuer ? esc(t("oauth.via", { issuer: o.issuer })) : esc(t("oauth.hint"))}${o.scope ? " · " + esc(o.scope) : ""}${exp}${o.error ? " · " + esc(o.error) : ""}</span>
+      <span class="acts">${btns}</span></div>
+    <div class="oauthClient hidden" id="oclient_${esc(s.id)}">
+      <div class="spHint" id="oclientMsg_${esc(s.id)}"></div>
+      <div class="row2" style="grid-template-columns:1fr 1fr;margin-top:6px">
+        <div class="field"><label>${t("oauth.clientId")}</label><input id="ocid_${esc(s.id)}" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label>${t("oauth.clientSecret")}</label><input id="ocsec_${esc(s.id)}" type="password" autocomplete="new-password"></div>
+      </div>
+      <div class="actions" style="justify-content:flex-start"><button class="btn sm primary" data-oconnect2="${esc(s.id)}">${t("oauth.connect")}</button></div>
+    </div>`;
+}
+let oauthWin = null;
+window.addEventListener("message", (ev) => {
+  if (ev.origin !== location.origin || !ev.data || ev.data.type !== "kite-mcp-oauth") return;
+  loadMcp().then(() => {
+    const el = document.getElementById("mcpres_" + ev.data.server_id);
+    if (el) { el.textContent = ev.data.ok ? t("oauth.done") : t("oauth.failed"); el.className = "spMsg " + (ev.data.ok ? "ok" : "err"); }
+  });
+});
+async function mcpOauthConnect(id, body) {
+  const el = document.getElementById("mcpres_" + id);
+  // open the window synchronously (inside the click) so popup blockers allow it; navigate it once we have the URL
+  try { oauthWin = window.open("", "kite_mcp_oauth", "width=560,height=760"); } catch { oauthWin = null; }
+  if (oauthWin) oauthWin.document.write(`<p style="font-family:system-ui;padding:20px">${esc(t("oauth.opening"))}</p>`);
+  el.textContent = t("oauth.opening"); el.className = "spMsg warn";
+  try {
+    const r = await S.oauthConnect(id, body);
+    if (r.authorize_url) {
+      if (oauthWin && !oauthWin.closed) {
+        oauthWin.location.href = r.authorize_url;
+        el.textContent = t("oauth.waiting"); el.className = "spMsg warn";
+        const timer = setInterval(() => { if (!oauthWin || oauthWin.closed) { clearInterval(timer); loadMcp(); } }, 1000);
+      } else location.href = r.authorize_url;
+      return;
+    }
+    if (oauthWin) oauthWin.close();
+    if (r.needs_client) {
+      document.getElementById("oclient_" + id)?.classList.remove("hidden");
+      document.getElementById("oclientMsg_" + id).textContent = r.detail || "";
+      el.textContent = t("oauth.needsClient", { uri: r.redirect_uri || "" }); el.className = "spMsg warn";
+    }
+  } catch (e) {
+    if (oauthWin) oauthWin.close();
+    el.textContent = "✗ " + e.message; el.className = "spMsg err";
+  }
+}
+function bindMcpOauth(list) {
+  $$("#mcpList button[data-oconnect]").forEach((b) => b.onclick = () => mcpOauthConnect(b.dataset.oconnect));
+  $$("#mcpList button[data-oconnect2]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.oconnect2;
+    const cid = document.getElementById("ocid_" + id).value.trim();
+    if (!cid) return;
+    mcpOauthConnect(id, { client_id: cid, client_secret: document.getElementById("ocsec_" + id).value.trim() });
+  });
+  $$("#mcpList button[data-odisc]").forEach((b) => b.onclick = async () => {
+    if (!confirm(t("oauth.confirmDisc"))) return;
+    try { await S.oauthDisconnect(b.dataset.odisc); loadMcp(); } catch (e) { alert(e.message); }
+  });
 }
 // 測試連線結果＋「診斷」（每次 HTTP 往返的方法、網址、HTTP 版本、狀態、連線位址、是否經過環境 proxy、重點回應標頭）
 function mcpDiagHtml(d) {

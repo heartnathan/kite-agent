@@ -2434,12 +2434,15 @@ def test_mcp(body: MCPTestIn):
     瀏覽器模式由前端先把已存的標頭合併好再送來。"""
     data = body.model_dump()
     stored = {}
+    cur = None
     if db is not None and body.id:
         cur = db.get_mcp(body.id)
         if cur:
             stored = cur.get("headers") or {}
     data["headers"] = _merged_headers(stored, data)
     cfg = _validate_mcp(_strip_auth_fields({k: v for k, v in data.items() if k != "id"}))
+    if cur and mcp_client.clean_url(cfg["url"]) == mcp_client.clean_url(cur["url"]):
+        cfg["id"] = cur["id"]        # same server: use its OAuth token (never for another URL)
     return _run_mcp_test(cfg)
 
 
