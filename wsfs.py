@@ -517,6 +517,11 @@ class DBFS:
                 self._mirror = CacheMirror(self, self._cache_dir or cache_root())
             return self._mirror
 
+    def drop_idle_mirror(self, idle_sec: float) -> bool:
+        """已建立的暫存鏡像閒置夠久就刪掉（沒建立過就什麼都不做）。"""
+        m = self._mirror
+        return m.drop_if_idle(idle_sec) if m is not None else False
+
     def file_count(self) -> int:
         r = self.db.query("SELECT COUNT(*) AS n FROM files")
         return int(r[0]["n"]) if r else 0
@@ -548,6 +553,19 @@ def fs_for(ws: str | None):
     return DISK
 
 
+def cache_idle_sec() -> float | None:
+    """暫存鏡像閒置多久後刪除（KITE_CACHE_IDLE_SEC，預設 600 秒）。
+    0 = 每次指令結束（且沒有背景 shell 在用）就刪；負數或 off = 永不刪除（舊行為）。"""
+    v = (os.environ.get("KITE_CACHE_IDLE_SEC", "") or "600").strip().lower()
+    if v in ("off", "never", "none", "false"):
+        return None
+    try:
+        n = float(v)
+    except ValueError:
+        return 600.0
+    return None if n < 0 else n
+
+
 def cache_root() -> str:
     """暫存根目錄：KITE_CACHE_DIR，否則 系統暫存目錄/kite-cache。只在第一次需要時建立。"""
     return os.path.abspath(os.environ.get("KITE_CACHE_DIR", "").strip() or os.path.join(tempfile.gettempdir(), "kite-cache"))
@@ -572,6 +590,43 @@ class CacheMirror:
         self._man_path = os.path.join(self.base, "manifest.json")
         self.lock = threading.RLock()
         self.man: dict[str, list] | None = None   # rel -> ["d"] 或 ["f", size, mtime_ns, sha]
+        self.users = 0                       # 正在使用鏡像的指令 / 背景 shell 數
+        self.last_used = time.monotonic()
+
+    # ---------- 使用計數與清理 ----------
+    def acquire(self):
+        with self.lock:
+            self.users += 1
+            self.last_used = time.monotonic()
+
+    def release(self):
+        with self.lock:
+            self.users = max(0, self.users - 1)
+            self.last_used = time.monotonic()
+        if cache_idle_sec() == 0:
+            self.drop_if_idle(0)
+
+    def drop_if_idle(self, idle_sec: float) -> bool:
+        """沒有人在用、且閒置超過 idle_sec 秒時，先把尚未寫回的修改 push 回資料庫，再刪掉暫存工作區
+        （agent_workspace 與 manifest.json；KITE_CACHE_DIR 本身保留）。push 失敗就不刪，下次再試。"""
+        with self.lock:
+            if self.users > 0 or time.monotonic() - self.last_used < idle_sec:
+                return False
+            if not os.path.isdir(self.root) and not os.path.exists(self._man_path):
+                self.man = None
+                return False
+            try:
+                self.push()
+            except Exception as exc:  # noqa: BLE001
+                print(f"Workspace cache: not removed, could not save changes to the database first: {exc}")
+                return False
+            shutil.rmtree(self.root, ignore_errors=True)
+            try:
+                os.remove(self._man_path)
+            except OSError:
+                pass
+            self.man = None
+            return True
 
     # ---------- manifest ----------
     def _load(self):

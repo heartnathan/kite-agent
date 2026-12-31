@@ -318,6 +318,46 @@ for _ in range(50):
     time.sleep(0.1)
 check("background shell: files are saved when it exits", DFS.exists(os.path.join(DFS.root, CWD, "bg2.txt")), r9)
 
+# 閒置清理（KITE_CACHE_IDLE_SEC）
+section("暫存鏡像閒置清理")
+check("idle setting: default 600, 0 allowed, off / negative = never",
+      wsfs.cache_idle_sec() == 600 and [(os.environ.__setitem__("KITE_CACHE_IDLE_SEC", v), wsfs.cache_idle_sec())[1]
+                                        for v in ("0", "off", "-1", "30")] == [0, None, None, 30])
+os.environ.pop("KITE_CACHE_IDLE_SEC", None)
+_m = DFS.mirror()
+for _ in range(50):
+    if _m.users == 0:
+        break
+    time.sleep(0.1)
+check("no users once commands and background shells finished", _m.users == 0, _m.users)
+check("not removed before the idle time", not DFS.drop_idle_mirror(3600) and os.path.isdir(_m.root))
+# 有尚未寫回的本機修改：清理前先寫回資料庫
+with open(os.path.join(_m.root, CWD, "unsynced.txt"), "w") as f:
+    f.write("keep me")
+check("idle mirror removed", DFS.drop_idle_mirror(0) and not os.path.exists(_m.root)
+      and not os.path.exists(os.path.join(_m.base, "manifest.json")))
+check("local changes are saved to the database before removal",
+      DFS.read_bytes(os.path.join(DFS.root, CWD, "unsynced.txt")) == b"keep me")
+check("nothing to remove twice", not DFS.drop_idle_mirror(0))
+r10 = R("run_shell", {"command": "cat unsynced.txt"})
+check("next command rebuilds the mirror from the database", r10["ok"] and r10["stdout"] == "keep me", r10)
+# 背景 shell 還在跑時不刪
+r11 = R("run_shell", {"command": "sleep 1.5; echo done > bg3.txt", "run_in_background": True})
+check("busy mirror (background shell running) is not removed", _m.users == 1 and not DFS.drop_idle_mirror(0)
+      and os.path.isdir(_m.root), (_m.users, r11))
+for _ in range(50):
+    if _m.users == 0:
+        break
+    time.sleep(0.1)
+check("background shell finished: its file saved, then the mirror can be removed",
+      DFS.exists(os.path.join(DFS.root, CWD, "bg3.txt")) and DFS.drop_idle_mirror(0))
+# KITE_CACHE_IDLE_SEC=0：每次指令後立即刪
+os.environ["KITE_CACHE_IDLE_SEC"] = "0"
+r12 = R("run_python", {"code": "open('now.txt', 'w').write('x')"})
+check("KITE_CACHE_IDLE_SEC=0: mirror removed right after the command, output saved",
+      r12["ok"] and not os.path.exists(_m.root) and DFS.read_bytes(os.path.join(DFS.root, CWD, "now.txt")) == b"x", r12)
+os.environ.pop("KITE_CACHE_IDLE_SEC", None)
+
 # ================================================================ 4. 伺服器行程
 section("伺服器行程（KITE_LOCAL_DB=1）")
 import fake_llm  # noqa: E402

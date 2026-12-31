@@ -466,6 +466,7 @@ python test_smoke.py
 | `KITE_CANCEL_ON_DISCONNECT` | empty | `1` = old behavior: stop the run when the last SSE connection drops (not recommended, breaks resume) |
 | `DATA_DIR` | `./data` | `data/skills` folder (imported into the database at startup; optional) and, with `KITE_LOCAL_DB=1`, the database `local.db`. Server mode keeps workspace files in the database; an old on-disk `DATA_DIR/agent_workspace` is imported once when the database has no files yet |
 | `KITE_CACHE_DIR` | system temp dir + `/kite-cache` | Server mode: temporary copy of the workspace used only by `run_shell` / `run_python` (created on first use, safe to delete at any time) |
+| `KITE_CACHE_IDLE_SEC` | `600` | Server mode: remove that temporary copy after it has been unused this many seconds (changes are saved to the database first; never while a command or background shell is using it). `0` = remove right after each command; `off` or a negative number = keep it until the process ends |
 | `KITE_DB_FILE_MAX_MB` | `200` | Server mode: largest single file stored in the database (files are stored in 1 MiB chunks) |
 | `KITE_LOCAL_DB` | empty | `1` = server mode using local SQLite instead of Turso (requires `KITE_PASSWORD` and a persistent mounted disk) |
 | `KITE_HUB_TOKEN` | empty | Collaboration interconnect secret: other instances / A2A / instance-level MCP call this instance with `Bearer`; empty = not accepted |
