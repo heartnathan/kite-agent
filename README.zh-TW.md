@@ -159,6 +159,8 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 
 **預設代理**：Assistant（內建）、💻 Coder、🔎 Researcher、✍️ Writer、📊 Data Analyst、🌐 Translator、🗂️ Planner。各有專屬提示詞與工具組合，可自由修改或刪除；刪除後不會再自動加回。
 
+**回覆語言與提示詞升級（v2.11）**：內建與預設代理的提示詞不再預設任何語言。agent 依使用者所寫的語言回覆；介面語言（網頁介面以 `ui_lang` 送出）只在語言不明時作為備援，Translator 沒指定目標語言時譯成你的語言。中文回覆沿用使用者所用的字體，台灣使用的書寫系統一律稱「正體中文」。提示詞也納入較新的工具（`read_document`、`download_file`、`multi_edit`、背景 shell、記憶搜尋）。首次啟動時，仍是舊版出廠提示詞、名稱、說明或工具清單的 agent（包括 v2.0 到 v2.5 的中文提示詞）會更新為新版；你自己改過的欄位一律保留。瀏覽器模式在 IndexedDB 中做同樣的更新。
+
 | 功能 | 說明 |
 |---|---|
 | 💬 串流對話 | OpenAI 相容 API（OpenAI / Mistral / OpenRouter / Groq / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive（`KITE_SSE_KEEPALIVE_SEC`），回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform` 避免代理緩衝；**連線中斷自動續傳**（見上方「串流與斷線續傳」） |
@@ -575,6 +577,7 @@ skills.py         SKILL.md / .zip 解析、資料夾匯入
 netguard.py       SSRF 防護、固定 IP 的連線層（防 DNS rebinding，MCP、協作主控臺與網路搜尋共用）
 memsearch.py      伺服器模式：記憶向量、混合／重排序檢索、關鍵字備援、自動記憶
 version.py        唯一的版本常數（web.py 的 VERSION、MCP clientInfo／User-Agent）
+preset_legacy.py  舊版出廠預設代理提示詞，只用來升級未修改過的 agent
 runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）、執行中任務登記與可續傳的事件紀錄（RunLog）
 db.py             Turso（HTTP API）/ 本機 SQLite 資料層 + schema（舊資料庫自動補欄位）
 hub.py            協作主控臺核心：群組、發言排程、任務 / 相依 / 目標拆解、跨實例 / A2A / OpenAI / Webhook 呼叫、hub_* 工具

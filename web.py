@@ -37,6 +37,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 import db as db_mod
+import preset_legacy as _preset_legacy
 import hub as hub_mod
 import hub_api
 import llm as llm_mod
@@ -227,6 +228,20 @@ def _seed_preset_agents():
     db.set_setting(db_mod.SETTING_PRESETS_SEEDED, json.dumps(sorted(seeded)))
 
 
+def _upgrade_preset_agents():
+    """Bring unedited built-in / preset agents up to the current prompts (once per PRESETS_VERSION).
+    Values the user changed are kept; see db.preset_upgrade."""
+    if db.get_setting(db_mod.SETTING_PRESETS_UPGRADED) == db_mod.PRESETS_VERSION:
+        return
+    agents = db.list_agents()
+    for a in agents:
+        ch = db_mod.preset_upgrade(a, [x["name"] for x in agents if x["id"] != a["id"]])
+        if ch:
+            db.update_agent(a["id"], ch)
+            a.update(ch)
+    db.set_setting(db_mod.SETTING_PRESETS_UPGRADED, db_mod.PRESETS_VERSION)
+
+
 SETTING_WS_IMPORTED = "workspace_imported_from_disk"
 
 
@@ -254,6 +269,7 @@ def _import_legacy_workspace():
 if MODE == "server":
     _ensure_builtin_agent()
     _seed_preset_agents()
+    _upgrade_preset_agents()
     try:
         _import_legacy_workspace()
     except Exception as _exc:  # noqa: BLE001
@@ -529,6 +545,7 @@ def health():
 def mode():
     return {**_mode_info(), "default_agent": db_mod.DEFAULT_AGENT,
             "preset_agents": db_mod.PRESET_AGENTS,
+            "presets_version": db_mod.PRESETS_VERSION, "preset_legacy": _preset_legacy.LEGACY_AGENTS,
             "limits": {"upload_max_bytes": UPLOAD_MAX_BYTES, "preview_max_bytes": PREVIEW_MAX_BYTES,
                        "edit_max_bytes": EDIT_MAX_BYTES},
             "projects": project_limits(),
@@ -1373,6 +1390,8 @@ class ChatIn(BaseModel):
     session_title: str | None = Field(None, max_length=500)   # 瀏覽器模式：對話標題（決定對話資料夾名稱）
     # 權限模式（兩種儲存模式皆可）：readonly / smart / root；不送 = 沿用對話記住的、agent 預設或 smart
     permission_mode: str | None = None
+    # interface language of the client ("en", "zh-Hant", …): only a fallback for the reply language
+    ui_lang: str | None = Field(None, max_length=20)
     approved_categories: list[str] | None = None   # 瀏覽器模式：本對話已「都允許」的操作類別
     # v2.9 專案：伺服器模式 = 新對話建立在這個專案裡（既有對話以對話記住的專案為準）；
     # 瀏覽器模式 = 前端帶上專案內容 {name, description, instructions, files: [{name, content}]}
@@ -1521,6 +1540,7 @@ def chat(body: ChatIn):
                                    url_check=outbound_check, permission_mode=pmode,
                                    approval_gate=gate, provider=provider, model=model,
                                    workspace_cwd=conv_dir)
+            kw["ui_lang"] = body.ui_lang or ""
             res = run_agent(user_message=body.message, **kw)
             d.touch_session(sid)
             if project:
@@ -1584,7 +1604,7 @@ def chat(body: ChatIn):
                   mcp_servers=body.mcp_servers or [], workspace=ws, disabled=DISABLED,
                   find_agent=find_agent, file_url=file_url_for(body.client_id),
                   url_check=outbound_check, permission_mode=pmode, approval_gate=gate,
-                  workspace_cwd=conv_dir)
+                  workspace_cwd=conv_dir, ui_lang=body.ui_lang or "")
 
     return stream_run(run_fn, run_id, cancel,
                       {"type": "run_started", "run_id": run_id, "session_id": sid, "mode": MODE,

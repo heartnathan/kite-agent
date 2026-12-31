@@ -159,6 +159,8 @@ Kite now works much like Claude Code / claude.ai:
 
 **Preset agents**: Assistant (built in), 💻 Coder, 🔎 Researcher, ✍️ Writer, 📊 Data Analyst, 🌐 Translator, 🗂️ Planner. Each has its own prompt and tool set and can be freely edited or deleted; once deleted they are not added back automatically.
 
+**Reply language and prompt upgrades (v2.11)**: the built-in and preset prompts no longer default to one language. Agents reply in the language the user writes in; the interface language (sent by the web UI as `ui_lang`) is only a fallback when that is unclear, and the Translator translates into your language unless you name a target. Chinese replies follow the user's script, and the script used in Taiwan is always called 「正體中文」. The prompts also cover the newer tools (`read_document`, `download_file`, `multi_edit`, background shells, memory search). On first start, agents that still hold an earlier shipped prompt, name, description or tool list (including the Chinese-only prompts from v2.0 to v2.5) are updated to the new version; every field you edited yourself is left as it is. Browser mode does the same in IndexedDB.
+
 | Feature | Description |
 |---|---|
 | 💬 Streaming chat | OpenAI-compatible APIs (OpenAI / Mistral / OpenRouter / Groq / Ollama / vLLM…), `stream=true` sends token by token to the browser over SSE; a keepalive is sent every 15 seconds during long tool runs (`KITE_SSE_KEEPALIVE_SEC`), and responses carry `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` to avoid proxy buffering; **automatic resume after disconnect** (see "Streaming and resume after disconnect" above) |
@@ -576,6 +578,7 @@ skills.py         SKILL.md / .zip parsing, folder import
 netguard.py       SSRF protection, pinned-IP transport (DNS rebinding) used by MCP, the hub and web search
 memsearch.py      Server mode: memory vectors, hybrid / rerank retrieval, keyword fallback, automatic memory
 version.py        Single version constant (web.py VERSION, MCP clientInfo / User-Agent)
+preset_legacy.py  Earlier shipped preset prompts, used only to upgrade unedited agents
 runctl.py         Stop (cancel tokens), approval gate (Smart mode waits for user approval), running-task registry and resumable event log (RunLog)
 db.py             Turso (HTTP API) / local SQLite data layer + schema (adds columns to older databases automatically)
 hub.py            Collaboration console core: rooms, speaking schedule, tasks / dependencies / goal breakdown, cross-instance / A2A / OpenAI / Webhook calls, hub_* tools

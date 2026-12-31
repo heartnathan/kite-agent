@@ -351,6 +351,22 @@ def resolve_default(db) -> tuple[dict | None, str]:
     return provider, model
 
 
+_UI_LANGS = {"en": "English", "zh-hant": "Chinese, 正體中文 (Traditional Chinese)",
+             "zh-tw": "Chinese, 正體中文 (Traditional Chinese)", "zh-hk": "Chinese, 正體中文 (Traditional Chinese)",
+             "zh-hans": "Chinese (Simplified)", "zh-cn": "Chinese (Simplified)", "ja": "Japanese", "ko": "Korean"}
+
+
+def ui_language_name(code: str | None) -> str:
+    """Readable name of the client's interface language ("" when unknown or not sent)."""
+    c = str(code or "").strip().lower().replace("_", "-")[:20]
+    if not c:
+        return ""
+    if c in _UI_LANGS:
+        return _UI_LANGS[c]
+    base = c.split("-")[0]
+    return _UI_LANGS.get(base, "") or (c if all(ch.isalnum() or ch == "-" for ch in c) else "")
+
+
 SUMMARY_PROMPT = (
     "You are a conversation summarizer. Condense the earlier conversation below (including tool calls and results) "
     "into a bulleted summary. Keep: the user's goals and requirements, confirmed facts and figures, decisions made, "
@@ -368,7 +384,7 @@ BASE_GUIDANCE = """## How to work
 - Verify your work: run the tests, the build, or the relevant command, and read the errors and fix them before reporting success. Never claim something works without checking.
 - When several tool calls are independent, make them in the same turn so they run in parallel.
 - If you are blocked or something is ambiguous in a way that changes the result, say so plainly and ask one short question.
-- Reply in the user's language."""
+- Reply in the language the user writes in, not a fixed default."""
 
 PLAN_MODE_PROMPT = """## Plan mode is active
 The user wants a plan before any change is made. You MUST NOT modify anything: do not write, edit, move or delete files, run code, or change any data; only read-only tools are available.
@@ -475,7 +491,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
               history_offset: int = 0, depth: int = 0, url_check=None,
               permission_mode: str | None = None, approval_gate=None,
               workspace_cwd: str = "", hub_ctx: dict | None = None,
-              bg_owner: str = "") -> dict:
+              bg_owner: str = "", ui_lang: str = "") -> dict:
     cancel = cancel or CancelToken()
     mode = perm_mod.normalize_mode(permission_mode)
     # background shell owner: a top-level run creates a new one; subagents reuse the parent's (cleaned up only when the top-level run ends)
@@ -527,7 +543,7 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
                         user_message=task, store=SubStore(store), emit=sub_emit,
                         cancel=cancel, skills=skills, mcp_servers=mcp_servers,
                         workspace=workspace, disabled=disabled, find_agent=find_agent,
-                        file_url=file_url, depth=depth + 1, url_check=url_check,
+                        file_url=file_url, depth=depth + 1, url_check=url_check, ui_lang=ui_lang,
                         permission_mode="readonly" if mode == "plan" else mode,   # subagents inherit the permission mode and cannot escalate (plan → read-only)
                         approval_gate=approval_gate,
                         workspace_cwd=workspace_cwd, hub_ctx=hub_ctx)
@@ -638,6 +654,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
             parts.append(PLAN_MODE_PROMPT)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         env = [f"Current time: {now}"]
+        lang_name = ui_language_name(ui_lang)
+        if lang_name:
+            env.append(f"Interface language: {lang_name}. Use it only when the user's own language is unclear; "
+                       "otherwise reply in the language the user writes in.")
         if workspace and any(n in allowed for n in ("write_file", "read_file", "run_shell")):
             if workspace_cwd:
                 env.append(f"You have a workspace. This conversation's folder is /{workspace_cwd}: relative paths in file tools "

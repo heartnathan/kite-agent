@@ -1025,7 +1025,7 @@ res, evs = run_simple(deep)
 check("子代理層數限制（預設 2 層）", deep.seen[:3] == [True, True, False], deep.seen)
 
 # 上下文摘要
-agent_mod.CONTEXT_CHARS = 3000
+agent_mod.CONTEXT_CHARS = 4000   # the built-in system prompt alone is ~3k chars since 2.11
 long_hist = []
 for i in range(12):
     long_hist += [{"role": "user", "content": f"問題{i} " + "字" * 300},
@@ -1044,7 +1044,7 @@ llm.chat_once = lambda *a, **k: {"content": "【摘要】討論了 12 個問題"
 res, evs = run_simple(count_stream, history=long_hist, msg="最新問題")
 cs = [e for e in evs if e["type"] == "context_summary"]
 check("上下文過長自動摘要", cs and cs[0]["covered"] > 0 and "【摘要】" in count_stream.sys, types_of(evs))
-check("摘要後送出的內容在預算內", count_stream.sizes[-1] <= 3000 * 1.2, count_stream.sizes)
+check("摘要後送出的內容在預算內", count_stream.sizes[-1] <= 4000 * 1.2, count_stream.sizes)
 agent_mod.CONTEXT_CHARS = 120000
 llm.chat_once = _orig_once
 llm.chat_stream = _orig_stream
@@ -3110,7 +3110,7 @@ res, evs = run_simple(lambda *a, **k: iter([{"type": "delta", "content": a[2][0]
 check("專案指示：放進系統提示", "## Project instructions" in res["content"] and "NEAR-RULE" in res["content"]
       and "ROOT-RULE" in res["content"] and res["content"].index("NEAR-RULE") < res["content"].index("ROOT-RULE"))
 check("系統提示：Claude Code 風格工作指引", "## How to work" in res["content"] and "todo_write" in res["content"]
-      and "Reply in the user's language" in res["content"])
+      and "Reply in the language the user writes in" in res["content"])
 res, evs = run_simple(lambda *a, **k: iter([{"type": "delta", "content": a[2][0]["content"]}]), workspace=tempfile.mkdtemp())
 check("專案指示：沒有檔案就不加標題", "Project instructions" not in res["content"])
 
@@ -3432,7 +3432,7 @@ check("run_agent passes hub depth + 1 to MCP (hub run at depth 2 → 3; plain ch
 
 section("Single version constant")
 import version as _ver  # noqa: E402
-check("version.py VERSION is 2.10.0", _ver.VERSION == "2.10.0", _ver.VERSION)
+check("version.py VERSION is 2.11.0", _ver.VERSION == "2.11.0", _ver.VERSION)
 check("mcp_client CLIENT_VERSION / clientInfo / User-Agent come from version.py",
       mcp_client.CLIENT_VERSION == _ver.VERSION and mcp_client.CLIENT_INFO["version"] == _ver.VERSION
       and _ver.VERSION in mcp_client.user_agent())

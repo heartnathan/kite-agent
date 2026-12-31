@@ -2913,6 +2913,25 @@ const ServerStore = {
   async llmReady() { return !!state.info?.llm_ready; },
 };
 
+function presetUpgradeAll(agents, info) {
+  const legacy = info.preset_legacy || {};
+  const current = { builtin: info.default_agent || {} };
+  for (const p of info.preset_agents || []) current[p.id] = p;
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  let changed = false;
+  for (const a of agents) {
+    const cur = current[a.id], leg = legacy[a.id];
+    if (!cur || !leg) continue;
+    for (const k of ["system_prompt", "description"]) {
+      if (cur[k] != null && a[k] !== cur[k] && (leg[k] || []).includes(a[k])) { a[k] = cur[k]; changed = true; }
+    }
+    if (cur.name && a.name !== cur.name && (leg.name || []).includes(a.name)
+        && !agents.some((x) => x !== a && x.name === cur.name)) { a.name = cur.name; changed = true; }
+    if ("enabled_tools" in cur && a.enabled_tools != null && !same(a.enabled_tools, cur.enabled_tools)
+        && (leg.enabled_tools || []).some((v) => same(v, a.enabled_tools))) { a.enabled_tools = cur.enabled_tools; changed = true; }
+  }
+  return changed;
+}
 const BrowserStore = {
   async ensureDefaults() {
     let agents = await KV.get("agents", null);
@@ -2934,6 +2953,13 @@ const BrowserStore = {
     }
     if (added) await KV.set("agents", agents);
     await KV.set("presetsSeeded", [...seeded]);
+    // Bring unedited built-in / preset agents up to the current prompts (same rule as db.preset_upgrade on the server):
+    // a field is replaced only when it still exactly matches an earlier shipped version, so user edits are kept.
+    const pv = state.modeInfo.presets_version || "";
+    if (pv && (await KV.get("presetsUpgraded", "")) !== pv) {
+      if (presetUpgradeAll(agents, state.modeInfo)) await KV.set("agents", agents);
+      await KV.set("presetsUpgraded", pv);
+    }
     let cid = await KV.get("client_id", null);
     if (!cid) { cid = uid("c").replace("_", "") + uid("x").slice(2); await KV.set("client_id", cid); }
     state.clientId = cid;
@@ -5548,6 +5574,7 @@ async function send(override) {
   let body;
   try { body = await S.chatBody(text); }
   catch (e) { alert(e.message); return; }
+  body.ui_lang = LANG;        // interface language: only a fallback for the reply language
   body.run_id = newRunId();   // 先決定 run_id：連 run_started 都沒收到也能續傳
   if (fromInput) { input.value = ""; input.style.height = "auto"; }
   input.placeholder = t("composer.ph");
