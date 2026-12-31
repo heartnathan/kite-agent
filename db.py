@@ -241,6 +241,28 @@ CREATE TABLE IF NOT EXISTS provider_models (
     PRIMARY KEY (provider_id, model)
 );
 
+CREATE TABLE IF NOT EXISTS mcp_oauth (
+    server_id TEXT PRIMARY KEY,
+    issuer TEXT DEFAULT '',
+    resource TEXT DEFAULT '',
+    as_meta TEXT DEFAULT '{}',
+    client TEXT DEFAULT '{}',
+    access_token TEXT DEFAULT '',
+    refresh_token TEXT DEFAULT '',
+    expires_at REAL DEFAULT 0,
+    scope TEXT DEFAULT '',
+    status TEXT DEFAULT 'none',
+    error TEXT DEFAULT '',
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth_pending (
+    state TEXT PRIMARY KEY,
+    server_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory_vectors (
     memory_id TEXT NOT NULL,
     model TEXT NOT NULL,
@@ -1090,6 +1112,8 @@ class DB:
         if not self.get_mcp(sid):
             return False
         self.execute("DELETE FROM mcp_servers WHERE id = ?", (sid,))
+        self.execute("DELETE FROM mcp_oauth WHERE server_id = ?", (sid,))
+        self.execute("DELETE FROM mcp_oauth_pending WHERE server_id = ?", (sid,))
         return True
 
     # ---------- 長期記憶 ----------

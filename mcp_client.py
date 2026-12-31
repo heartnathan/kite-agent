@@ -283,7 +283,8 @@ def http_error(method: str, url: str, status: int, body: str = "", kind: str = "
                 "blocked before it reached the MCP server itself. Open \"Diagnostics\" to see whether an env proxy was used, "
                 "the address actually connected to, and the response headers; also check whether auth is required and the token is correct.)")
     elif status in (401, 403):
-        msg += " (Check whether auth is required and the token is correct.)"
+        msg += (" (Check whether auth is required and the token is correct. If the server uses OAuth, press "
+                "\"Connect\" (or \"Reconnect\") for it in Settings → MCP.)")
     return MCPHTTPError(msg, status=status)
 
 
@@ -427,6 +428,12 @@ def _shutdown(resp):
         pass
 
 
+# OAuth hook (server mode): an object with token(cfg) -> str | None and refresh(cfg, failed_token) -> str | None,
+# set by web.py to mcp_oauth.Provider. Servers connected with "Connect" (MCP authorization) get
+# "Authorization: Bearer <access token>" on every request to their origin, refreshed once on HTTP 401.
+OAUTH = None
+
+
 class MCPClient:
     def __init__(self, cfg: dict, cancel: CancelToken | None = None,
                  timeout: float | None = None, url_check=None, ip_check=None,
@@ -462,6 +469,12 @@ class MCPClient:
         self._diag: dict = {"env_proxy_vars": env_proxy_vars(), "env_proxy_enabled": env_use_proxy(),
                             "attempts": []}
         self._connected_ips: dict[str, str] = {}
+        self._oauth_token = None
+        if OAUTH is not None and self.cfg.get("id"):
+            try:
+                self._oauth_token = OAUTH.token(self.cfg)
+            except Exception:  # noqa: BLE001
+                self._oauth_token = None
         self._client = self._make_http()
         self._hid = self.cancel.register(self._on_cancel)
         # for the SSE transport
@@ -716,6 +729,8 @@ class MCPClient:
         if same_origin(self._origin_url, target):
             for k, v in (self.cfg.get("headers") or {}).items():
                 h[k] = v                      # case-insensitive override (User-Agent included)
+            if self._oauth_token:
+                h["Authorization"] = f"Bearer {self._oauth_token}"   # OAuth wins over a static token
         if self.hub_depth is not None:
             h[HUB_DEPTH_HEADER] = str(self.hub_depth)   # after user headers: a custom header cannot lower it
         if body:
@@ -756,12 +771,26 @@ class MCPClient:
         must not become GET); every redirect target passes url_check; cross-origin redirects are refused by default
         (followed only with KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT=1, without sending the token / custom headers)."""
         client = client or self._client
-        for _ in range(MAX_REDIRECTS + 1):
+        retried_auth = False
+        for _ in range(MAX_REDIRECTS + 2):
             headers = self._headers(url, extra, body=json_body is not None)
             req = client.build_request(method, url, json=json_body, headers=headers,
                                        timeout=timeout or self._tmo(deadline))
             r = client.send(req, stream=stream)
             self._record(method, url, req, r)
+            if (r.status_code == 401 and self._oauth_token and not retried_auth and OAUTH is not None
+                    and same_origin(self._origin_url, url)):
+                # expired / revoked access token: refresh once (shared with other instances via the database)
+                retried_auth = True
+                new = None
+                try:
+                    new = OAUTH.refresh(self.cfg, self._oauth_token)
+                except Exception:  # noqa: BLE001
+                    new = None
+                if new:
+                    r.close()
+                    self._oauth_token = new
+                    continue
             loc = r.headers.get("location")
             if r.status_code not in (301, 302, 303, 307, 308) or not loc:
                 if stream:

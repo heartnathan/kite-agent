@@ -41,6 +41,7 @@ import hub as hub_mod
 import hub_api
 import llm as llm_mod
 import mcp_client
+import mcp_oauth
 import mcp_skills
 import memsearch
 import netguard
@@ -99,7 +100,12 @@ if os.environ.get("CORS_ORIGIN"):
 # 程式呼叫可用標頭 Authorization: Bearer <KITE_PASSWORD>。
 SESSION_COOKIE = "kite_session"
 SESSION_MAX_AGE = 30 * 24 * 3600
-AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico", "/theme.css"}
+AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico", "/theme.css",
+               # MCP OAuth: the authorization server redirects the browser here (cookies may not be sent on that
+               # cross-site navigation); protected by the single-use state stored in the database
+               "/api/mcp/oauth/callback",
+               # Client ID Metadata Document: fetched by authorization servers, contains no secrets
+               "/api/mcp/oauth/client-metadata.json"}
 
 
 
@@ -2220,6 +2226,8 @@ def _public_mcp(s: dict) -> dict:
     out["auth_masked"] = db_mod.mask_key(auth) if auth else ""
     out["custom_headers"] = {k: db_mod.mask_key(v) for k, v in hdrs.items()
                              if k.lower() != "authorization"}
+    if db is not None and s.get("id"):
+        out["oauth"] = mcp_oauth.public_status(mcp_oauth.OAuthStore(db).get(s["id"]))   # never a token
     return out
 
 
@@ -2282,6 +2290,8 @@ def update_mcp(sid: str, body: MCPPatch):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"Update failed: {exc}")
     _forget_mcp_skills(cur)          # settings changed: re-list skills on next use
+    if mcp_client.clean_url(cfg["url"]) != mcp_client.clean_url(cur["url"]):
+        mcp_oauth.OAuthStore(d).delete(sid)   # tokens are bound to the old resource URL
     return {"server": _public_mcp(s)}
 
 
@@ -2316,6 +2326,94 @@ def _run_mcp_test(cfg: dict) -> dict:
     if diag:
         out["diagnostics"] = diag
     return out
+
+
+# ---------------------------------------------------------------- MCP OAuth (server mode; see mcp_oauth.py)
+
+if db is not None:
+    mcp_client.OAUTH = mcp_oauth.Provider(db, outbound_check)
+
+
+class OAuthConnectIn(BaseModel):
+    client_id: str | None = Field(None, max_length=500)       # pre-registered client (when DCR / CIMD are unavailable)
+    client_secret: str | None = Field(None, max_length=2000)
+
+
+def _public_url(request: Request) -> str:
+    return mcp_oauth.public_base_url(request.headers, str(request.base_url))
+
+
+@app.post("/api/mcp/{sid}/oauth/connect")
+def mcp_oauth_connect(sid: str, request: Request, body: OAuthConnectIn | None = None):
+    """Start the authorization flow: returns {"authorize_url"} to open in a browser window, or
+    {"needs_client": true, "detail", "redirect_uri"} when a client id must be entered."""
+    d = need_db()
+    s = d.get_mcp(sid)
+    if not s:
+        raise HTTPException(404, "MCP server not found")
+    manual = None
+    if body and (body.client_id or "").strip():
+        manual = {"client_id": body.client_id.strip(), "client_secret": (body.client_secret or "").strip()}
+    pub = _public_url(request)
+    try:
+        url = mcp_oauth.start(d, s, public_url=pub, url_check=outbound_check, manual=manual)
+    except mcp_oauth.OAuthError as exc:
+        if exc.code == "needs_client":
+            return {"needs_client": True, "detail": str(exc), "redirect_uri": pub.rstrip("/") + "/api/mcp/oauth/callback"}
+        raise HTTPException(400, str(exc))
+    return {"authorize_url": url}
+
+
+_OAUTH_DONE_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Kite · MCP</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/theme.css">
+<style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;
+background:var(--bg,#fafafa);color:var(--text,#222)}main{max-width:460px;padding:24px;text-align:center}
+.ok{color:#1a7f37}.err{color:#c0392b}</style></head><body><main><h2 class="%(cls)s">%(title)s</h2><p>%(msg)s</p>
+<p><a href="/">%(back)s</a></p></main><script>
+try { if (window.opener) { window.opener.postMessage(%(payload)s, window.location.origin); setTimeout(function(){ window.close(); }, %(delay)d); } } catch (e) {}
+</script></body></html>"""
+
+
+@app.get("/api/mcp/oauth/callback", include_in_schema=False)
+def mcp_oauth_callback(request: Request):
+    """Redirect target of the authorization server. Works on any instance (state lives in the database)."""
+    if db is None:
+        return Response("MCP OAuth needs server mode", status_code=409)
+    params = dict(request.query_params)
+    res = mcp_oauth.finish(db, params, url_check=outbound_check)
+    import html as _html
+    payload = json.dumps({"type": "kite-mcp-oauth", "server_id": res["server_id"], "ok": res["ok"]})
+    page = _OAUTH_DONE_PAGE % {
+        "cls": "ok" if res["ok"] else "err",
+        "title": "✓ Connected" if res["ok"] else "Not connected",
+        "msg": _html.escape("You can close this window and go back to Kite." if res["ok"] else res["error"]),
+        "back": "Back to Kite", "payload": payload, "delay": 600 if res["ok"] else 4000}
+    return Response(page, media_type="text/html", status_code=200 if res["ok"] else 400,
+                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/api/mcp/oauth/client-metadata.json", include_in_schema=False)
+def mcp_oauth_client_metadata(request: Request):
+    pub = _public_url(request)
+    return JSONResponse(mcp_oauth.client_metadata(pub, pub.rstrip("/") + "/api/mcp/oauth/callback"),
+                        headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.post("/api/mcp/{sid}/oauth/disconnect")
+def mcp_oauth_disconnect(sid: str, forget_client: bool = False):
+    """Forget the tokens (and, with forget_client=1, the client registration / entered client id)."""
+    d = need_db()
+    s = d.get_mcp(sid)
+    if not s:
+        raise HTTPException(404, "MCP server not found")
+    st = mcp_oauth.OAuthStore(d)
+    row = st.get(sid)
+    if row:
+        if forget_client:
+            st.delete(sid)
+        else:
+            st.put(sid, access_token="", refresh_token="", expires_at=0, status="none", error="", scope="")
+    return {"server": _public_mcp(d.get_mcp(sid))}
 
 
 @app.post("/api/mcp/{sid}/test")
