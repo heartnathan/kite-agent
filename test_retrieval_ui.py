@@ -86,7 +86,7 @@ env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "TURSO_A
 env.update({"HOST": "127.0.0.1", "KITE_LOCAL_DB": "1", "KITE_PASSWORD": "pw", "DATA_DIR": os.path.join(TMP, "data"),
             "KITE_ALLOW_PRIVATE_URLS": "1", "KITE_TAVILY_ENDPOINT": TAV + "/search", "PYTHONUNBUFFERED": "1"})
 log = open(os.path.join(TMP, "server.log"), "w")
-srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port),
+srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "web:app", "--host", "127.0.0.1", "--port", str(port),
                         "--log-level", "warning"], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
 BASE = f"http://127.0.0.1:{port}"
 for _ in range(300):

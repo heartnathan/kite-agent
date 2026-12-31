@@ -136,7 +136,7 @@ def start_server(name, extra):
                 "KITE_LLM_RETRY_DELAY": "0.01", "KITE_AUTO_MEMORY_TIMEOUT": "1"})
     env.update(extra)
     log = open(os.path.join(TMP, f"server_{name}.log"), "w")
-    p = subprocess.Popen([sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port),
+    p = subprocess.Popen([sys.executable, "-m", "uvicorn", "web:app", "--host", "127.0.0.1", "--port", str(port),
                           "--log-level", "warning"], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     PROCS.append(p)
     base = f"http://127.0.0.1:{port}"
