@@ -68,6 +68,39 @@
 - 伺服器模式：記在 `sessions.model` / `sessions.model_provider_id`（舊資料庫啟動時自動補欄位，舊對話＝跟隨預設）；瀏覽器模式：記在 IndexedDB 的對話資料。
 - 送出時以 `model`（伺服器模式另帶 `provider_id`）放進 `/api/chat`，覆寫 agent / 全域預設；**子代理沿用同一個模型**。實際使用的模型會出現在 `run_started.model`。
 
+## 嵌入、重排序、網路搜尋與自動記憶（伺服器模式）
+
+全部在 **⚙️ 設定 → 🔌 模型供應商**，需要伺服器模式（資料庫）。金鑰只來自你自己的供應商／搜尋設定（自備金鑰），程式裡沒有內建任何金鑰。
+
+**模型類型。** 一個供應商就是一筆設定，它的對話、嵌入、重排序模型列在一起。每個模型都有類型（`chat` 對話／`embedding` 嵌入／`rerank` 重排序），並標出類型是怎麼來的：
+
+| 標記 | 來源 | 意思 |
+|---|---|---|
+| ✓ 自動偵測 | `metadata` | 供應商的 `/models` 回應裡就寫了。只採用對照過官方文件的欄位：Cohere 的 `endpoints`（`chat`／`embed`／`rerank`）、OpenRouter 的 `architecture.output_modalities` 與 `endpoints`（`/api/v1/embeddings`、`/api/v1/rerank`）、Jina 的 `output_modalities: ["embeddings"]`、Mistral 的 `capabilities.embedding`／`capabilities.completion_chat` |
+| ✓ 測試確認 | `probe` | 按 🔍 做一次很小的測試呼叫：依序試 `/embeddings`、`/rerank`、`/chat/completions`，第一個有回應的決定類型 |
+| ~ 依名稱猜測 | `name` | 模型 id 含 `rerank` → 重排序，含 `embed` → 嵌入（OpenAI 的 `/models` 沒有類型欄位，所以 OpenAI 的模型都是用猜的） |
+| ~ 未知，假設為對話 | `default` | 什麼線索都沒有 |
+| ✎ 你設定的 | `user` | 在清單裡改過，或手動新增的；重新拉取模型不會覆蓋，🔍 也只會回報結果、不會改掉 |
+
+`/models` 清單裡沒有的模型，可以用「＋ 新增模型」手動加上並指定類型。聊天框的模型選單只列對話模型。
+
+**呼叫方式。** 嵌入用 OpenAI 相容的 `POST {base_url}/embeddings`，送 `{model, input: [...]}`，讀 `data[i].embedding`（依 `index` 排序）。重排序用 `POST {base_url}/rerank`，送 `{model, query, documents}`，讀 `results[]`（Cohere v2、Jina）或 `data[]`（Voyage），每筆是 `{index, relevance_score}`；不送 `top_n`／`top_k`，因為各家參數名稱不同（省略時都會回傳全部文件）。Cohere 的重排序要把供應商位址設成 `https://api.cohere.com/v2`；Jina 是 `https://api.jina.ai/v1`（Jina 的 `/models` 把 id 列成 `jina-ai/<模型>`，但它的嵌入／重排序請求用的是不帶前綴的名稱，所以 `api.jina.ai` 會自動去掉前綴）。
+
+**記憶檢索。** 選一個**預設嵌入模型**（可再選**預設重排序模型**）之後：
+- 每則記憶在儲存時就算好向量；舊記憶（或用別的模型算過的記憶）會在下次搜尋記憶時補算（每次最多 `KITE_EMBED_LAZY_MAX` 則）；
+- 向量存在 `memory_vectors` 資料表（記憶 id、模型、維度、float32 BLOB）；餘弦相似度在 Python 裡計算，所以本機 SQLite 和 Turso／sqld 行為一樣，不依賴 libSQL 的向量函式；記憶是載入後在記憶體裡比對，伺服器最多保留 2000 則記憶，這個量沒問題；
+- 分數 = `0.7 × 餘弦相似度 + 0.3 × 關鍵字分數`；有重排序模型時，前 20 名再交給重排序模型排序；
+- `memory_search` 工具、系統提示裡的記憶區塊、長期記憶分頁的搜尋框都用這套；
+- 沒設嵌入模型，或嵌入出任何錯（HTTP 錯誤、逾時、網址被擋、回應格式不對）→ 安靜地改用原本的關鍵字搜尋（同一種錯誤每個行程只記一次 log）。重排序出錯則保留混合排序的結果。
+
+瀏覽器模式只有關鍵字搜尋（沒有資料庫可以存向量），網路搜尋也固定用 DuckDuckGo。
+
+**網路搜尋。** `search_web` 使用「設定 → 🔎 網路搜尋」選的服務：**DuckDuckGo**（預設，免金鑰）、**Tavily**（`POST https://api.tavily.com/search`，`Authorization: Bearer`）、**Jina**（`POST https://s.jina.ai/`，`Authorization: Bearer`、`Accept: application/json`，加上 `X-Respond-With: no-content` 只取摘要）或 **SearXNG**（`GET {base}/search?q=…&format=json`；該站必須開啟 json 格式；選填的金鑰會放在 `Authorization`）。不論哪一家，工具輸出格式都一樣：標題、網址、摘要。金鑰和供應商金鑰一樣存在資料庫，API 只會回傳遮罩後的樣子。請求套用和 `web_fetch` 相同的 SSRF 規則：不能連私有／迴路／雲端中繼資料位址（檢查的是實際連線的 IP）、不跟隨轉址；設定 `KITE_ALLOW_PRIVATE_URLS=1` 可以連自己內網的 SearXNG（中繼資料位址仍然封鎖）。`KITE_TAVILY_ENDPOINT`／`KITE_JINA_SEARCH_ENDPOINT` 可以改用其他端點（例如 `https://eu.s.jina.ai/`）。
+
+**自動記憶**（開關，**預設開啟**）。每次回覆完成後（不是被停止、不是出錯、也不是計畫模式的計畫），伺服器會**多做一次模型呼叫**——用設定裡的**記憶模型**，沒設就用這個對話的模型——讀你最後一則訊息和回覆，以 JSON 回傳關於你的長期事實（最多 3 則；不收任務細節和機密資料）。已經記過的會略過（有嵌入模型時看向量相似度是否 ≥ `KITE_MEMORY_DEDUP_SIM`，否則看文字是否相同或字詞重疊達 80%）。新的會像 `memory_save` 一樣存起來（標籤 `auto`），並在對話裡顯示「🧠 自動記住」。工具清單裡沒有記憶工具的 agent 不會做。任何失敗都只記 log，絕不影響對話。
+
+*為什麼在串流結束前做：* 在函式主機（Enzonic 等）上，回應一結束實例就可能被凍結，`stream_end` 之後才開始的工作可能永遠做不完。所以擷取放在這次執行裡面：回覆已經串流完、`done` 事件已送出之後，`stream_end` 之前，並且有 `KITE_AUTO_MEMORY_TIMEOUT` 秒的硬性上限（預設 20）。回覆本身不會被拖慢；代價是這次執行（和那個 POST）會為了這一次呼叫多開著一下，最多到上限。這段期間按 ■ 停止會直接略過。
+
 ## 串流與斷線續傳（v2.2）
 
 部署在反向代理 / PaaS 後面時，SSE 連線可能被代理逾時、緩衝、切斷或改寫。v2.2 起**執行與連線脫鉤**：
@@ -128,14 +161,14 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 
 | 功能 | 說明 |
 |---|---|
-| 💬 串流對話 | OpenAI 相容 API（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive（`KITE_SSE_KEEPALIVE_SEC`），回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform` 避免代理緩衝；**連線中斷自動續傳**（見上方「串流與斷線續傳」） |
+| 💬 串流對話 | OpenAI 相容 API（OpenAI / Mistral / OpenRouter / Groq / Ollama / vLLM…），`stream=true` 逐 token 經 SSE 送到瀏覽器；長時間工具執行期間每 15 秒送 keepalive（`KITE_SSE_KEEPALIVE_SEC`），回應帶 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform` 避免代理緩衝；**連線中斷自動續傳**（見上方「串流與斷線續傳」） |
 | ⏱ 不設逾時 | LLM 對話請求 `timeout=None`、agent 迴圈沒有總時間上限、`run_shell` / `run_python` 預設不設逾時；用 **■ 停止按鈕**中斷（會真的殺掉子行程、關閉連線）。MCP 請求例外：每個請求預設最多 60 秒（`KITE_MCP_REQUEST_TIMEOUT_SEC`，設 0 = 不限），避免伺服器只送 keep-alive 時永遠卡住 |
 | 🔁 Agent 迴圈 | 預設最多 30 輪（可調到 500）、同一輪多個工具呼叫**平行執行**、LLM 錯誤自動重試（網路錯誤 / 429 / 5xx，指數退避）、對話過長自動摘要較早的內容 |
 | 🔧 內建工具 | 見下表；對話中的每個工具呼叫是一張可收合的卡片：圖示、名稱、一行參數摘要（網址 / 路徑 / 指令）、狀態（執行中轉圈 / 完成 / 失敗）與耗時；展開後顯示完整參數與結果（語法上色、長內容截斷可「顯示全部」、複製按鈕、shell 輸出用終端機樣式），產生的檔案可直接在預覽面板開啟；連續的工具呼叫自動分成一組 |
 | 🧩 Skills | `SKILL.md` 格式（front matter `name` / `description` + 本文），系統提示只放名稱與描述，agent 用 `load_skill` 取全文；可上傳 `.md` 或 `.zip`（含 SKILL.md 的資料夾，附帶文字檔一起收錄）；啟動時自動匯入 `data/skills/` 與 `skills/` 資料夾 |
 | 🔗 遠端 MCP | Streamable HTTP 與 SSE 兩種傳輸（自動偵測）；表單只要填名稱、URL、類型，需要時勾「需要認證」貼 Token，自訂標頭為選填（見「遠端 MCP 設定」）；工具以 `mcp__<伺服器>__<工具>` 提供；**不支援 stdio**；有「測試連線」 |
 | 📝 待辦清單 | agent 用 `todo_write` 維護計畫，即時顯示在右側面板，並注入系統提示 |
-| 🧠 長期記憶 | `memory_save` / `memory_search` / `memory_delete`，相關記憶自動注入系統提示，可在設定面板管理 |
+| 🧠 長期記憶 | `memory_save` / `memory_search` / `memory_delete`，相關記憶自動注入系統提示，可在設定面板管理；伺服器模式可用嵌入模型依語意搜尋（可加重排序），並在每次回覆後**自動記憶**（見「嵌入、重排序、網路搜尋與自動記憶」） |
 | 🤖 子代理 | `spawn_subagent` 把子任務交給另一個 agent（獨立工具迴圈），預設最多 2 層 |
 | 📁 檔案 | 從 UI 上傳（📎、拖放、貼上）到**目前對話的資料夾**（見「工作區資料夾」）；右側面板、對話中的檔案連結與工具卡片的檔案都能**在頁面內預覽與編輯**（見「線上預覽與編輯」），仍保留下載 |
 | 🤖 多 Agent | 各自的 system prompt、temperature、max tokens、最大輪數、**可用工具勾選**（含 MCP 伺服器）、預設權限模式 |
@@ -145,7 +178,7 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 
 | 工具 | 說明 |
 |---|---|
-| `search_web` | DuckDuckGo 搜尋（免金鑰） |
+| `search_web` | 網路搜尋：預設 DuckDuckGo（免金鑰）；伺服器模式可改用 Tavily、Jina 或 SearXNG |
 | `web_fetch` | 抓網頁並轉成易讀純文字（去掉導覽列 / 頁尾 / 腳本，附 meta 描述，連結轉成絕對網址；PDF 會擷取文字；長頁面用 `start_char` 分段讀），SSRF 防護 |
 | `http_request` | 任意 HTTP 請求（呼叫公開 API），SSRF 防護 |
 | `calculator` | 安全 AST 計算器 |
@@ -163,7 +196,7 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 | `unzip_file` | 解壓縮 `.zip`（預設解到壓縮檔旁的同名資料夾）；含 `..`、絕對路徑、磁碟代號的項目（zip-slip）整個拒絕，符號連結略過，有大小 / 數量上限，同名檔案需 `overwrite=true`；Windows 中文壓縮檔（Big5 / GBK 檔名）會自動辨識（v2.4.3） |
 | `run_shell` / `run_python` | 在工作區執行（cwd = 目前對話資料夾），輸出頭尾截斷，預設不設逾時（可選 `timeout` 參數），停止按鈕會殺掉整個行程群組 |
 | `todo_write` | 待辦清單 |
-| `memory_save` / `memory_search` / `memory_delete` | 長期記憶 |
+| `memory_save` / `memory_search` / `memory_delete` | 長期記憶（`memory_search`：設了嵌入模型時用向量加關鍵字，否則只用關鍵字） |
 | `load_skill` | 載入 skill 全文或附帶檔案 |
 | `spawn_subagent` | 子代理 |
 | `mcp__*` | 遠端 MCP 伺服器的工具（動態） |
@@ -224,6 +257,24 @@ Kite 的操作方式現在接近 Claude Code / claude.ai：
 - **自動類型**：先 POST（Streamable HTTP）初始化；只有回 400 / 404 / 405 / 406 才改試舊版 SSE（GET）。401 / 403 等不會退回。兩種都失敗時，錯誤訊息同時列出兩次嘗試。
 - **錯誤訊息與「診斷」**：顯示失敗的方法、網址（隱藏 query）與狀態碼，HTML 錯誤頁會轉成純文字。測試連線的結果下方有可展開的「診斷」：每一次 HTTP 往返的方法、網址、HTTP 版本、狀態碼、實際連線的位址、是否經過 proxy、偵測到哪些 proxy 環境變數（只顯示名稱）、重點回應標頭（`via`、`server`、`www-authenticate`…）與送出的標頭名稱（值遮罩）。看到 Google 前端的 `403 … Your client does not have permission to get URL /mcp` 時，代表請求在前端就被擋下、沒有到達 MCP 伺服器程式，先看診斷裡「這次實際經過 proxy」與連線位址。
 - **相容性**：舊版存在 `headers` 裡的 `Authorization` 照常使用，編輯時會顯示為「需要認證」已勾選、token 遮罩。伺服器模式（資料庫）與瀏覽器模式（IndexedDB）規則相同。
+
+## MCP 授權（OAuth，伺服器模式）
+
+使用 OAuth 的 MCP 伺服器（回 `401`，並帶 `WWW-Authenticate: Bearer resource_metadata=…`），在「設定 → 🔗 MCP」該伺服器下方按 **🔐 連線（OAuth）**。會開一個視窗到服務的登入／同意頁；你同意之後會回到 Kite、自動關閉視窗，伺服器顯示 **OAuth：已連線**。**重新連線**會重跑一次流程（例如服務撤銷了授權之後）；**中斷連線**會刪除存著的權杖。原本的固定 Token／自訂標頭照樣能用；用 OAuth 連線的伺服器會改送 OAuth 權杖，取代固定的 `Authorization`。
+
+依 MCP 授權規格實作（版本 `2026-07-28`，https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization）：
+
+- **探索**：先用 401 回應 `WWW-Authenticate` 裡的 `resource_metadata` 網址，沒有就依序試 well-known 網址（`/.well-known/oauth-protected-resource/<路徑>`，再試根目錄）——RFC 9728；文件裡的 `resource` 必須和當初請求的資源相符。授權伺服器的中繼資料取自 `authorization_servers` 的第一個，依規格的順序試 RFC 8414 與 OpenID Connect 探索；文件的 `issuer` 必須和使用的 issuer 完全相同。
+- **PKCE**：只用 S256；中繼資料的 `code_challenge_methods_supported` 沒有 `S256` 時，Kite 會拒絕繼續（規格要求）。
+- **用戶端註冊**，依規格的優先順序：你填的用戶端 ID／密鑰 → Client ID Metadata Document（授權伺服器有 `client_id_metadata_document_supported`，而且 Kite 有 https 公開網址時；文件放在 `/api/mcp/oauth/client-metadata.json`）→ 動態用戶端註冊（RFC 7591；規格已標為棄用，為了相容仍支援）→ 都不行就請你填在該服務註冊好的用戶端 ID／密鑰，並顯示要登記的重新導向 URI。用戶端資料綁定授權伺服器的 issuer，不會拿去給別的授權伺服器用。
+- **授權請求**：`response_type=code`、`code_challenge`（S256）、`state`、`resource`（MCP 伺服器的標準 URI，RFC 8707；每次權杖請求也都會帶）、`scope` 取自 `WWW-Authenticate` 的 challenge，沒有就用資源中繼資料的 `scopes_supported`（授權伺服器有列 `offline_access` 時會一併請求，才拿得到 refresh token）。
+- **回呼**：`/api/mcp/oauth/callback`（不需要登入：瀏覽器是從別的網站跳回來的；靠一次性、10 分鐘內有效的 `state` 保護）。在授權碼送出之前，會先把 `iss` 參數和記錄下來的 issuer 比對（RFC 9207）。
+- **重新導向 URI** = 公開網址 + `/api/mcp/oauth/callback`。公開網址優先用 `KITE_PUBLIC_URL`，沒設就用 `X-Forwarded-Proto`／`X-Forwarded-Host`（Enzonic、Pxxl 和多數反向代理都會送），再沒有就用請求本身的網址。必須是 https（或 localhost）。服務顯示 redirect URI 錯誤時，把 `KITE_PUBLIC_URL` 設成你開啟 Kite 用的那個 https 網址。
+- **儲存**：用戶端註冊資料、`state`、PKCE verifier 和權杖都存在資料庫（`mcp_oauth`、`mcp_oauth_pending`），所以回呼落在哪個實例都可以（函式主機、多個實例）。權杖絕不會送到瀏覽器；設定畫面只看得到狀態、issuer、scope 和到期時間。
+- **更新**：60 秒內就要到期的權杖會在使用前先更新；MCP 伺服器回 `401` 時會更新一次再重試。兩個實例同時更新（refresh token 輪替）時，輸的那一方會改用贏的那一方存下的權杖。更新失敗（被撤銷）時，伺服器會顯示 **OAuth：需要重新連線**，工具呼叫也會告知。
+- **安全**：每個探索到的網址（中繼資料、權杖端點、註冊端點）都經過 SSRF 檢查（雲端中繼資料位址一律封鎖；公開的 MCP 伺服器不能把 Kite 導向私有網段），以固定 IP 的連線取得、不跟隨轉址；授權伺服器端點必須是 https（只有私有／迴路位址允許 http，方便本機測試）。改了伺服器網址或刪除伺服器，它的權杖就會刪掉。
+- **尚未實作**：`403 insufficient_scope` 的逐步加權授權（請按重新連線）、`private_key_jwt` 用戶端驗證。
+- **瀏覽器模式**：不支援（伺服器沒有資料庫可以保存權杖、`state` 和 PKCE verifier，而權杖也不該放在網頁裡）。瀏覽器模式請用固定 Token。
 
 ## 來自 MCP 伺服器的 Skills（v2.10）
 
@@ -382,7 +433,14 @@ python test_smoke.py
 | `KITE_PASSWORD` | 空 | 登入密碼（伺服器模式必填；只有密碼、無使用者名稱，登入後 Cookie 保持 30 天） |
 | `KITE_DISABLE_SHELL` | 空 | `1` = 停用 `run_shell`、`run_python` |
 | `KITE_DISABLE_TOOLS` | 空 | 逗號分隔的工具名稱（可用萬用字元）全部停用 |
-| `KITE_ALLOW_PRIVATE_URLS` | 空 | `1` = 開放式瀏覽器模式也允許 LLM / MCP 連私有網段 |
+| `KITE_ALLOW_PRIVATE_URLS` | 空 | `1` = 開放式瀏覽器模式也允許 LLM / MCP 連私有網段；SearXNG／搜尋端點也可以在內網（中繼資料位址一律封鎖） |
+| `KITE_PUBLIC_URL` | 空 | Kite 對外的 https 網址（例如 `https://kite.example.com`），用在 MCP OAuth 的重新導向 URI 與用戶端中繼資料；空白＝依 `X-Forwarded-Proto`／`X-Forwarded-Host`，再沒有就用請求網址 |
+| `KITE_AUTO_MEMORY_TIMEOUT` | `20` | 回覆後自動記憶那次呼叫的硬性上限（秒；在 `stream_end` 之前執行） |
+| `KITE_MEMORY_DEDUP_SIM` | `0.9` | 餘弦相似度達到這個值，自動記憶就視為已經記過 |
+| `KITE_EMBED_TIMEOUT` | `15` | 搜尋記憶時每次嵌入／重排序呼叫的逾時（秒） |
+| `KITE_EMBED_LAZY_MAX` | `256` | 一次搜尋最多補算幾則還沒有向量的記憶 |
+| `KITE_TAVILY_ENDPOINT` | `https://api.tavily.com/search` | Tavily 搜尋端點 |
+| `KITE_JINA_SEARCH_ENDPOINT` | `https://s.jina.ai/` | Jina 搜尋端點（例如 `https://eu.s.jina.ai/`） |
 | `KITE_MCP_REQUEST_TIMEOUT_SEC` | `60` | 每個 MCP 請求的總時間上限（秒）；`0` = 不限 |
 | `KITE_MCP_USE_ENV_PROXY` | 空 | `1` = MCP 連線使用 `HTTP(S)_PROXY` / `ALL_PROXY` 環境變數（預設直連） |
 | `KITE_MCP_ALLOW_CROSS_ORIGIN_REDIRECT` | 空 | `1` = 跟隨跨來源轉址，但不對新來源送 Token / 自訂標頭（預設拒絕） |
@@ -447,7 +505,13 @@ python test_smoke.py
 | PATCH | `/api/sessions/{id}` | 伺服器 | 改標題、`permission_mode`、`model` + `provider_id`（`model: ""` = 改回跟隨預設）；`clear_permission_allow: true` 清除「本對話都允許」清單 |
 | GET | `/api/sessions/{id}/history`、`/state`、`/messages` | 伺服器 | OpenAI 格式歷史（另含 `model` 與執行中任務 `active_run: {run_id, resume_after}`）、待辦與摘要、舊版顯示格式 |
 | GET/POST | `/api/providers`、PATCH/DELETE `/api/providers/{id}` | 伺服器 | 供應商（金鑰一律遮罩；PATCH 金鑰留空＝保留，`clear_api_key`＝清除） |
-| POST | `/api/providers/{id}/models`、`/test` | 伺服器 | 拉取模型、測試連線 |
+| POST | `/api/providers/{id}/models`、`/test` | 伺服器 | 拉取模型（同時存下偵測到的類型，回傳 `entries: [{model, type, type_source, manual}]`）、測試連線 |
+| POST/DELETE | `/api/providers/{id}/model-entries` | 伺服器 | POST `{model, type}` = 手動新增模型或設定類型（`type_source: user`）；DELETE `?model=` = 移除 |
+| POST | `/api/providers/{id}/model-entries/detect` | 伺服器 | `{model}` → 小小的測試呼叫，回傳 `{type, detail, entry}`（手動設定的類型不會被改） |
+| POST | `/api/mcp/{id}/oauth/connect`、`/oauth/disconnect` | 伺服器 | MCP OAuth：`{client_id?, client_secret?}` → `{authorize_url}` 或 `{needs_client, detail, redirect_uri}`；中斷連線會刪除權杖（`?forget_client=1` 連用戶端註冊一起刪） |
+| GET | `/api/mcp/oauth/callback`、`/api/mcp/oauth/client-metadata.json` | 伺服器 | OAuth 回呼與 Client ID Metadata Document（不需登入） |
+| GET/PUT | `/api/memory-settings` | 伺服器 | `{embedding, rerank, memory_model, auto_memory}`；模型格式是 `{provider_id, model}`，送空字串就是清除 |
+| GET/PUT | `/api/search-settings`、POST `/api/search-settings/test` | 伺服器 | 搜尋服務（`duckduckgo`／`tavily`／`jina`／`searxng`）、SearXNG 位址；金鑰只能寫入（回應只有 `*_masked`／`has_*`；留空＝保留，`clear_*_key`＝清除） |
 | GET/PUT | `/api/default` | 伺服器 | 預設供應商 + 模型 |
 | GET | `/api/skills` | 兩者 | 我的 skills（伺服器模式）＋資料夾內建 skills；伺服器模式另含開啟「匯入 skills」的 MCP 伺服器提供的唯讀 skills（`source: "mcp"`、`server`、`read_only`；`?mcp=0` / `?refresh=1`）與各伺服器的 `mcp_skills` 狀態 |
 | POST | `/api/skills`、`/api/skills/upload`、`/api/skills/parse` | 兩者 | 新增 / 上傳 .md、.zip / 只解析（瀏覽器模式只解析回傳，不保存） |
@@ -508,13 +572,15 @@ tools.py          內建工具、工具政策（停用清單、agent 白名單�
 permissions.py    權限模式（只讀 / 智能 / root）：工具篩選、高風險操作分類器（shell / Python / MCP）
 mcp_client.py     遠端 MCP 用戶端（Streamable HTTP / SSE，純 Python 實作 JSON-RPC）
 skills.py         SKILL.md / .zip 解析、資料夾匯入
-netguard.py       SSRF 防護、固定 IP 的連線層（防 DNS rebinding，MCP 與協作主控臺共用）
+netguard.py       SSRF 防護、固定 IP 的連線層（防 DNS rebinding，MCP、協作主控臺與網路搜尋共用）
+memsearch.py      伺服器模式：記憶向量、混合／重排序檢索、關鍵字備援、自動記憶
 version.py        唯一的版本常數（web.py 的 VERSION、MCP clientInfo／User-Agent）
 runctl.py         停止（取消權杖）、核准閘門（智能模式等待使用者核准）、執行中任務登記與可續傳的事件紀錄（RunLog）
 db.py             Turso（HTTP API）/ 本機 SQLite 資料層 + schema（舊資料庫自動補欄位）
 hub.py            協作主控臺核心：群組、發言排程、任務 / 相依 / 目標拆解、跨實例 / A2A / OpenAI / Webhook 呼叫、hub_* 工具
 hub_api.py        協作主控臺 HTTP：主控臺 API、實例互連 /api/hub/v1、MCP 伺服器 /mcp/hub、A2A /a2a
 hub_skills.py     /mcp/hub 的 MCP Skills 擴充
+mcp_oauth.py      MCP 授權（OAuth 2.1）：探索、用戶端註冊、PKCE、回呼、權杖存資料庫、自動更新
 mcp_skills.py     MCP Skills 用戶端：項目驗證、digest / frontmatter 核對、記憶體快取
 static/index.html 前端（單一檔案、無框架；瀏覽器模式用 IndexedDB）
 static/console.html 協作主控臺前端（/console）
@@ -525,6 +591,11 @@ test_hub.py       協作主控臺測試（啟動兩個實例互連，不需金�
 fake_llm.py       假的 OpenAI 相容伺服器（測試用，可模擬工具呼叫）
 mock_mcp.py       假的遠端 MCP 伺服器（測試用）
 test_mcp_skills.py MCP Skills 用戶端測試（假的 skills 伺服器，不需金鑰、不連外部服務）
+test_retrieval.py 模型類型、記憶向量（SQLite，有 sqld 時也測）、重排序、搜尋服務、自動記憶
+test_retrieval_ui.py 用無頭瀏覽器檢查上述設定（需要 Playwright，沒有就略過）
+mock_oauth_mcp.py 假的 OAuth 授權伺服器＋受保護的 MCP 伺服器（測試用）
+test_mcp_oauth.py MCP OAuth 流程：探索、DCR、PKCE、回呼落在另一個實例、更新、撤銷的權杖（有 sqld 時也測）
+test_mcp_oauth_ui.py 用無頭瀏覽器檢查「連線」流程（需要 Playwright）
 Dockerfile / docker-compose.yml / .env.example / requirements.txt
 ```
 

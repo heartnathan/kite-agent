@@ -41,7 +41,9 @@ import hub as hub_mod
 import hub_api
 import llm as llm_mod
 import mcp_client
+import mcp_oauth
 import mcp_skills
+import memsearch
 import netguard
 import permissions as perm_mod
 import skills as skills_mod
@@ -98,7 +100,12 @@ if os.environ.get("CORS_ORIGIN"):
 # 程式呼叫可用標頭 Authorization: Bearer <KITE_PASSWORD>。
 SESSION_COOKIE = "kite_session"
 SESSION_MAX_AGE = 30 * 24 * 3600
-AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico", "/theme.css"}
+AUTH_EXEMPT = {"/api/health", "/login", "/api/login", "/api/logout", "/favicon.svg", "/favicon.ico", "/theme.css",
+               # MCP OAuth: the authorization server redirects the browser here (cookies may not be sent on that
+               # cross-site navigation); protected by the single-use state stored in the database
+               "/api/mcp/oauth/callback",
+               # Client ID Metadata Document: fetched by authorization servers, contains no secrets
+               "/api/mcp/oauth/client-metadata.json"}
 
 
 
@@ -1447,6 +1454,26 @@ def _server_model(d, body: "ChatIn", sid: str) -> tuple[dict | None, str, dict]:
     return provider, model, stored
 
 
+def _memory_tools_on(agent: dict) -> bool:
+    return any(n not in DISABLED and tools_mod.agent_allows(agent.get("enabled_tools"), n)
+               for n in ("memory_save", "memory_search"))
+
+
+def _maybe_auto_memory(d, kw: dict, res: dict | None, user_message: str, cancel: CancelToken):
+    """Automatic memory after a completed run (see memsearch.py for the design). Runs before stream_end,
+    bounded by KITE_AUTO_MEMORY_TIMEOUT, so function hosts never freeze it half-way after the response ends."""
+    try:
+        if not isinstance(res, dict) or res.get("status") != "ok" or res.get("plan") is not None:
+            return
+        if cancel.is_set() or not d.get_auto_memory() or not _memory_tools_on(kw["agent"]):
+            return
+        provider, model = memsearch.memory_model_for(d, kw.get("provider"), kw.get("model"))
+        memsearch.auto_extract(d, kw["store"], provider, model, user_message, res.get("content") or "",
+                               cancel=cancel, url_check=outbound_check)
+    except Exception as exc:  # noqa: BLE001
+        memsearch.log_once("auto memory failed (the chat is unaffected)", str(exc))
+
+
 @app.post("/api/chat")
 def chat(body: ChatIn):
     # 一般 def：FastAPI 會放到執行緒池跑，資料庫（Turso HTTP）呼叫不會卡住事件迴圈與其他串流
@@ -1494,10 +1521,11 @@ def chat(body: ChatIn):
                                    url_check=outbound_check, permission_mode=pmode,
                                    approval_gate=gate, provider=provider, model=model,
                                    workspace_cwd=conv_dir)
-            run_agent(user_message=body.message, **kw)
+            res = run_agent(user_message=body.message, **kw)
             d.touch_session(sid)
             if project:
                 d.touch_project(project["id"])
+            _maybe_auto_memory(d, kw, res, body.message, cancel)
 
         def gate_factory(emit):
             return ApprovalGate(run_id, emit, cancel, remembered=stored["allow"],
@@ -1646,10 +1674,24 @@ class ProviderPatch(BaseModel):
     clear_api_key: bool = False       # true = 清除金鑰
 
 
+def _public_provider_with_models(d, p: dict, models_by_pid: dict | None = None) -> dict:
+    out = db_mod.public_provider(p)
+    rows = models_by_pid.get(p["id"], []) if models_by_pid is not None else d.list_provider_models(p["id"])
+    out["models"] = [_model_entry_out(r) for r in rows]
+    return out
+
+
+def _model_entry_out(r: dict) -> dict:
+    return {"model": r["model"], "type": r["type"], "type_source": r["type_source"], "manual": bool(r.get("manual"))}
+
+
 @app.get("/api/providers")
 def list_providers():
     d = need_db()
-    return {"providers": [db_mod.public_provider(p) for p in d.list_providers()],
+    by_pid: dict = {}
+    for r in d.list_provider_models():
+        by_pid.setdefault(r["provider_id"], []).append(r)
+    return {"providers": [_public_provider_with_models(d, p, by_pid) for p in d.list_providers()],
             "default": d.get_default()}
 
 
@@ -1733,10 +1775,186 @@ def _test_provider(p: dict, model: str, picked: str = "") -> dict:
 
 @app.post("/api/providers/{provider_id}/models")
 def fetch_models(provider_id: str):
-    p = need_db().get_provider(provider_id)
+    d = need_db()
+    p = d.get_provider(provider_id)
     if not p:
         raise HTTPException(404, "Provider not found")
-    return {"provider_id": provider_id, **_models_or_502(p)}
+    try:
+        outbound_check(p["base_url"])
+        detected = llm_mod.list_models_detailed(p)
+    except netguard.BlockedURL as exc:
+        raise HTTPException(400, f"URL blocked: {exc}")
+    except llm_mod.LLMConfigError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Failed to fetch models: {exc}")
+    if not detected:
+        raise HTTPException(502, "The provider returned no models")
+    d.sync_provider_models(provider_id, detected)
+    entries = [_model_entry_out(r) for r in d.list_provider_models(provider_id)]
+    return {"provider_id": provider_id, "count": len(detected), "models": [m["id"] for m in detected],
+            "entries": entries}
+
+
+class ModelEntryIn(BaseModel):
+    model: str = Field(..., min_length=1, max_length=300)
+    type: str = Field(..., pattern="^(chat|embedding|rerank)$")
+
+
+class ModelProbeIn(BaseModel):
+    model: str = Field(..., min_length=1, max_length=300)
+
+
+def _provider_or_404(d, provider_id: str) -> dict:
+    p = d.get_provider(provider_id)
+    if not p:
+        raise HTTPException(404, "Provider not found")
+    return p
+
+
+@app.post("/api/providers/{provider_id}/model-entries")
+def set_model_entry(provider_id: str, body: ModelEntryIn):
+    """Add a model by hand (one the /models list does not return), or set a model's type by hand."""
+    d = need_db()
+    _provider_or_404(d, provider_id)
+    m = body.model.strip()
+    existed = d.get_provider_model(provider_id, m) is not None
+    r = d.upsert_provider_model(provider_id, m, body.type, "user", manual=None if existed else True)
+    return {"entry": _model_entry_out(r), "entries": [_model_entry_out(x) for x in d.list_provider_models(provider_id)]}
+
+
+@app.delete("/api/providers/{provider_id}/model-entries")
+def delete_model_entry(provider_id: str, model: str):
+    d = need_db()
+    _provider_or_404(d, provider_id)
+    if not d.delete_provider_model(provider_id, model):
+        raise HTTPException(404, "Model not found")
+    return {"ok": True, "entries": [_model_entry_out(x) for x in d.list_provider_models(provider_id)]}
+
+
+@app.post("/api/providers/{provider_id}/model-entries/detect")
+def detect_model_entry(provider_id: str, body: ModelProbeIn):
+    """Find a model's type with tiny test calls (/embeddings, then /rerank, then /chat/completions).
+    A type the user set by hand is not changed."""
+    d = need_db()
+    p = _provider_or_404(d, provider_id)
+    try:
+        outbound_check(p["base_url"])
+        res = llm_mod.probe_model_type(p, body.model.strip(), ip_check=_outbound_ip_check)
+    except netguard.BlockedURL as exc:
+        raise HTTPException(400, f"URL blocked: {exc}")
+    except llm_mod.LLMConfigError as exc:
+        raise HTTPException(400, str(exc))
+    entry = None
+    if res["type"]:
+        cur = d.get_provider_model(provider_id, body.model.strip())
+        entry = _model_entry_out(d.upsert_provider_model(provider_id, body.model.strip(), res["type"], "probe",
+                                                         manual=None if cur else True))
+    return {"type": res["type"], "detail": res["detail"], "entry": entry,
+            "entries": [_model_entry_out(x) for x in d.list_provider_models(provider_id)]}
+
+
+# ---------------------------------------------------------------- retrieval & memory settings (server mode)
+
+class ModelRef(BaseModel):
+    provider_id: str = ""
+    model: str = ""
+
+
+class MemorySettingsIn(BaseModel):
+    embedding: ModelRef | None = None      # absent = unchanged; {"provider_id": "", "model": ""} = clear
+    rerank: ModelRef | None = None
+    memory_model: ModelRef | None = None
+    auto_memory: bool | None = None
+
+
+def _memory_settings(d) -> dict:
+    return {"embedding": d.get_model_setting(db_mod.SETTING_EMBEDDING_MODEL),
+            "rerank": d.get_model_setting(db_mod.SETTING_RERANK_MODEL),
+            "memory_model": d.get_model_setting(db_mod.SETTING_MEMORY_MODEL),
+            "auto_memory": d.get_auto_memory()}
+
+
+@app.get("/api/memory-settings")
+def get_memory_settings():
+    return _memory_settings(need_db())
+
+
+@app.put("/api/memory-settings")
+def put_memory_settings(body: MemorySettingsIn):
+    d = need_db()
+    data = body.model_dump(exclude_unset=True)
+    for field, key, want in (("embedding", db_mod.SETTING_EMBEDDING_MODEL, "embedding"),
+                             ("rerank", db_mod.SETTING_RERANK_MODEL, "rerank"),
+                             ("memory_model", db_mod.SETTING_MEMORY_MODEL, "chat")):
+        if field not in data or data[field] is None:
+            continue
+        ref = data[field]
+        pid, model = (ref.get("provider_id") or "").strip(), (ref.get("model") or "").strip()
+        if not pid or not model:
+            d.set_model_setting(key, None)
+            continue
+        _provider_or_404(d, pid)
+        cur = d.get_provider_model(pid, model)
+        if cur is None:
+            d.upsert_provider_model(pid, model, want, "user", manual=True)
+        elif cur["type"] != want:
+            raise HTTPException(400, f"{model} is marked as a {cur['type']} model; set its type to {want} first")
+        d.set_model_setting(key, {"provider_id": pid, "model": model})
+    if data.get("auto_memory") is not None:
+        d.set_auto_memory(bool(data["auto_memory"]))
+    return _memory_settings(d)
+
+
+# ---------------------------------------------------------------- web search settings (server mode; keys masked)
+
+class SearchSettingsIn(BaseModel):
+    provider: str | None = Field(None, pattern="^(duckduckgo|tavily|jina|searxng)$")
+    tavily_key: str | None = None        # empty / absent = keep the saved key
+    jina_key: str | None = None
+    searxng_url: str | None = Field(None, max_length=500)
+    searxng_key: str | None = None
+    clear_tavily_key: bool = False
+    clear_jina_key: bool = False
+    clear_searxng_key: bool = False
+
+
+class SearchTestIn(BaseModel):
+    query: str = Field("kite agent", min_length=1, max_length=200)
+
+
+@app.get("/api/search-settings")
+def get_search_settings():
+    return db_mod.public_search_config(need_db().get_search_config())
+
+
+@app.put("/api/search-settings")
+def put_search_settings(body: SearchSettingsIn):
+    d = need_db()
+    cfg = d.get_search_config()
+    data = body.model_dump(exclude_unset=True)
+    if data.get("provider"):
+        cfg["provider"] = data["provider"]
+    for k in ("tavily_key", "jina_key", "searxng_key"):
+        v = (data.get(k) or "").strip()
+        if v:
+            cfg[k] = v
+        if data.get("clear_" + k):
+            cfg[k] = ""
+    if "searxng_url" in data and data["searxng_url"] is not None:
+        u = data["searxng_url"].strip().rstrip("/")
+        if u and not re.match(r"^https?://", u, re.I):
+            raise HTTPException(400, "The SearXNG URL must start with http:// or https://")
+        cfg["searxng_url"] = u
+    d.set_search_config(cfg)
+    return db_mod.public_search_config(cfg)
+
+
+@app.post("/api/search-settings/test")
+def test_search_settings(body: SearchTestIn):
+    r = tools_mod.search_web(body.query, 3, config=need_db().get_search_config())
+    return {"ok": bool(r.get("ok")), "provider": r.get("provider"), "error": r.get("error"),
+            "results": (r.get("results") or [])[:3]}
 
 
 @app.post("/api/providers/{provider_id}/test")
@@ -2008,6 +2226,8 @@ def _public_mcp(s: dict) -> dict:
     out["auth_masked"] = db_mod.mask_key(auth) if auth else ""
     out["custom_headers"] = {k: db_mod.mask_key(v) for k, v in hdrs.items()
                              if k.lower() != "authorization"}
+    if db is not None and s.get("id"):
+        out["oauth"] = mcp_oauth.public_status(mcp_oauth.OAuthStore(db).get(s["id"]))   # never a token
     return out
 
 
@@ -2070,6 +2290,8 @@ def update_mcp(sid: str, body: MCPPatch):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"Update failed: {exc}")
     _forget_mcp_skills(cur)          # settings changed: re-list skills on next use
+    if mcp_client.clean_url(cfg["url"]) != mcp_client.clean_url(cur["url"]):
+        mcp_oauth.OAuthStore(d).delete(sid)   # tokens are bound to the old resource URL
     return {"server": _public_mcp(s)}
 
 
@@ -2106,6 +2328,94 @@ def _run_mcp_test(cfg: dict) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- MCP OAuth (server mode; see mcp_oauth.py)
+
+if db is not None:
+    mcp_client.OAUTH = mcp_oauth.Provider(db, outbound_check)
+
+
+class OAuthConnectIn(BaseModel):
+    client_id: str | None = Field(None, max_length=500)       # pre-registered client (when DCR / CIMD are unavailable)
+    client_secret: str | None = Field(None, max_length=2000)
+
+
+def _public_url(request: Request) -> str:
+    return mcp_oauth.public_base_url(request.headers, str(request.base_url))
+
+
+@app.post("/api/mcp/{sid}/oauth/connect")
+def mcp_oauth_connect(sid: str, request: Request, body: OAuthConnectIn | None = None):
+    """Start the authorization flow: returns {"authorize_url"} to open in a browser window, or
+    {"needs_client": true, "detail", "redirect_uri"} when a client id must be entered."""
+    d = need_db()
+    s = d.get_mcp(sid)
+    if not s:
+        raise HTTPException(404, "MCP server not found")
+    manual = None
+    if body and (body.client_id or "").strip():
+        manual = {"client_id": body.client_id.strip(), "client_secret": (body.client_secret or "").strip()}
+    pub = _public_url(request)
+    try:
+        url = mcp_oauth.start(d, s, public_url=pub, url_check=outbound_check, manual=manual)
+    except mcp_oauth.OAuthError as exc:
+        if exc.code == "needs_client":
+            return {"needs_client": True, "detail": str(exc), "redirect_uri": pub.rstrip("/") + "/api/mcp/oauth/callback"}
+        raise HTTPException(400, str(exc))
+    return {"authorize_url": url}
+
+
+_OAUTH_DONE_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Kite · MCP</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/theme.css">
+<style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;
+background:var(--bg,#fafafa);color:var(--text,#222)}main{max-width:460px;padding:24px;text-align:center}
+.ok{color:#1a7f37}.err{color:#c0392b}</style></head><body><main><h2 class="%(cls)s">%(title)s</h2><p>%(msg)s</p>
+<p><a href="/">%(back)s</a></p></main><script>
+try { if (window.opener) { window.opener.postMessage(%(payload)s, window.location.origin); setTimeout(function(){ window.close(); }, %(delay)d); } } catch (e) {}
+</script></body></html>"""
+
+
+@app.get("/api/mcp/oauth/callback", include_in_schema=False)
+def mcp_oauth_callback(request: Request):
+    """Redirect target of the authorization server. Works on any instance (state lives in the database)."""
+    if db is None:
+        return Response("MCP OAuth needs server mode", status_code=409)
+    params = dict(request.query_params)
+    res = mcp_oauth.finish(db, params, url_check=outbound_check)
+    import html as _html
+    payload = json.dumps({"type": "kite-mcp-oauth", "server_id": res["server_id"], "ok": res["ok"]})
+    page = _OAUTH_DONE_PAGE % {
+        "cls": "ok" if res["ok"] else "err",
+        "title": "✓ Connected" if res["ok"] else "Not connected",
+        "msg": _html.escape("You can close this window and go back to Kite." if res["ok"] else res["error"]),
+        "back": "Back to Kite", "payload": payload, "delay": 600 if res["ok"] else 4000}
+    return Response(page, media_type="text/html", status_code=200 if res["ok"] else 400,
+                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/api/mcp/oauth/client-metadata.json", include_in_schema=False)
+def mcp_oauth_client_metadata(request: Request):
+    pub = _public_url(request)
+    return JSONResponse(mcp_oauth.client_metadata(pub, pub.rstrip("/") + "/api/mcp/oauth/callback"),
+                        headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.post("/api/mcp/{sid}/oauth/disconnect")
+def mcp_oauth_disconnect(sid: str, forget_client: bool = False):
+    """Forget the tokens (and, with forget_client=1, the client registration / entered client id)."""
+    d = need_db()
+    s = d.get_mcp(sid)
+    if not s:
+        raise HTTPException(404, "MCP server not found")
+    st = mcp_oauth.OAuthStore(d)
+    row = st.get(sid)
+    if row:
+        if forget_client:
+            st.delete(sid)
+        else:
+            st.put(sid, access_token="", refresh_token="", expires_at=0, status="none", error="", scope="")
+    return {"server": _public_mcp(d.get_mcp(sid))}
+
+
 @app.post("/api/mcp/{sid}/test")
 def test_mcp_stored(sid: str):
     s = need_db().get_mcp(sid)
@@ -2124,12 +2434,15 @@ def test_mcp(body: MCPTestIn):
     瀏覽器模式由前端先把已存的標頭合併好再送來。"""
     data = body.model_dump()
     stored = {}
+    cur = None
     if db is not None and body.id:
         cur = db.get_mcp(body.id)
         if cur:
             stored = cur.get("headers") or {}
     data["headers"] = _merged_headers(stored, data)
     cfg = _validate_mcp(_strip_auth_fields({k: v for k, v in data.items() if k != "id"}))
+    if cur and mcp_client.clean_url(cfg["url"]) == mcp_client.clean_url(cur["url"]):
+        cfg["id"] = cur["id"]        # same server: use its OAuth token (never for another URL)
     return _run_mcp_test(cfg)
 
 
@@ -2142,15 +2455,19 @@ class MemoryIn(BaseModel):
 
 @app.get("/api/memories")
 def list_memories(q: str = ""):
-    mems = need_db().list_memories()
+    d = need_db()
+    mems = d.list_memories()
     if q:
-        mems = tools_mod.search_memories(mems, q, 100)
+        mems = memsearch.Retriever(d, outbound_check).search(q, 100, memories=mems)
     return {"memories": mems}
 
 
 @app.post("/api/memories", status_code=201)
 def add_memory(body: MemoryIn):
-    return {"memory": need_db().add_memory(body.content.strip(), body.tags.strip())}
+    d = need_db()
+    m = d.add_memory(body.content.strip(), body.tags.strip())
+    memsearch.Retriever(d, outbound_check).index_memory(m)
+    return {"memory": m}
 
 
 @app.delete("/api/memories/{mid}")

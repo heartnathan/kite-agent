@@ -239,15 +239,25 @@ class DenyGate:
 class HubStore(agent_mod.Store):
     """Collaboration turn: messages are not persisted (room messages are stored separately); long-term memory and the database are shared."""
 
-    def __init__(self, db, emit):
+    def __init__(self, db, emit, url_check=None):
         super().__init__(emit)
         self.db = db
+        self.url_check = url_check
 
     def list_memories(self):
         return self.db.list_memories()
 
+    def search_memories(self, query, limit=10):
+        import memsearch
+        return memsearch.Retriever(self.db, self.url_check).search(query, limit)
+
+    def search_config(self):
+        return self.db.get_search_config()
+
     def save_memory(self, content, tags=""):
+        import memsearch
         m = self.db.add_memory(content, tags)
+        memsearch.Retriever(self.db, self.url_check).index_memory(m)
         self.emit({"type": "memory_saved", "memory": m})
         return m
 
@@ -580,7 +590,7 @@ class Hub:
                 skills[s["name"]] = s
             res = agent_mod.run_agent(
                 provider=provider, model=mdl, agent=a, history=[], user_message=prompt,
-                store=HubStore(self.db, log.append), emit=log.append, cancel=cancel,
+                store=HubStore(self.db, log.append, self.url_check), emit=log.append, cancel=cancel,
                 skills=list(skills.values()), mcp_servers=[] if no_tools else self.db.list_mcp(),
                 workspace=self.workspace, disabled=self.disabled, find_agent=self.db.find_agent,
                 file_url=self.file_url, url_check=self.url_check, permission_mode=mode,

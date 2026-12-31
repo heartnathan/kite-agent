@@ -370,6 +370,27 @@ body {
 .modelItem:hover .pick { opacity: 1; }
 .modelItem.isDefault { background: rgba(79,124,255,.1); }
 .modelItem.isDefault .pick { opacity: 1; color: var(--ok); }
+.modelItem.typed { cursor: default; flex-wrap: wrap; }
+.modelItem.typed .mname { cursor: pointer; flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+.modelItem.typed .mname.nochat { cursor: default; color: var(--muted); }
+.modelItem.typed select.mtype { width: auto; padding: 2px 4px; font-size: 12px; }
+.modelItem.typed .btn.sm { padding: 2px 6px; }
+.tsrc { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.tsrc.metadata, .tsrc.probe { color: var(--ok); border-color: var(--ok); }
+.tsrc.user { color: var(--accent); border-color: var(--accent); }
+.tsrc.name, .tsrc.default { color: var(--warn, #c98a00); border-color: var(--warn, #c98a00); border-style: dashed; }
+.oauthRow { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.oauthRow .acts { margin-left: auto; }
+.oauthRow .tag.ok { color: var(--ok); border-color: var(--ok); }
+.oauthRow .tag.warn { color: var(--warn, #c98a00); border-color: var(--warn, #c98a00); }
+.oauthRow .tag.err { color: var(--err, #c0392b); border-color: var(--err, #c0392b); }
+.oauthClient { margin-top: 6px; padding: 8px; border: 1px dashed var(--border); border-radius: 8px; }
+.addModelRow { display: flex; gap: 6px; margin: 6px 0; align-items: center; }
+.addModelRow input, .addModelRow select { background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); padding: 6px 8px; font-size: 13px; font-family: inherit; }
+.addModelRow input { flex: 1; min-width: 0; }
+.addModelRow select { width: auto; }
+#retrSec > .spHint, #searchSec > .spHint { margin-bottom: 10px; }
 .modelItem mark { background: rgba(255,176,32,.3); color: inherit; border-radius: 3px; }
 
 
@@ -489,6 +510,7 @@ body {
 .switch { cursor: pointer; }
 .field.inline { display: flex; align-items: center; gap: 8px; }
 .field.inline label { margin: 0; }
+.field.inline input[type=checkbox] { width: auto; flex: none; margin: 0; }
 textarea.code { font-family: var(--mono); font-size: 12px; min-height: 160px; }
 #settingsPanel { width: min(760px, 95vw); }
 #modal { width: min(640px, 94vw); }
@@ -1012,6 +1034,36 @@ body.artDrag iframe { pointer-events: none; }
         <div class="spSecHead"><b data-i18n="model.default">Default model</b><span id="defaultBadge" class="spBadge" data-i18n="common.notSet">Not set</span></div>
         <div id="defaultBox" class="spEmpty" data-i18n="prov.notSetYet">Not set yet.</div>
       </section>
+      <section class="spSec hidden" id="retrSec">
+        <div class="spSecHead"><b data-i18n="retr.title">🧭 Embedding, rerank &amp; memory</b></div>
+        <div class="spHint" data-i18n="retr.hint">Pick models from the providers below (fetch a provider's models, or add one by hand, and set its type). With an embedding model, long-term memory is searched by meaning (combined with keywords); without one it is searched by keywords.</div>
+        <div class="field"><label for="rEmbed" data-i18n="retr.embedding">Default embedding model</label><select id="rEmbed"></select></div>
+        <div class="field"><label for="rRerank" data-i18n="retr.rerank">Default rerank model (optional)</label><select id="rRerank"></select></div>
+        <div class="field"><label for="rMemModel" data-i18n="retr.memModel">Model for automatic memory</label><select id="rMemModel"></select></div>
+        <div class="field inline"><input type="checkbox" id="rAuto"><label for="rAuto" data-i18n="retr.auto">Automatic memory</label></div>
+        <div class="spHint" data-i18n="retr.autoHint">After each completed reply, the model reads your message and the reply and saves lasting facts and preferences about you to long-term memory (duplicates are skipped). This costs one extra model call per reply.</div>
+        <div id="rMsg" class="spMsg"></div>
+      </section>
+      <section class="spSec hidden" id="searchSec">
+        <div class="spSecHead"><b data-i18n="search.title">🔎 Web search</b><span class="spHint" data-i18n="search.hint">Used by the search_web tool</span></div>
+        <div class="field"><label for="sProv" data-i18n="search.provider">Search provider</label>
+          <select id="sProv">
+            <option value="duckduckgo" data-i18n="search.ddg">DuckDuckGo (default, no key)</option>
+            <option value="tavily">Tavily</option>
+            <option value="jina">Jina</option>
+            <option value="searxng">SearXNG</option>
+          </select></div>
+        <div class="field sOpt" data-p="tavily"><label for="sTavilyKey" data-i18n="search.tavilyKey">Tavily API key</label><input id="sTavilyKey" type="password" autocomplete="new-password" placeholder="tvly-…"></div>
+        <div class="field sOpt" data-p="jina"><label for="sJinaKey" data-i18n="search.jinaKey">Jina API key</label><input id="sJinaKey" type="password" autocomplete="new-password" placeholder="jina_…"></div>
+        <div class="field sOpt" data-p="searxng"><label for="sSearxUrl" data-i18n="search.searxUrl">SearXNG address (base URL)</label><input id="sSearxUrl" placeholder="https://searx.example.org" spellcheck="false"></div>
+        <div class="field sOpt" data-p="searxng"><label for="sSearxKey" data-i18n="search.searxKey">SearXNG key (optional, sent as Authorization)</label><input id="sSearxKey" type="password" autocomplete="new-password"></div>
+        <div class="spHint sOpt" data-p="searxng" data-i18n="search.searxHint">The instance must allow the json format (search.formats in settings.yml). Private network addresses are blocked like web_fetch, unless the server sets KITE_ALLOW_PRIVATE_URLS=1.</div>
+        <div class="actions">
+          <button class="btn sm" id="sTest" data-i18n="search.test">🧪 Test search</button>
+          <button class="btn primary sm" id="sSave" data-i18n="common.save">Save</button>
+        </div>
+        <div id="sMsg" class="spMsg"></div>
+      </section>
       <section class="spSec">
         <div class="spSecHead">
           <b><span data-i18n="prov.list">Providers</span> (<span id="provCount">0</span>)</b>
@@ -1022,7 +1074,7 @@ body.artDrag iframe { pointer-events: none; }
       <section class="spSec hidden" id="provEditSec">
         <div class="spSecHead">
           <b id="provEditTitle" data-i18n="prov.addTitle">Add provider</b>
-          <span class="spHint" data-i18n="prov.hint">Any OpenAI-compatible endpoint (OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…)</span>
+          <span class="spHint" data-i18n="prov.hint">Any OpenAI-compatible endpoint (OpenAI / Mistral / OpenRouter / Groq / Ollama / vLLM…)</span>
         </div>
         <div class="field"><label data-i18n="form.nameReq">Name *</label><input id="pName" placeholder="e.g. OpenAI official" data-i18n-placeholder="prov.namePh" maxlength="64"></div>
         <div class="field"><label data-i18n="prov.base">API address (base URL) *</label><input id="pBase" placeholder="https://api.openai.com/v1"></div>
@@ -1039,9 +1091,15 @@ body.artDrag iframe { pointer-events: none; }
             <b id="modelBoxTitle" data-i18n="model.list">Models</b>
             <button class="btn sm" id="modelRefresh" data-i18n="model.refetch">🔄 Fetch again</button>
           </div>
-          <div class="field"><input id="modelFilter" placeholder="🔍 Filter models by keyword (e.g. gpt, deepseek, 7b…)" data-i18n-placeholder="model.filterPh"></div>
+          <div class="field"><input id="modelFilter" placeholder="🔍 Filter models by keyword (e.g. gpt, mistral, embed…)" data-i18n-placeholder="model.filterPh"></div>
           <div id="modelStatus" class="spMsg"></div>
+          <div class="addModelRow hidden" id="addModelRow">
+            <input id="mAddId" placeholder="Model id not in the list" data-i18n-placeholder="model.addPh" spellcheck="false">
+            <select id="mAddType"><option value="chat" data-i18n="mtype.chat">Chat</option><option value="embedding" data-i18n="mtype.embedding">Embedding</option><option value="rerank" data-i18n="mtype.rerank">Rerank</option></select>
+            <button class="btn sm" id="mAddBtn" data-i18n="model.addBtn">＋ Add model</button>
+          </div>
           <div id="modelList" class="modelList"></div>
+          <div class="spHint hidden" id="modelTypeHint" data-i18n="model.typeHint">Type per model: ✓ detected from the provider's model list or a test call, ~ guessed from the name (or assumed chat), ✎ set by you. Change it if it is wrong; 🔍 tries a tiny test call.</div>
         </div>
       </section>
     </div>
@@ -1433,6 +1491,80 @@ I18N["zh-Hant"] = {
   "prov.provider": "供應商",
   "prov.model": "模型",
   "prov.saveDefault": "✓ 儲存預設",
+  "oauth.connect": "🔐 連線（OAuth）",
+  "oauth.reconnect": "🔄 重新連線",
+  "oauth.disconnect": "中斷連線",
+  "oauth.confirmDisc": "中斷 OAuth 連線？存著的權杖會被刪除。",
+  "oauth.st.none": "OAuth：未連線",
+  "oauth.st.connected": "OAuth：已連線",
+  "oauth.st.needs_reconnect": "OAuth：需要重新連線",
+  "oauth.st.expired": "OAuth：已過期",
+  "oauth.st.error": "OAuth：失敗",
+  "oauth.hint": "伺服器需要登入授權時，按「連線」在新視窗完成授權",
+  "oauth.via": "授權伺服器：{issuer}",
+  "oauth.expires": "權杖到期：{time}",
+  "oauth.opening": "⏳ 正在開啟授權視窗…",
+  "oauth.waiting": "⏳ 請在新開的視窗完成授權…",
+  "oauth.done": "✓ 已連線",
+  "oauth.failed": "✗ 授權沒有完成（細節見上方狀態）",
+  "oauth.needsClient": "這個授權伺服器不支援自動註冊：請到該服務註冊一個 OAuth 用戶端（重新導向 URI：{uri}），把用戶端 ID／密鑰填在下面。",
+  "oauth.clientId": "用戶端 ID（client ID）",
+  "oauth.clientSecret": "用戶端密鑰（選填）",
+  "retr.title": "🧭 嵌入、重排序與記憶",
+  "retr.hint": "從下方的供應商挑選模型（拉取供應商的模型，或手動新增並設定類型）。設定嵌入模型後，長期記憶會依語意搜尋（並結合關鍵字）；沒有設定時只用關鍵字搜尋。",
+  "retr.embedding": "預設嵌入模型",
+  "retr.rerank": "預設重排序模型（選填）",
+  "retr.memModel": "自動記憶使用的模型",
+  "retr.auto": "自動記憶",
+  "retr.autoHint": "每次回覆完成後，模型會讀你的訊息和回覆，把關於你的長期事實與偏好存進長期記憶（重複的會略過）。每次回覆會多花一次模型呼叫。",
+  "retr.none": "（不使用：只用關鍵字搜尋）",
+  "retr.noneRerank": "（不使用重排序）",
+  "retr.sameAsChat": "（跟對話用同一個模型）",
+  "retr.noEmbedModels": "（還沒有嵌入模型：拉取模型或手動新增一個並設為「嵌入」）",
+  "retr.saved": "已儲存 ✓",
+  "search.title": "🔎 網路搜尋",
+  "search.hint": "search_web 工具使用",
+  "search.provider": "搜尋服務",
+  "search.ddg": "DuckDuckGo（預設，不需金鑰）",
+  "search.tavilyKey": "Tavily API 金鑰",
+  "search.jinaKey": "Jina API 金鑰",
+  "search.searxUrl": "SearXNG 位址（base URL）",
+  "search.searxKey": "SearXNG 金鑰（選填，以 Authorization 送出）",
+  "search.searxHint": "伺服器必須開啟 json 格式（settings.yml 的 search.formats）。私有網段位址和 web_fetch 一樣會被擋，除非伺服器設定 KITE_ALLOW_PRIVATE_URLS=1。",
+  "search.test": "🧪 測試搜尋",
+  "search.curKey": "目前金鑰：{key}（留空＝保留）",
+  "search.noKey": "尚未設定金鑰",
+  "search.testOk": "✓ {provider}：{n} 筆結果，第一筆「{title}」",
+  "search.testFail": "✗ {msg}",
+  "search.clearKey": "清除",
+  "mtype.chat": "對話",
+  "mtype.embedding": "嵌入",
+  "mtype.rerank": "重排序",
+  "tsrc.metadata": "✓ 自動偵測",
+  "tsrc.probe": "✓ 測試確認",
+  "tsrc.name": "~ 依名稱猜測",
+  "tsrc.default": "~ 未知，假設為對話",
+  "tsrc.user": "✎ 你設定的",
+  "tsrc.metadataTitle": "類型來自供應商模型清單裡的欄位",
+  "tsrc.probeTitle": "用一次小小的測試呼叫確認",
+  "tsrc.nameTitle": "從模型名稱猜的，可能不對",
+  "tsrc.defaultTitle": "供應商沒有提供類型，名稱也看不出來，先當成對話模型",
+  "tsrc.userTitle": "你手動設定的類型，重新拉取模型時不會被覆蓋",
+  "model.addPh": "清單裡沒有的模型 id",
+  "model.addBtn": "＋ 新增模型",
+  "model.typeHint": "每個模型的類型：✓ 由供應商的模型清單或測試呼叫確認，~ 依名稱猜測（或假設為對話），✎ 你設定的。不對就改；🔍 會試一次小小的測試呼叫。",
+  "model.detect": "🔍",
+  "model.detectTitle": "用測試呼叫偵測類型（/embeddings → /rerank → /chat/completions）",
+  "model.detecting": "⏳ 偵測 {model}…",
+  "model.detected": "✓ {model}：{type}",
+  "model.detectFail": "⚠ 無法判斷 {model} 的類型：{msg}",
+  "model.detectKept": "測試呼叫顯示 {model} 是「{type}」，但你手動設定的「{mine}」不會被改；要改請直接換類型。",
+  "model.delEntry": "移除這個模型",
+  "model.confirmDelEntry": "從清單移除 {model}？",
+  "model.added": "✓ 已新增 {model}",
+  "model.storedOnly": "（顯示已儲存的模型）",
+  "model.notChat": "不是對話模型，不能設為預設對話模型",
+  "run.memAuto": "🧠 自動記住：{text}",
   "prov.needModel": "請填模型名稱",
   "prov.none": "尚無供應商。按右上「＋ 新增供應商」。",
   "prov.keyMasked": "金鑰（已遮罩）",
@@ -1581,7 +1713,7 @@ I18N["zh-Hant"] = {
   "prov.list": "供應商",
   "prov.addBtn": "＋ 新增供應商",
   "prov.addTitle": "新增供應商",
-  "prov.hint": "任何 OpenAI 相容端點（OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…）",
+  "prov.hint": "任何 OpenAI 相容端點（OpenAI / Mistral / OpenRouter / Groq / Ollama / vLLM…）",
   "prov.namePh": "例如：OpenAI 官方",
   "prov.base": "API 位址（base URL）*",
   "prov.keyPh": "sk-…（本地 Ollama 可留空）",
@@ -1590,7 +1722,7 @@ I18N["zh-Hant"] = {
   "prov.save": "儲存供應商",
   "model.list": "模型列表",
   "model.refetch": "🔄 重新拉取",
-  "model.filterPh": "🔍 輸入關鍵字篩選模型（例如 gpt、deepseek、7b…）",
+  "model.filterPh": "🔍 輸入關鍵字篩選模型（例如 gpt、mistral、embed…）",
   "skills.intro": "Skill = 一份 <code>SKILL.md</code>（front matter 寫 <code>name</code> 與 <code>description</code>，下方是完整說明）。系統提示只放名稱與描述，agent 需要時呼叫 <code>load_skill</code> 取得全文。可上傳 .md 或含 SKILL.md 資料夾的 .zip。",
   "skills.mine": "我的 Skills",
   "skills.upload": "⬆ 上傳 .md / .zip",
@@ -1990,6 +2122,80 @@ I18N.en = {
   "prov.provider": "Provider",
   "prov.model": "Model",
   "prov.saveDefault": "✓ Save default",
+  "oauth.connect": "🔐 Connect (OAuth)",
+  "oauth.reconnect": "🔄 Reconnect",
+  "oauth.disconnect": "Disconnect",
+  "oauth.confirmDisc": "Disconnect OAuth? The stored tokens are deleted.",
+  "oauth.st.none": "OAuth: not connected",
+  "oauth.st.connected": "OAuth: connected",
+  "oauth.st.needs_reconnect": "OAuth: reconnect needed",
+  "oauth.st.expired": "OAuth: expired",
+  "oauth.st.error": "OAuth: failed",
+  "oauth.hint": "If the server needs you to sign in, press Connect and finish in the new window",
+  "oauth.via": "Authorization server: {issuer}",
+  "oauth.expires": "token expires {time}",
+  "oauth.opening": "⏳ Opening the authorization window…",
+  "oauth.waiting": "⏳ Finish the authorization in the new window…",
+  "oauth.done": "✓ Connected",
+  "oauth.failed": "✗ Authorization did not complete (see the status above)",
+  "oauth.needsClient": "This authorization server does not support automatic registration: register an OAuth client with the service (redirect URI: {uri}) and enter its client ID / secret below.",
+  "oauth.clientId": "Client ID",
+  "oauth.clientSecret": "Client secret (optional)",
+  "retr.title": "🧭 Embedding, rerank & memory",
+  "retr.hint": "Pick models from the providers below (fetch a provider's models, or add one by hand, and set its type). With an embedding model, long-term memory is searched by meaning (combined with keywords); without one it is searched by keywords.",
+  "retr.embedding": "Default embedding model",
+  "retr.rerank": "Default rerank model (optional)",
+  "retr.memModel": "Model for automatic memory",
+  "retr.auto": "Automatic memory",
+  "retr.autoHint": "After each completed reply, the model reads your message and the reply and saves lasting facts and preferences about you to long-term memory (duplicates are skipped). This costs one extra model call per reply.",
+  "retr.none": "(none: keyword search only)",
+  "retr.noneRerank": "(no rerank)",
+  "retr.sameAsChat": "(same model as the chat)",
+  "retr.noEmbedModels": "(no embedding models yet: fetch models, or add one by hand with type \"Embedding\")",
+  "retr.saved": "Saved ✓",
+  "search.title": "🔎 Web search",
+  "search.hint": "Used by the search_web tool",
+  "search.provider": "Search provider",
+  "search.ddg": "DuckDuckGo (default, no key)",
+  "search.tavilyKey": "Tavily API key",
+  "search.jinaKey": "Jina API key",
+  "search.searxUrl": "SearXNG address (base URL)",
+  "search.searxKey": "SearXNG key (optional, sent as Authorization)",
+  "search.searxHint": "The instance must allow the json format (search.formats in settings.yml). Private network addresses are blocked like web_fetch, unless the server sets KITE_ALLOW_PRIVATE_URLS=1.",
+  "search.test": "🧪 Test search",
+  "search.curKey": "Current key: {key} (leave empty to keep)",
+  "search.noKey": "No key saved",
+  "search.testOk": "✓ {provider}: {n} results, first: \"{title}\"",
+  "search.testFail": "✗ {msg}",
+  "search.clearKey": "Clear",
+  "mtype.chat": "Chat",
+  "mtype.embedding": "Embedding",
+  "mtype.rerank": "Rerank",
+  "tsrc.metadata": "✓ detected",
+  "tsrc.probe": "✓ tested",
+  "tsrc.name": "~ guessed from name",
+  "tsrc.default": "~ unknown, assumed chat",
+  "tsrc.user": "✎ set by you",
+  "tsrc.metadataTitle": "The type comes from a field in the provider's model list",
+  "tsrc.probeTitle": "Confirmed with a tiny test call",
+  "tsrc.nameTitle": "Guessed from the model name; may be wrong",
+  "tsrc.defaultTitle": "The provider gives no type and the name does not tell; treated as a chat model",
+  "tsrc.userTitle": "Type set by you; fetching models again does not change it",
+  "model.addPh": "Model id not in the list",
+  "model.addBtn": "＋ Add model",
+  "model.typeHint": "Type per model: ✓ detected from the provider's model list or a test call, ~ guessed from the name (or assumed chat), ✎ set by you. Change it if it is wrong; 🔍 tries a tiny test call.",
+  "model.detect": "🔍",
+  "model.detectTitle": "Detect the type with test calls (/embeddings → /rerank → /chat/completions)",
+  "model.detecting": "⏳ Detecting {model}…",
+  "model.detected": "✓ {model}: {type}",
+  "model.detectFail": "⚠ Could not tell what {model} is: {msg}",
+  "model.detectKept": "The test call says {model} is \"{type}\", but your own setting \"{mine}\" is kept; change the type yourself if you want.",
+  "model.delEntry": "Remove this model",
+  "model.confirmDelEntry": "Remove {model} from the list?",
+  "model.added": "✓ Added {model}",
+  "model.storedOnly": "(showing saved models)",
+  "model.notChat": "Not a chat model; it cannot be the default chat model",
+  "run.memAuto": "🧠 Remembered automatically: {text}",
   "prov.needModel": "Please enter a model name",
   "prov.none": "No providers yet. Click \"＋ Add provider\" at the top right.",
   "prov.keyMasked": "Key (masked)",
@@ -2138,7 +2344,7 @@ I18N.en = {
   "prov.list": "Providers",
   "prov.addBtn": "＋ Add provider",
   "prov.addTitle": "Add provider",
-  "prov.hint": "Any OpenAI-compatible endpoint (OpenAI / DeepSeek / Moonshot / SiliconFlow / Ollama / vLLM…)",
+  "prov.hint": "Any OpenAI-compatible endpoint (OpenAI / Mistral / OpenRouter / Groq / Ollama / vLLM…)",
   "prov.namePh": "e.g. OpenAI official",
   "prov.base": "API address (base URL) *",
   "prov.keyPh": "sk-… (can be empty for local Ollama)",
@@ -2147,7 +2353,7 @@ I18N.en = {
   "prov.save": "Save provider",
   "model.list": "Models",
   "model.refetch": "🔄 Fetch again",
-  "model.filterPh": "🔍 Filter models by keyword (e.g. gpt, deepseek, 7b…)",
+  "model.filterPh": "🔍 Filter models by keyword (e.g. gpt, mistral, embed…)",
   "skills.intro": "A skill is a <code>SKILL.md</code> file (<code>name</code> and <code>description</code> in the front matter, full instructions below). Only the name and description go into the system prompt; the agent calls <code>load_skill</code> to get the full text when needed. Upload a .md file, or a .zip containing folders with SKILL.md.",
   "skills.mine": "My skills",
   "skills.upload": "⬆ Upload .md / .zip",
@@ -2473,6 +2679,12 @@ function renderModelSelect() {
   for (const p of state.providers) {
     const c = state.modelCache[p.id];
     let models = c?.models ? [...c.models] : [];
+    if (state.mode === "server" && Array.isArray(p.models)) {
+      // typed models (server mode): hide embedding / rerank models; add chat models added by hand
+      const types = Object.fromEntries(p.models.map((e) => [e.model, e.type]));
+      models = models.filter((m) => !types[m] || types[m] === "chat");
+      for (const e of p.models) if (e.type === "chat" && e.manual && !models.includes(e.model)) models.push(e.model);
+    }
     if (p.id === def.provider_id && def.model && !models.includes(def.model)) models.unshift(def.model);
     if (cur && cur.provider_id === p.id && !models.includes(cur.model)) models.unshift(cur.model);
     if (!models.length && !c) continue;
@@ -2644,6 +2856,14 @@ const ServerStore = {
   async setDefault(pid, model) { return api("/api/default", { method: "PUT", body: J({ provider_id: pid, model }) }); },
   async fetchModels(id) { return api(`/api/providers/${id}/models`, { method: "POST" }); },
   async testProvider(id) { return api(`/api/providers/${id}/test`, { method: "POST" }); },
+  async setModelEntry(id, model, type) { return api(`/api/providers/${id}/model-entries`, { method: "POST", body: J({ model, type }) }); },
+  async deleteModelEntry(id, model) { return api(`/api/providers/${id}/model-entries?model=${encodeURIComponent(model)}`, { method: "DELETE" }); },
+  async detectModel(id, model) { return api(`/api/providers/${id}/model-entries/detect`, { method: "POST", body: J({ model }) }); },
+  async getMemorySettings() { return api("/api/memory-settings"); },
+  async putMemorySettings(b) { return api("/api/memory-settings", { method: "PUT", body: J(b) }); },
+  async getSearchSettings() { return api("/api/search-settings"); },
+  async putSearchSettings(b) { return api("/api/search-settings", { method: "PUT", body: J(b) }); },
+  async testSearch(query) { return api("/api/search-settings/test", { method: "POST", body: J({ query }) }); },
   async listSkills(refresh) { return api("/api/skills" + (refresh ? "?refresh=1" : "")); },
   async getSkill(name, builtin) {
     return (await api(builtin ? `/api/skills/builtin/${encodeURIComponent(name)}` : `/api/skills/${encodeURIComponent(name)}`)).skill;
@@ -2666,6 +2886,8 @@ const ServerStore = {
     return (await api("/api/mcp", { method: "POST", body: J(cfg) })).server;
   },
   async deleteMcp(id) { await api(`/api/mcp/${id}`, { method: "DELETE" }); },
+  async oauthConnect(id, body) { return api(`/api/mcp/${id}/oauth/connect`, { method: "POST", body: J(body || {}) }); },
+  async oauthDisconnect(id, forget) { return api(`/api/mcp/${id}/oauth/disconnect${forget ? "?forget_client=1" : ""}`, { method: "POST" }); },
   async testMcp(cfg, id) { return api("/api/mcp/test", { method: "POST", body: J({ ...cfg, id }) }); },
   async listMemories(q) { return (await api(`/api/memories?q=${encodeURIComponent(q || "")}`)).memories; },
   async addMemory(content) { return (await api("/api/memories", { method: "POST", body: J({ content }) })).memory; },
@@ -5458,7 +5680,7 @@ async function handleEvent(ev, ctx) {
       showNotice(b, t("run.remembered", { category: ev.category }));
       break;
     case "memory_saved":
-      showNotice(b, t("run.memSaved", { text: (ev.memory?.content || "").slice(0, 80) }));
+      showNotice(b, t(/(^|,)auto(,|$)/.test(ev.memory?.tags || "") ? "run.memAuto" : "run.memSaved", { text: (ev.memory?.content || "").slice(0, 80) }));
       break;
     case "context_summary":
       showNotice(b, t("run.summarized"));
@@ -5501,6 +5723,7 @@ async function openSettings(tab) {
   selectTab(tab || "tabModel");
   try { await loadProviders(); }
   catch (e) { $("#provList").innerHTML = `<div class="spEmpty">${t("common.loadFailed", { msg: esc(e.message) })}</div>`; }
+  if (state.mode === "server") { loadRetrieval(); loadSearchSettings(); }
 }
 function closeSettings() { $("#settingsBg").classList.remove("show"); loadHealth(); }
 
@@ -5615,8 +5838,12 @@ function showModelBox(id) {
 async function fetchModels(id) {
   const st = $("#modelStatus");
   st.textContent = t("model.fetchingModels"); st.className = "spMsg";
+  const typed = state.mode === "server";
+  $("#addModelRow").classList.toggle("hidden", !typed);
+  $("#modelTypeHint").classList.toggle("hidden", !typed);
   try {
     const r = await S.fetchModels(id);
+    if (typed) { state.provEntries = r.entries || []; await loadProviders(); renderRetrieval(); }
     state.provModels = r.models || [];
     state.modelCache[id] = { models: state.provModels, at: Date.now() };
     KV.get("modelCache", {}).then((c) => { c[id] = state.modelCache[id]; return KV.set("modelCache", c); }).catch(() => {});
@@ -5625,12 +5852,181 @@ async function fetchModels(id) {
     renderModels();
   } catch (e) {
     st.textContent = "✗ " + e.message; st.className = "spMsg err";
-    $("#modelList").innerHTML = `<div class="spEmpty">${t("model.fetchFailedTag")}</div>`; state.provModels = [];
+    state.provModels = [];
+    if (typed && (provById(id)?.models || []).length) {
+      // the /models list failed, but models added by hand (or fetched earlier) are still shown and editable
+      state.provEntries = provById(id).models;
+      st.textContent += " " + t("model.storedOnly");
+      renderModels();
+    } else {
+      state.provEntries = [];
+      $("#modelList").innerHTML = `<div class="spEmpty">${t("model.fetchFailedTag")}</div>`;
+    }
   }
 }
+async function afterEntriesChange(r) {
+  if (r && r.entries) state.provEntries = r.entries;
+  await loadProviders();
+  renderModels(); renderRetrieval();
+}
+$("#mAddBtn").onclick = async () => {
+  const id = state.modelProviderId, m = $("#mAddId").value.trim();
+  if (!id || !m) return;
+  const st = $("#modelStatus");
+  try {
+    const r = await S.setModelEntry(id, m, $("#mAddType").value);
+    $("#mAddId").value = "";
+    await afterEntriesChange(r);
+    st.textContent = t("model.added", { model: m }); st.className = "spMsg ok";
+  } catch (e) { st.textContent = "✗ " + e.message; st.className = "spMsg err"; }
+};
+function renderTypedModels() {
+  const list = $("#modelList");
+  const f = $("#modelFilter").value.trim().toLowerCase();
+  const all = state.provEntries || [];
+  const shown = f ? all.filter((e) => e.model.toLowerCase().includes(f) || e.type.includes(f)) : all;
+  $("#modelBoxTitle").textContent = `${t("model.list")} (${shown.length} / ${all.length})`;
+  if (!shown.length) { list.innerHTML = `<div class="spEmpty">${t("model.noMatch")}</div>`; return; }
+  const opt = (v, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${t("mtype." + v)}</option>`;
+  list.innerHTML = shown.map((e) => {
+    const isDef = state.default.provider_id === state.modelProviderId && state.default.model === e.model;
+    const chat = e.type === "chat";
+    return `<div class="modelItem typed ${isDef ? "isDefault" : ""}" data-m="${esc(e.model)}">
+      <span class="mname ${chat ? "" : "nochat"}" title="${chat ? esc(isDef ? t("model.isDefault") : t("model.setDefault")) : esc(t("model.notChat"))}">${isDef ? "★ " : ""}${esc(e.model)}</span>
+      <span class="tsrc ${esc(e.type_source)}" title="${esc(t("tsrc." + e.type_source + "Title"))}">${esc(t("tsrc." + e.type_source))}</span>
+      <select class="mtype" aria-label="type">${opt("chat", e.type)}${opt("embedding", e.type)}${opt("rerank", e.type)}</select>
+      <button class="btn sm" data-detect title="${esc(t("model.detectTitle"))}">${t("model.detect")}</button>
+      ${e.manual ? `<button class="btn sm danger" data-delentry title="${esc(t("model.delEntry"))}">✕</button>` : ""}
+      ${chat ? `<span class="pick">${isDef ? t("model.isDefault") : t("model.setDefault")}</span>` : ""}</div>`;
+  }).join("");
+  const st = $("#modelStatus");
+  $$(".modelItem.typed", list).forEach((row) => {
+    const m = row.dataset.m, id = state.modelProviderId;
+    const pick = async () => {
+      if (row.querySelector(".mtype").value !== "chat") return;
+      try { state.default = await S.setDefault(id, m); renderModels(); renderDefaultBox(); renderProviders(); renderModelSelect(); loadHealth(); }
+      catch (err) { alert(err.message); }
+    };
+    row.querySelector(".mname").onclick = pick;
+    const pk = row.querySelector(".pick"); if (pk) pk.onclick = pick;
+    row.querySelector(".mtype").onchange = async (ev) => {
+      try { await afterEntriesChange(await S.setModelEntry(id, m, ev.target.value)); }
+      catch (err) { st.textContent = "✗ " + err.message; st.className = "spMsg err"; }
+    };
+    row.querySelector("[data-detect]").onclick = async () => {
+      st.textContent = t("model.detecting", { model: m }); st.className = "spMsg warn";
+      try {
+        const r = await S.detectModel(id, m);
+        if (r.type && r.entry && r.entry.type_source === "user" && r.entry.type !== r.type) {
+          st.textContent = t("model.detectKept", { model: m, type: t("mtype." + r.type), mine: t("mtype." + r.entry.type) }); st.className = "spMsg warn";
+        } else if (r.type) { st.textContent = t("model.detected", { model: m, type: t("mtype." + r.type) }); st.className = "spMsg ok"; }
+        else { st.textContent = t("model.detectFail", { model: m, msg: r.detail || "" }); st.className = "spMsg warn"; }
+        await afterEntriesChange(r);
+      } catch (err) { st.textContent = "✗ " + err.message; st.className = "spMsg err"; }
+    };
+    const del = row.querySelector("[data-delentry]");
+    if (del) del.onclick = async () => {
+      if (!confirm(t("model.confirmDelEntry", { model: m }))) return;
+      try { await afterEntriesChange(await S.deleteModelEntry(id, m)); }
+      catch (err) { st.textContent = "✗ " + err.message; st.className = "spMsg err"; }
+    };
+  });
+}
+
+/* ---------- retrieval / memory settings (server mode) ---------- */
+function modelsOfType(type) {
+  const out = [];
+  for (const p of state.providers) for (const e of p.models || []) if (e.type === type) out.push({ p, e });
+  return out;
+}
+const refKey = (r) => (r && r.provider_id && r.model) ? r.provider_id + "\u0001" + r.model : "";
+function refOptions(type, cur, noneLabel) {
+  const items = modelsOfType(type);
+  let html = `<option value="">${esc(noneLabel)}</option>`;
+  let found = !cur;
+  for (const { p, e } of items) {
+    const k = refKey({ provider_id: p.id, model: e.model });
+    if (k === refKey(cur)) found = true;
+    html += `<option value="${esc(k)}" ${k === refKey(cur) ? "selected" : ""}>${esc(p.name + " / " + e.model)}</option>`;
+  }
+  if (!found) html += `<option value="${esc(refKey(cur))}" selected>${esc(cur.model)}</option>`;
+  return html;
+}
+async function loadRetrieval() {
+  $("#retrSec").classList.remove("hidden");
+  try { state.memSettings = await S.getMemorySettings(); renderRetrieval(); }
+  catch (e) { $("#rMsg").textContent = "✗ " + e.message; $("#rMsg").className = "spMsg err"; }
+}
+function renderRetrieval() {
+  const ms = state.memSettings;
+  if (!ms || state.mode !== "server") return;
+  const noEmb = !modelsOfType("embedding").length && !ms.embedding;
+  $("#rEmbed").innerHTML = refOptions("embedding", ms.embedding, noEmb ? t("retr.noEmbedModels") : t("retr.none"));
+  $("#rRerank").innerHTML = refOptions("rerank", ms.rerank, t("retr.noneRerank"));
+  $("#rMemModel").innerHTML = refOptions("chat", ms.memory_model, t("retr.sameAsChat"));
+  $("#rAuto").checked = !!ms.auto_memory;
+}
+async function saveRetrieval(field, value) {
+  const msg = $("#rMsg");
+  try {
+    state.memSettings = await S.putMemorySettings({ [field]: value });
+    renderRetrieval();
+    msg.textContent = t("retr.saved"); msg.className = "spMsg ok";
+  } catch (e) { msg.textContent = "✗ " + e.message; msg.className = "spMsg err"; renderRetrieval(); }
+}
+const refFromKey = (k) => { const i = k.indexOf("\u0001"); return i < 0 ? { provider_id: "", model: "" } : { provider_id: k.slice(0, i), model: k.slice(i + 1) }; };
+$("#rEmbed").onchange = (e) => saveRetrieval("embedding", refFromKey(e.target.value));
+$("#rRerank").onchange = (e) => saveRetrieval("rerank", refFromKey(e.target.value));
+$("#rMemModel").onchange = (e) => saveRetrieval("memory_model", refFromKey(e.target.value));
+$("#rAuto").onchange = (e) => saveRetrieval("auto_memory", e.target.checked);
+
+/* ---------- web search settings (server mode) ---------- */
+function showSearchOpts() {
+  const v = $("#sProv").value;
+  $$("#searchSec .sOpt").forEach((el) => el.classList.toggle("hidden", el.dataset.p !== v));
+}
+async function loadSearchSettings() {
+  $("#searchSec").classList.remove("hidden");
+  try {
+    const s = state.searchSettings = await S.getSearchSettings();
+    $("#sProv").value = s.provider || "duckduckgo";
+    $("#sSearxUrl").value = s.searxng_url || "";
+    for (const [inp, k] of [["sTavilyKey", "tavily_key"], ["sJinaKey", "jina_key"], ["sSearxKey", "searxng_key"]]) {
+      $("#" + inp).value = "";
+      $("#" + inp).placeholder = s["has_" + k] ? t("search.curKey", { key: s[k + "_masked"] }) : t("search.noKey");
+    }
+    showSearchOpts();
+  } catch (e) { $("#sMsg").textContent = "✗ " + e.message; $("#sMsg").className = "spMsg err"; }
+}
+$("#sProv").onchange = () => showSearchOpts();
+async function saveSearchSettings() {
+  const b = { provider: $("#sProv").value, searxng_url: $("#sSearxUrl").value.trim() };
+  const tk = $("#sTavilyKey").value.trim(), jk = $("#sJinaKey").value.trim(), sk = $("#sSearxKey").value.trim();
+  if (tk) b.tavily_key = tk;
+  if (jk) b.jina_key = jk;
+  if (sk) b.searxng_key = sk;
+  await S.putSearchSettings(b);
+  await loadSearchSettings();
+}
+$("#sSave").onclick = async () => {
+  const msg = $("#sMsg");
+  try { await saveSearchSettings(); msg.textContent = t("common.savedOk"); msg.className = "spMsg ok"; }
+  catch (e) { msg.textContent = "✗ " + e.message; msg.className = "spMsg err"; }
+};
+$("#sTest").onclick = async () => {
+  const msg = $("#sMsg");
+  msg.textContent = t("common.testing"); msg.className = "spMsg warn";
+  try {
+    await saveSearchSettings();
+    const r = await S.testSearch("open source AI agent");
+    if (r.ok && r.results.length) { msg.textContent = t("search.testOk", { provider: r.provider, n: r.results.length, title: r.results[0].title }); msg.className = "spMsg ok"; }
+    else { msg.textContent = t("search.testFail", { msg: r.error || t("model.noMatch") }); msg.className = "spMsg err"; }
+  } catch (e) { msg.textContent = "✗ " + e.message; msg.className = "spMsg err"; }
+};
 $("#modelRefresh").onclick = () => state.modelProviderId && fetchModels(state.modelProviderId);
 $("#modelFilter").oninput = () => renderModels();
 function renderModels() {
+  if (state.mode === "server") return renderTypedModels();
   const list = $("#modelList");
   const f = $("#modelFilter").value.trim().toLowerCase();
   const all = state.provModels || [];
@@ -5832,6 +6228,7 @@ async function loadMcp() {
           <button class="btn sm" data-edit="${esc(s.id)}">✏️</button>
           <button class="btn sm danger" data-del="${esc(s.id)}">🗑</button></span></div>
         <div class="ds">${esc(s.url)}${s.has_auth ? " · Token: " + esc(s.auth_masked) : ""}${Object.keys(custom).length ? " · " + t("mcp.customLabel") + ": " + esc(Object.keys(custom).join(t("common.listSep"))) : ""}</div>
+        ${mcpOauthHtml(s)}
         <div class="spMsg" id="mcpres_${esc(s.id)}"></div></div>`;
     }).join("")
       : `<div class="spEmpty">${t("mcp.none")}</div>`;
@@ -5857,6 +6254,7 @@ async function loadMcp() {
       $("#mMsg").textContent = "";
       $("#mcpEditSec").classList.remove("hidden");
     });
+    bindMcpOauth(list);
     $$("#mcpList button[data-test]").forEach((b) => b.onclick = async () => {
       const s = list.find((x) => x.id === b.dataset.test);
       const el = document.getElementById("mcpres_" + s.id);
@@ -5867,6 +6265,76 @@ async function loadMcp() {
       } catch (e) { el.textContent = "✗ " + e.message; el.className = "spMsg err"; }
     });
   } catch (e) { $("#mcpList").innerHTML = `<div class="spEmpty">${esc(e.message)}</div>`; }
+}
+/* ---------- MCP OAuth (server mode): Connect / Reconnect / Disconnect ---------- */
+function mcpOauthHtml(s) {
+  if (state.mode !== "server" || !s.oauth) return "";
+  const o = s.oauth, st = o.status || "none";
+  const tag = { connected: "ok", needs_reconnect: "warn", expired: "warn", error: "err" }[st] || "";
+  const exp = o.expires_at ? " · " + t("oauth.expires", { time: new Date(o.expires_at * 1000).toLocaleString() }) : "";
+  const btns = st === "none"
+    ? `<button class="btn sm" data-oconnect="${esc(s.id)}">${t("oauth.connect")}</button>`
+    : `<button class="btn sm" data-oconnect="${esc(s.id)}">${t("oauth.reconnect")}</button>
+       ${st !== "error" || o.has_refresh_token ? `<button class="btn sm danger" data-odisc="${esc(s.id)}">${t("oauth.disconnect")}</button>` : ""}`;
+  return `<div class="oauthRow" data-oauth="${esc(s.id)}"><span class="tag ${tag}" data-ostatus="${esc(st)}">${esc(t("oauth.st." + st))}</span>
+      <span class="spHint">${o.issuer ? esc(t("oauth.via", { issuer: o.issuer })) : esc(t("oauth.hint"))}${o.scope ? " · " + esc(o.scope) : ""}${exp}${o.error ? " · " + esc(o.error) : ""}</span>
+      <span class="acts">${btns}</span></div>
+    <div class="oauthClient hidden" id="oclient_${esc(s.id)}">
+      <div class="spHint" id="oclientMsg_${esc(s.id)}"></div>
+      <div class="row2" style="grid-template-columns:1fr 1fr;margin-top:6px">
+        <div class="field"><label>${t("oauth.clientId")}</label><input id="ocid_${esc(s.id)}" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label>${t("oauth.clientSecret")}</label><input id="ocsec_${esc(s.id)}" type="password" autocomplete="new-password"></div>
+      </div>
+      <div class="actions" style="justify-content:flex-start"><button class="btn sm primary" data-oconnect2="${esc(s.id)}">${t("oauth.connect")}</button></div>
+    </div>`;
+}
+let oauthWin = null;
+window.addEventListener("message", (ev) => {
+  if (ev.origin !== location.origin || !ev.data || ev.data.type !== "kite-mcp-oauth") return;
+  loadMcp().then(() => {
+    const el = document.getElementById("mcpres_" + ev.data.server_id);
+    if (el) { el.textContent = ev.data.ok ? t("oauth.done") : t("oauth.failed"); el.className = "spMsg " + (ev.data.ok ? "ok" : "err"); }
+  });
+});
+async function mcpOauthConnect(id, body) {
+  const el = document.getElementById("mcpres_" + id);
+  // open the window synchronously (inside the click) so popup blockers allow it; navigate it once we have the URL
+  try { oauthWin = window.open("", "kite_mcp_oauth", "width=560,height=760"); } catch { oauthWin = null; }
+  if (oauthWin) oauthWin.document.write(`<p style="font-family:system-ui;padding:20px">${esc(t("oauth.opening"))}</p>`);
+  el.textContent = t("oauth.opening"); el.className = "spMsg warn";
+  try {
+    const r = await S.oauthConnect(id, body);
+    if (r.authorize_url) {
+      if (oauthWin && !oauthWin.closed) {
+        oauthWin.location.href = r.authorize_url;
+        el.textContent = t("oauth.waiting"); el.className = "spMsg warn";
+        const timer = setInterval(() => { if (!oauthWin || oauthWin.closed) { clearInterval(timer); loadMcp(); } }, 1000);
+      } else location.href = r.authorize_url;
+      return;
+    }
+    if (oauthWin) oauthWin.close();
+    if (r.needs_client) {
+      document.getElementById("oclient_" + id)?.classList.remove("hidden");
+      document.getElementById("oclientMsg_" + id).textContent = r.detail || "";
+      el.textContent = t("oauth.needsClient", { uri: r.redirect_uri || "" }); el.className = "spMsg warn";
+    }
+  } catch (e) {
+    if (oauthWin) oauthWin.close();
+    el.textContent = "✗ " + e.message; el.className = "spMsg err";
+  }
+}
+function bindMcpOauth(list) {
+  $$("#mcpList button[data-oconnect]").forEach((b) => b.onclick = () => mcpOauthConnect(b.dataset.oconnect));
+  $$("#mcpList button[data-oconnect2]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.oconnect2;
+    const cid = document.getElementById("ocid_" + id).value.trim();
+    if (!cid) return;
+    mcpOauthConnect(id, { client_id: cid, client_secret: document.getElementById("ocsec_" + id).value.trim() });
+  });
+  $$("#mcpList button[data-odisc]").forEach((b) => b.onclick = async () => {
+    if (!confirm(t("oauth.confirmDisc"))) return;
+    try { await S.oauthDisconnect(b.dataset.odisc); loadMcp(); } catch (e) { alert(e.message); }
+  });
 }
 // 測試連線結果＋「診斷」（每次 HTTP 往返的方法、網址、HTTP 版本、狀態、連線位址、是否經過環境 proxy、重點回應標頭）
 function mcpDiagHtml(d) {

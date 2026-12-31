@@ -202,11 +202,143 @@ def _clean_html(html: str) -> str:
     return text.strip()
 
 
-def search_web(query: str, max_results: int = 5) -> dict:
-    """Search with DuckDuckGo's HTML endpoint (free, no key needed)."""
+# Endpoints of the hosted search APIs. The env overrides exist for regional endpoints
+# (e.g. https://eu.s.jina.ai/) and for offline tests.
+TAVILY_ENDPOINT = os.environ.get("KITE_TAVILY_ENDPOINT", "").strip() or "https://api.tavily.com/search"
+JINA_SEARCH_ENDPOINT = os.environ.get("KITE_JINA_SEARCH_ENDPOINT", "").strip() or "https://s.jina.ai/"
+SEARCH_TIMEOUT = 25.0
+
+
+class SearchError(Exception):
+    pass
+
+
+def _search_post_get(method: str, url: str, *, headers=None, json_body=None, params=None,
+                     timeout: float = SEARCH_TIMEOUT, cancel=None):
+    """One outbound search request under the same SSRF rules as web_fetch: http(s) only, no cloud metadata,
+    no private / loopback addresses (KITE_ALLOW_PRIVATE_URLS=1 allows them, e.g. a SearXNG on your LAN),
+    checked on the IP actually dialled (no DNS rebinding), and no redirects followed."""
+    allow_private = netguard.env_allow_private()
+    try:
+        netguard.check_url(url, allow_private=allow_private)
+    except netguard.BlockedURL as exc:
+        raise SearchError(f"URL blocked: {exc}") from None
+
+    def ip_check(ip):
+        netguard.check_ip(ip, allow_private=allow_private)
+
+    transport = netguard.pinned_transport(ip_check=ip_check, trust_env=True)
+    with httpx.Client(timeout=timeout, follow_redirects=False, transport=transport, trust_env=False) as c:
+        hid = cancel.register(c.close) if cancel is not None else None
+        try:
+            r = c.request(method, url, headers={"User-Agent": _SEARCH_HEADERS["User-Agent"], **(headers or {})},
+                          json=json_body, params=params)
+        except netguard.BlockedURL as exc:
+            raise SearchError(f"URL blocked: {exc}") from None
+        except httpx.HTTPError as exc:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled() from exc
+            raise SearchError(f"Search request failed: {exc}") from exc
+        finally:
+            if hid is not None:
+                cancel.unregister(hid)
+    if r.is_redirect:
+        raise SearchError(f"The search endpoint redirected (HTTP {r.status_code}); redirects are not followed")
+    if r.status_code >= 400:
+        detail = r.text[:300]
+        try:
+            j = r.json()
+            d = j.get("detail") if isinstance(j, dict) else None
+            detail = (d.get("error") if isinstance(d, dict) else d) or j.get("message") or j.get("error") or detail
+        except Exception:  # noqa: BLE001
+            pass
+        raise SearchError(f"Search API error (HTTP {r.status_code}): {str(detail)[:300]}")
+    try:
+        return r.json()
+    except ValueError:
+        raise SearchError("The search API did not return JSON (for SearXNG, enable the json format in settings.yml)") from None
+
+
+def _results(items, title_k, url_k, snip_k, max_results):
+    out = []
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict) or not it.get(url_k):
+            continue
+        out.append({"title": _clean_html(str(it.get(title_k) or ""))[:300],
+                    "url": str(it.get(url_k))[:500],
+                    "snippet": _clean_html(str(it.get(snip_k) or ""))[:500]})
+        if len(out) >= max_results:
+            break
+    return out
+
+
+def _search_tavily(query, max_results, cfg, cancel=None):
+    # POST https://api.tavily.com/search, Authorization: Bearer tvly-…, {query, max_results}
+    # → {"results": [{title, url, content, score, ...}]}
+    key = (cfg.get("tavily_key") or "").strip()
+    if not key:
+        raise SearchError("Tavily needs an API key (Settings → Web search)")
+    data = _search_post_get("POST", TAVILY_ENDPOINT, headers={"Authorization": f"Bearer {key}"},
+                            json_body={"query": query, "max_results": max_results, "search_depth": "basic"},
+                            cancel=cancel)
+    return _results((data or {}).get("results"), "title", "url", "content", max_results)
+
+
+def _search_jina(query, max_results, cfg, cancel=None):
+    # POST https://s.jina.ai/, Authorization: Bearer …, Accept: application/json, X-Respond-With: no-content
+    # (snippets only, no page crawl), {q, num} → {"code", "status", "data": [{title, url, description, content}]}
+    key = (cfg.get("jina_key") or "").strip()
+    if not key:
+        raise SearchError("Jina search needs an API key (Settings → Web search)")
+    data = _search_post_get("POST", JINA_SEARCH_ENDPOINT,
+                            headers={"Authorization": f"Bearer {key}", "Accept": "application/json",
+                                     "X-Respond-With": "no-content"},
+                            json_body={"q": query, "num": max_results}, cancel=cancel)
+    items = (data or {}).get("data")
+    for it in items if isinstance(items, list) else []:
+        if isinstance(it, dict) and not it.get("description"):
+            it["description"] = (it.get("content") or "")[:500]
+    return _results(items, "title", "url", "description", max_results)
+
+
+def _search_searxng(query, max_results, cfg, cancel=None):
+    # GET {base}/search?q=…&format=json → {"query", "results": [{url, title, content, engine, ...}], ...}
+    base = (cfg.get("searxng_url") or "").strip().rstrip("/")
+    if not base:
+        raise SearchError("SearXNG needs its base URL (Settings → Web search)")
+    if base.endswith("/search"):
+        base = base[:-len("/search")]
+    headers = {"Accept": "application/json"}
+    key = (cfg.get("searxng_key") or "").strip()
+    if key:
+        headers["Authorization"] = key if " " in key else f"Bearer {key}"
+    data = _search_post_get("GET", base + "/search", headers=headers,
+                            params={"q": query, "format": "json"}, cancel=cancel)
+    return _results((data or {}).get("results"), "title", "url", "content", max_results)
+
+
+SEARCH_IMPLS = {"tavily": _search_tavily, "jina": _search_jina, "searxng": _search_searxng}
+SEARCH_LABELS = {"duckduckgo": "DuckDuckGo", "tavily": "Tavily", "jina": "Jina", "searxng": "SearXNG"}
+
+
+def search_web(query: str, max_results: int = 5, config: dict | None = None, cancel=None) -> dict:
+    """Web search with the provider chosen in Settings (DuckDuckGo by default, no key needed).
+    Output shape is the same for every provider: {ok, query, provider, results: [{title, url, snippet}]}."""
     if not query or not query.strip():
         return {"ok": False, "error": "query must not be empty"}
     max_results = max(1, min(int(max_results or 5), 10))
+    cfg = config or {}
+    prov = cfg.get("provider") or "duckduckgo"
+    impl = SEARCH_IMPLS.get(prov)
+    if impl is not None:
+        try:
+            results = impl(query, max_results, cfg, cancel)
+        except SearchError as exc:
+            return {"ok": False, "provider": prov, "error": f"{SEARCH_LABELS[prov]}: {exc}"}
+        out = {"ok": True, "query": query, "provider": prov, "results": results}
+        if not results:
+            out["note"] = "No results found; try different keywords"
+        return out
     try:
         resp = httpx.get(
             "https://html.duckduckgo.com/html/",
@@ -251,9 +383,9 @@ def search_web(query: str, max_results: int = 5) -> dict:
             "snippet": snippet[:500],
         })
     if not results:
-        return {"ok": True, "query": query, "results": [],
+        return {"ok": True, "query": query, "provider": "duckduckgo", "results": [],
                 "note": "No results found; try different keywords"}
-    return {"ok": True, "query": query, "results": results}
+    return {"ok": True, "query": query, "provider": "duckduckgo", "results": results}
 
 
 # ---------------------------------------------------------------- math
@@ -2230,11 +2362,20 @@ def memory_save(ctx: ToolContext, content: str, tags: str = "") -> dict:
     return {"ok": True, "memory": m}
 
 
+def _store_search_config(ctx) -> dict | None:
+    fn = getattr(getattr(ctx, "store", None), "search_config", None)
+    try:
+        return fn() if fn else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def memory_search(ctx: ToolContext, query: str = "", limit: int = 10) -> dict:
     if ctx.store is None:
         return {"ok": False, "error": "Long-term memory is not available"}
     limit = max(1, min(int(limit or 10), 50))
-    hits = search_memories(ctx.store.list_memories(), query, limit)
+    fn = getattr(ctx.store, "search_memories", None)
+    hits = fn(query, limit) if fn else search_memories(ctx.store.list_memories(), query, limit)
     return {"ok": True, "query": query, "results": hits, "count": len(hits)}
 
 
@@ -2309,8 +2450,10 @@ _B = {"type": "boolean"}
 
 # group: web / calc / file / exec / plan / memory / skill / agent
 CATALOG: list[dict] = [
-    {"group": "web", "dangerous": False, "impl": lambda ctx, **kw: search_web(**kw),
-     "spec": _fn("search_web", "Search the web with DuckDuckGo; returns titles, URLs and snippets. Use it when you need current information or need to verify facts.",
+    {"group": "web", "dangerous": False, "impl": lambda ctx, **kw: search_web(
+        **{k: v for k, v in kw.items() if k in ("query", "max_results")},
+        config=_store_search_config(ctx), cancel=ctx.cancel),
+     "spec": _fn("search_web", "Search the web (DuckDuckGo, or the search provider chosen in Settings); returns titles, URLs and snippets. Use it when you need current information or need to verify facts.",
                  {"query": {**_S, "description": "Search query"},
                   "max_results": {**_I, "description": "Number of results, 1-10 (default 5)"}}, ["query"])},
     {"group": "web", "dangerous": False, "impl": web_fetch,
@@ -2437,7 +2580,7 @@ CATALOG: list[dict] = [
      "spec": _fn("memory_save", "Save a fact or user preference worth remembering into long-term memory (shared across conversations).",
                  {"content": _S, "tags": {**_S, "description": "Comma-separated tags"}}, ["content"])},
     {"group": "memory", "dangerous": False, "impl": memory_search,
-     "spec": _fn("memory_search", "Search long-term memory by keyword. Leave query empty to list recent memories.",
+     "spec": _fn("memory_search", "Search long-term memory (by meaning when an embedding model is set in Settings, otherwise by keyword). Leave query empty to list recent memories.",
                  {"query": _S, "limit": _I})},
     {"group": "memory", "dangerous": False, "impl": memory_delete,
      "spec": _fn("memory_delete", "Delete one long-term memory by id.", {"id": _S}, ["id"])},

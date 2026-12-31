@@ -229,11 +229,65 @@ CREATE TABLE IF NOT EXISTS providers (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS provider_models (
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'chat',
+    type_source TEXT NOT NULL DEFAULT 'default',
+    manual INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (provider_id, model)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth (
+    server_id TEXT PRIMARY KEY,
+    issuer TEXT DEFAULT '',
+    resource TEXT DEFAULT '',
+    as_meta TEXT DEFAULT '{}',
+    client TEXT DEFAULT '{}',
+    access_token TEXT DEFAULT '',
+    refresh_token TEXT DEFAULT '',
+    expires_at REAL DEFAULT 0,
+    scope TEXT DEFAULT '',
+    status TEXT DEFAULT 'none',
+    error TEXT DEFAULT '',
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth_pending (
+    state TEXT PRIMARY KEY,
+    server_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_vectors (
+    memory_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vec BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (memory_id, model)
+);
 """
 
 # 設定鍵
 SETTING_DEFAULT_PROVIDER = "default_provider"
 SETTING_DEFAULT_MODEL = "default_model"
+# Retrieval / memory: each is JSON {"provider_id", "model"} or empty
+SETTING_EMBEDDING_MODEL = "embedding_model"
+SETTING_RERANK_MODEL = "rerank_model"
+SETTING_MEMORY_MODEL = "memory_model"     # model for automatic memory extraction; empty = the chat's own model
+SETTING_AUTO_MEMORY = "auto_memory"       # "1" / "0"; unset = on
+SETTING_SEARCH = "search_provider"        # JSON: {"provider", "tavily_key", "jina_key", "searxng_url", "searxng_key"}
+
+MODEL_TYPES = ("chat", "embedding", "rerank")
+# where a model's type came from: metadata = the provider's /models response said so; probe = a test call
+# succeeded; name = guessed from the model id; default = nothing known, assumed chat; user = set by hand
+TYPE_SOURCES = ("metadata", "probe", "name", "default", "user")
+SEARCH_PROVIDERS = ("duckduckgo", "tavily", "jina", "searxng")
 
 DEFAULT_AGENT = {
     "name": "Assistant",
@@ -383,6 +437,16 @@ def public_provider(p: dict | None) -> dict | None:
     out = {k: v for k, v in p.items() if k not in ("api_key", "timeout")}
     out["api_key_masked"] = mask_key(p.get("api_key"))
     out["has_api_key"] = bool((p.get("api_key") or "").strip())
+    return out
+
+
+def public_search_config(cfg: dict | None) -> dict:
+    """Search settings for the browser: keys are masked, never returned in full."""
+    cfg = cfg or {}
+    out = {"provider": cfg.get("provider") or "duckduckgo", "searxng_url": cfg.get("searxng_url") or ""}
+    for k in ("tavily_key", "jina_key", "searxng_key"):
+        out[k + "_masked"] = mask_key(cfg.get(k))
+        out["has_" + k] = bool((cfg.get(k) or "").strip())
     return out
 
 
@@ -755,10 +819,132 @@ class DB:
         if not self.get_provider(provider_id):
             return False
         self.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
+        self.execute("DELETE FROM provider_models WHERE provider_id = ?", (provider_id,))
         # 若刪掉的是預設供應商，清空預設
         if self.get_setting(SETTING_DEFAULT_PROVIDER) == provider_id:
             self.set_setting(SETTING_DEFAULT_PROVIDER, "")
+        for key in (SETTING_EMBEDDING_MODEL, SETTING_RERANK_MODEL, SETTING_MEMORY_MODEL):
+            if (self.get_model_setting(key) or {}).get("provider_id") == provider_id:
+                self.set_setting(key, "")
         return True
+
+    # ---------- per-provider models with a type (chat / embedding / rerank) ----------
+    def list_provider_models(self, provider_id: str | None = None) -> list[dict]:
+        if provider_id:
+            rows = self.query("SELECT * FROM provider_models WHERE provider_id = ? ORDER BY model", (provider_id,))
+        else:
+            rows = self.query("SELECT * FROM provider_models ORDER BY provider_id, model")
+        for r in rows:
+            r["manual"] = bool(r.get("manual"))
+        return rows
+
+    def get_provider_model(self, provider_id: str, model: str) -> dict | None:
+        rows = self.query("SELECT * FROM provider_models WHERE provider_id = ? AND model = ?", (provider_id, model))
+        if not rows:
+            return None
+        rows[0]["manual"] = bool(rows[0].get("manual"))
+        return rows[0]
+
+    def upsert_provider_model(self, provider_id: str, model: str, mtype: str, source: str,
+                              manual: bool | None = None, keep_user: bool = True) -> dict:
+        """Add or update one model entry. keep_user: a type the user set by hand is never overwritten
+        by detection (metadata / name / default / probe)."""
+        mtype = mtype if mtype in MODEL_TYPES else "chat"
+        source = source if source in TYPE_SOURCES else "default"
+        cur = self.get_provider_model(provider_id, model)
+        now = _now()
+        if cur is None:
+            self.execute("INSERT INTO provider_models (provider_id, model, type, type_source, manual, created_at, updated_at) "
+                         "VALUES (?,?,?,?,?,?,?)", (provider_id, model, mtype, source, int(bool(manual)), now, now))
+        else:
+            if keep_user and cur["type_source"] == "user" and source != "user":
+                mtype, source = cur["type"], cur["type_source"]
+            m = cur["manual"] if manual is None else bool(manual)
+            self.execute("UPDATE provider_models SET type = ?, type_source = ?, manual = ?, updated_at = ? "
+                         "WHERE provider_id = ? AND model = ?", (mtype, source, int(m), now, provider_id, model))
+        return self.get_provider_model(provider_id, model)
+
+    def sync_provider_models(self, provider_id: str, detected: list[dict]):
+        """Store the result of a model-list fetch: new models are added, detected types refreshed
+        (user-set types kept); models the provider no longer lists are dropped unless added by hand,
+        set by hand, or in use as a default."""
+        now = _now()
+        rows = [(provider_id, d["id"], d["type"] if d["type"] in MODEL_TYPES else "chat",
+                 d["type_source"] if d["type_source"] in TYPE_SOURCES else "default", 0, now, now)
+                for d in detected]
+        # one statement per 100 models (each statement is one HTTP request on Turso); a type set by hand is kept
+        for i in range(0, len(rows), 100):
+            part = rows[i:i + 100]
+            self.execute(
+                "INSERT INTO provider_models (provider_id, model, type, type_source, manual, created_at, updated_at) VALUES "
+                + ",".join(["(?,?,?,?,?,?,?)"] * len(part))
+                + " ON CONFLICT(provider_id, model) DO UPDATE SET type = excluded.type, "
+                  "type_source = excluded.type_source, updated_at = excluded.updated_at "
+                  "WHERE provider_models.type_source != 'user'",
+                [v for r in part for v in r])
+        seen = {d["id"] for d in detected}
+        in_use = {(v or {}).get("model") for k in (SETTING_EMBEDDING_MODEL, SETTING_RERANK_MODEL, SETTING_MEMORY_MODEL)
+                  for v in [self.get_model_setting(k)] if (v or {}).get("provider_id") == provider_id}
+        for r in self.list_provider_models(provider_id):
+            if r["model"] not in seen and not r["manual"] and r["type_source"] != "user" and r["model"] not in in_use:
+                self.execute("DELETE FROM provider_models WHERE provider_id = ? AND model = ?", (provider_id, r["model"]))
+
+    def delete_provider_model(self, provider_id: str, model: str) -> bool:
+        if not self.get_provider_model(provider_id, model):
+            return False
+        self.execute("DELETE FROM provider_models WHERE provider_id = ? AND model = ?", (provider_id, model))
+        for key in (SETTING_EMBEDDING_MODEL, SETTING_RERANK_MODEL, SETTING_MEMORY_MODEL):
+            v = self.get_model_setting(key) or {}
+            if v.get("provider_id") == provider_id and v.get("model") == model:
+                self.set_setting(key, "")
+        return True
+
+    # ---------- retrieval / memory / search settings ----------
+    def get_model_setting(self, key: str) -> dict | None:
+        raw = self.get_setting(key, "") or ""
+        try:
+            v = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        if isinstance(v, dict) and v.get("provider_id") and v.get("model"):
+            return {"provider_id": str(v["provider_id"]), "model": str(v["model"])}
+        return None
+
+    def set_model_setting(self, key: str, value: dict | None):
+        if value and value.get("provider_id") and value.get("model"):
+            self.set_setting(key, json.dumps({"provider_id": value["provider_id"], "model": value["model"]}))
+        else:
+            self.set_setting(key, "")
+
+    def get_auto_memory(self) -> bool:
+        return (self.get_setting(SETTING_AUTO_MEMORY, "1") or "1") != "0"
+
+    def set_auto_memory(self, on: bool):
+        self.set_setting(SETTING_AUTO_MEMORY, "1" if on else "0")
+
+    def get_search_config(self) -> dict:
+        raw = self.get_setting(SETTING_SEARCH, "") or ""
+        try:
+            v = json.loads(raw) if raw else {}
+        except ValueError:
+            v = {}
+        v = v if isinstance(v, dict) else {}
+        if v.get("provider") not in SEARCH_PROVIDERS:
+            v["provider"] = "duckduckgo"
+        return v
+
+    def set_search_config(self, cfg: dict):
+        self.set_setting(SETTING_SEARCH, json.dumps(cfg))
+
+    # ---------- memory vectors (float32, stored as BLOB; works on SQLite and Turso / sqld) ----------
+    def get_memory_vectors(self, model: str) -> dict:
+        rows = self.query("SELECT memory_id, dim, vec FROM memory_vectors WHERE model = ?", (model,))
+        return {r["memory_id"]: (int(r["dim"]), r["vec"]) for r in rows}
+
+    def set_memory_vector(self, memory_id: str, model: str, dim: int, blob: bytes):
+        self.execute("INSERT INTO memory_vectors (memory_id, model, dim, vec, created_at) VALUES (?,?,?,?,?) "
+                     "ON CONFLICT(memory_id, model) DO UPDATE SET dim = excluded.dim, vec = excluded.vec, "
+                     "created_at = excluded.created_at", (memory_id, model, int(dim), bytes(blob), _now()))
 
     # ---------- 預設模型 ----------
     def get_default(self) -> dict:
@@ -926,6 +1112,8 @@ class DB:
         if not self.get_mcp(sid):
             return False
         self.execute("DELETE FROM mcp_servers WHERE id = ?", (sid,))
+        self.execute("DELETE FROM mcp_oauth WHERE server_id = ?", (sid,))
+        self.execute("DELETE FROM mcp_oauth_pending WHERE server_id = ?", (sid,))
         return True
 
     # ---------- 長期記憶 ----------
@@ -944,6 +1132,7 @@ class DB:
         if not rows:
             return False
         self.execute("DELETE FROM memories WHERE id = ?", (mid,))
+        self.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
         return True
 
     # ---------- appended: edit & resend / regenerate ----------
