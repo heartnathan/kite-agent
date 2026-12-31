@@ -467,6 +467,7 @@ python test_smoke.py
 | `KITE_CANCEL_ON_DISCONNECT` | 空 | `1` = 舊行為：最後一個 SSE 連線中斷就停止執行（不建議，會讓續傳失效） |
 | `DATA_DIR` | `./data` | `data/skills` 資料夾（啟動時匯入資料庫，可不存在）；`KITE_LOCAL_DB=1` 時資料庫 `local.db` 也在這裡。伺服器模式的工作區檔案存在資料庫；舊版留在磁碟的 `DATA_DIR/agent_workspace` 會在資料庫還沒有檔案時匯入一次 |
 | `KITE_CACHE_DIR` | 系統暫存目錄 + `/kite-cache` | 伺服器模式：只給 `run_shell` / `run_python` 用的工作區暫存副本（第一次用到才建立，隨時可刪） |
+| `KITE_CACHE_IDLE_SEC` | `600` | 伺服器模式：暫存副本閒置超過這麼多秒就刪除（刪除前先把修改寫回資料庫；有指令或背景 shell 在用時不刪）。`0` = 每次指令結束就刪；`off` 或負數 = 保留到行程結束 |
 | `KITE_DB_FILE_MAX_MB` | `200` | 伺服器模式：存進資料庫的單一檔案大小上限（以 1 MiB 為一塊存放） |
 | `KITE_LOCAL_DB` | 空 | `1` = 不用 Turso，用本機 SQLite 的伺服器模式（需設 `KITE_PASSWORD`、掛載持久磁碟） |
 | `KITE_HUB_TOKEN` | 空 | 協作互連密鑰：其他實例 / A2A / 實例層級 MCP 用 `Bearer` 呼叫本實例；空 = 不接受 |

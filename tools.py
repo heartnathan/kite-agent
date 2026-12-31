@@ -2187,12 +2187,16 @@ def _bg_start(ctx: ToolContext, command: str, timeout=None) -> dict:
     mirror = getattr(ctx, "cache_mirror", None)
     if mirror is not None:
         # 資料庫工作區：背景程式結束（或被 kill_shell / 執行結束時停止）後，把它產生的檔案寫回資料庫
+        mirror.acquire()        # 背景程式還在跑時鏡像不能被清掉
+
         def _sync_on_exit():
             p.wait()
             try:
                 mirror.push()
             except Exception as exc:  # noqa: BLE001
                 print(f"Background shell {sid}: could not save its files to the database: {exc}")
+            finally:
+                mirror.release()
         threading.Thread(target=_sync_on_exit, daemon=True).start()
     return {"ok": True, "shell_id": sid, "status": "running", "pid": p.pid,
             "message": "Started in the background. Use shell_output(shell_id) to read its output and "
@@ -2691,9 +2695,11 @@ def run_tool(name: str, arguments: dict, ctx: ToolContext | None = None) -> str:
 
 def _run_in_mirror(fs, t, ctx: ToolContext, args: dict) -> dict:
     mirror = fs.mirror()
+    mirror.acquire()
     try:
         mirror.pull()
     except Exception as exc:  # noqa: BLE001
+        mirror.release()
         return {"ok": False, "error": f"Could not prepare the temporary workspace for this command: {type(exc).__name__}: {exc}"}
     c = ctx.for_call(ctx.call_id)
     c.workspace = os.path.abspath(mirror.root)
@@ -2711,6 +2717,7 @@ def _run_in_mirror(fs, t, ctx: ToolContext, args: dict) -> dict:
                 result["files_not_saved"] = "Could not save the files this command changed to the database: " + sync["error"]
             elif sync.get("skipped"):
                 result["files_not_saved"] = sync["skipped"][:20]
+        mirror.release()
     return result
 
 

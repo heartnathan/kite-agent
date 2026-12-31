@@ -302,6 +302,22 @@ if MODE == "browser" and HAS_PASSWORD:
     threading.Thread(target=_sweep_workspaces, daemon=True).start()
 
 
+def _sweep_cache_mirror():
+    """伺服器模式：run_shell / run_python 的暫存鏡像閒置超過 KITE_CACHE_IDLE_SEC 就刪掉（先寫回資料庫）。"""
+    while True:
+        idle = wsfs.cache_idle_sec()
+        try:
+            if idle is not None and WS_FS is not None:
+                WS_FS.drop_idle_mirror(idle)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Workspace cache: cleanup failed: {type(exc).__name__}: {exc}")
+        time.sleep(min(60.0, max(5.0, (idle or 60.0) / 2)))
+
+
+if MODE == "server" and wsfs.cache_idle_sec() is not None:
+    threading.Thread(target=_sweep_cache_mirror, daemon=True, name="kite-cache-sweeper").start()
+
+
 # ---------------------------------------------------------------- 共用工具
 
 def need_db():
