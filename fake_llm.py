@@ -15,6 +15,17 @@ Directives in the user message (for testing the agent loop):
   ((tool:name {"arg": value}))   → same as [[tool:…]], can be wrapped inside another tool's arguments for a subagent
   [[as:name:text]]              → collaboration tests: replies "text" when the prompt contains Your name is "name" (first match wins for duplicate names; a full-width ＠ in the text becomes @)
 If the last message is a tool result, the model replies "Tool result: …" and stops.
+
+Retrieval / memory (test_retrieval.py):
+  (models without "embed" / "rerank" in the name get HTTP 404 from these two endpoints)
+  POST /v1/embeddings   deterministic 64-dim bag-of-words vectors (a few synonyms map to the same word, so
+                        "feline" is close to "cat"); model "fake-embed-fail" → HTTP 500; "fake-embed-32" → 32 dims
+  POST /v1/rerank       scores = shared words with the query, +10 for documents containing "pinned";
+                        model "fake-rerank-voyage" answers in Voyage's shape ({"data": [...]}), others in
+                        Cohere / Jina's shape ({"results": [...]}); "fake-rerank-fail" → HTTP 500
+  Auto memory: a non-streaming request whose system prompt is the memory extractor answers with
+  {"memories": [...]} built from [[remember:text]] directives in the user message ([[memfail]] → HTTP 500,
+  [[memslow]] → sleeps 3 s, [[memjunk]] → not JSON). EXTRACT_CALLS counts those requests.
 """
 import json
 import re
@@ -32,6 +43,66 @@ FAIL_COUNTER: dict[str, int] = {}
 TOOL_RE = re.compile(r"\[\[tool:([\w\-]+)\s*(\{.*?\})?\]\]", re.S)
 AS_RE = re.compile(r"\[\[as:([^:\]]+):([^\]]*)\]\]")
 ALT_TOOL_RE = re.compile(r"\(\(tool:([\w\-]+)\s*(\{.*?\})?\)\)", re.S)
+
+
+EMBED_CALLS: list[dict] = []
+RERANK_CALLS: list[dict] = []
+EXTRACT_CALLS: list[dict] = []
+SYNONYMS = {"feline": "cat", "kitty": "cat", "cats": "cat", "automobile": "car", "vehicle": "car",
+            "cars": "car", "beverage": "drink", "drinks": "drink"}
+REMEMBER_RE = re.compile(r"\[\[remember:([^\]]+)\]\]")
+
+
+def _words(text):
+    return [SYNONYMS.get(w, w) for w in re.findall(r"[a-z0-9]+", (text or "").lower())]
+
+
+def fake_vector(text, dim=64):
+    import hashlib
+    v = [0.0] * dim
+    for w in _words(text):
+        h = int(hashlib.md5(w.encode()).hexdigest(), 16)
+        v[h % dim] += 1.0
+    if not any(v):
+        v[0] = 1e-3
+    return v
+
+
+@app.post("/v1/embeddings")
+async def embeddings(request: Request):
+    body = await request.json()
+    EMBED_CALLS.append(body)
+    model = body.get("model") or ""
+    if model == "fake-embed-fail" or request.headers.get("authorization") == "Bearer bad":
+        return JSONResponse({"error": {"message": "embedding backend down"}}, status_code=500)
+    if "embed" not in model:
+        return JSONResponse({"error": {"message": f"model {model} does not support embeddings"}}, status_code=404)
+    inp = body.get("input")
+    inp = [inp] if isinstance(inp, str) else list(inp or [])
+    dim = 32 if model == "fake-embed-32" else 64
+    data = [{"object": "embedding", "index": i, "embedding": fake_vector(t, dim)} for i, t in enumerate(inp)]
+    data.reverse()          # out of order on purpose: clients must sort by index
+    return {"object": "list", "model": model, "data": data, "usage": {"prompt_tokens": 1, "total_tokens": 1}}
+
+
+@app.post("/v1/rerank")
+async def rerank(request: Request):
+    body = await request.json()
+    RERANK_CALLS.append(body)
+    model = body.get("model") or ""
+    if model == "fake-rerank-fail":
+        return JSONResponse({"error": {"message": "rerank backend down"}}, status_code=500)
+    if "rerank" not in model:
+        return JSONResponse({"error": {"message": f"model {model} is not a reranker"}}, status_code=404)
+    q = set(_words(body.get("query")))
+    scored = []
+    for i, d in enumerate(body.get("documents") or []):
+        sc = len(q & set(_words(d))) + (10 if "pinned" in (d or "").lower() else 0)
+        scored.append({"index": i, "relevance_score": float(sc) / 20.0})
+    scored.sort(key=lambda x: x["relevance_score"], reverse=True)
+    if model == "fake-rerank-voyage":
+        return {"object": "list", "data": scored, "model": model, "usage": {"total_tokens": 1}}
+    return {"id": "rr1", "results": scored, "meta": {"api_version": {"version": "2"}}}
 
 
 @app.get("/v1/models")
@@ -98,6 +169,20 @@ async def chat(request: Request):
             return JSONResponse({"error": {"message": "Temporarily unavailable"}}, status_code=503)
     if not body.get("stream"):
         sys_text = messages[0].get("content", "") if messages else ""
+        if "memory extractor" in sys_text:
+            EXTRACT_CALLS.append(body)
+            if "[[memfail]]" in last_text:
+                return JSONResponse({"error": {"message": "extraction backend down"}}, status_code=500)
+            if "[[memslow]]" in last_text:
+                import asyncio
+                await asyncio.sleep(3)
+            user_part = last_text.split("Assistant reply:")[0]
+            items = [{"content": t.strip(), "tags": "test"} for t in REMEMBER_RE.findall(user_part.split("User message:")[-1])]
+            content = "not json at all" if "[[memjunk]]" in last_text else \
+                "```json\n" + json.dumps({"memories": items}, ensure_ascii=False) + "\n```"
+            return {"id": "m1", "model": body.get("model"), "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 2}}
         content = "Summary: the user discussed testing earlier." if "summarizer" in sys_text else "pong"
         return {"id": "c1", "model": body.get("model"), "choices": [
             {"index": 0, "message": {"role": "assistant", "content": content},

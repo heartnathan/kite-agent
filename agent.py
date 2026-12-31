@@ -107,6 +107,14 @@ class Store:
         self.emit({"type": "memory_saved", "memory": m})
         return m
 
+    def search_memories(self, query, limit=10):
+        """Browser mode / subagents without a database: keyword search only."""
+        return tools_mod.search_memories(self.list_memories(), query, limit)
+
+    def search_config(self):
+        """Web search settings (None = DuckDuckGo). Browser mode always uses DuckDuckGo."""
+        return None
+
     def delete_memory(self, mid):
         with self._lock:
             n = len(self._memories)
@@ -123,10 +131,22 @@ class Store:
 class DBStore(Store):
     """Server mode: writes to the database and also sends events to the UI."""
 
-    def __init__(self, db, session_id, emit):
+    def __init__(self, db, session_id, emit, url_check=None):
         self.db, self.session_id = db, session_id
+        self.url_check = url_check
         st = db.get_session_state(session_id)
         super().__init__(emit, todos=st["todos"])
+
+    def _retriever(self):
+        import memsearch
+        return memsearch.Retriever(self.db, self.url_check)
+
+    def search_memories(self, query, limit=10):
+        """Hybrid (vector + keyword, optional rerank) when an embedding model is set; else keyword."""
+        return self._retriever().search(query, limit)
+
+    def search_config(self):
+        return self.db.get_search_config()
 
     def add_message(self, msg, status=None):
         sid, role = self.session_id, msg["role"]
@@ -158,6 +178,7 @@ class DBStore(Store):
 
     def save_memory(self, content, tags=""):
         m = self.db.add_memory(content, tags)
+        self._retriever().index_memory(m)     # best effort; missing vectors are filled in lazily
         self.emit({"type": "memory_saved", "memory": m})
         return m
 
@@ -187,6 +208,12 @@ class SubStore(Store):
 
     def save_memory(self, content, tags=""):
         return self.parent.save_memory(content, tags)
+
+    def search_memories(self, query, limit=10):
+        return self.parent.search_memories(query, limit)
+
+    def search_config(self):
+        return self.parent.search_config()
 
     def delete_memory(self, mid):
         return self.parent.delete_memory(mid)
@@ -648,7 +675,10 @@ def run_agent(*, provider: dict, model: str, agent: dict, history: list[dict],
         if any(n.startswith("memory_") for n in allowed):
             mems = store.list_memories()
             if mems:
-                rel = tools_mod.search_memories(mems, user_message, 8)
+                try:
+                    rel = store.search_memories(user_message, 8)
+                except Exception:  # noqa: BLE001
+                    rel = tools_mod.search_memories(mems, user_message, 8)
                 seen = {m["id"] for m in rel}
                 rel += [m for m in mems[:5] if m["id"] not in seen]
                 lines, total = [], 0
@@ -949,7 +979,7 @@ def server_run_kwargs(db, agent: dict, session_id: str, *, emit, cancel=None,
         skills[s["name"]] = s
     return dict(provider=provider, model=model, agent=agent,
                 history=raw[covered:], history_offset=covered, summary=st["summary"],
-                store=DBStore(db, session_id, emit), emit=emit, cancel=cancel,
+                store=DBStore(db, session_id, emit, url_check=url_check), emit=emit, cancel=cancel,
                 skills=list(skills.values()), mcp_servers=db.list_mcp(),
                 workspace=workspace or tools_mod.WORKSPACE, disabled=disabled,
                 find_agent=db.find_agent, file_url=file_url, url_check=url_check,

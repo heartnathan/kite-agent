@@ -60,9 +60,7 @@ def _cfg_from_provider(provider: dict, timeout: float | None = None) -> dict:
     }
 
 
-def list_models(provider: dict,
-                timeout: float | None = None, ip_check=None) -> list[str]:
-    """Fetch the provider's /v1/models and return the model ids (sorted, first 500)."""
+def _fetch_model_items(provider: dict, timeout: float | None = None, ip_check=None) -> list[dict]:
     cfg = _cfg_from_provider(provider, timeout or PROBE_TIMEOUT)
     url = f"{cfg['base_url']}/models"
     try:
@@ -79,9 +77,210 @@ def list_models(provider: dict,
                        f"{resp.text[:300]}",
                        resp.status_code, resp.text[:1000])
     data = resp.json()
-    items = data.get("data") or data.get("models") or []
-    ids = [m.get("id") for m in items if isinstance(m, dict) and m.get("id")]
-    return sorted(set(ids))[:500]
+    items = (data.get("data") or data.get("models") or []) if isinstance(data, dict) else []
+    out = []
+    for m in items:
+        if not isinstance(m, dict):
+            continue
+        # OpenAI-style lists use "id"; Cohere's GET /v1/models uses "name"
+        mid = m.get("id") or m.get("name")
+        if isinstance(mid, str) and mid:
+            out.append({**m, "id": _clean_model_id(mid, cfg["base_url"])})
+    return out
+
+
+def _clean_model_id(mid: str, base_url: str) -> str:
+    # Jina's GET /v1/models lists ids as "jina-ai/<model>", but its /v1/embeddings and /v1/rerank
+    # request schemas name models without the prefix (e.g. "jina-embeddings-v3")
+    if mid.startswith("jina-ai/") and "api.jina.ai" in base_url:
+        return mid[len("jina-ai/"):]
+    return mid
+
+
+def _has(seq, *vals) -> bool:
+    return isinstance(seq, list) and any(v in seq for v in vals)
+
+
+def classify_model(item) -> tuple[str, str]:
+    """Return (type, source) for one /models entry. type: chat / embedding / rerank.
+
+    source "metadata" only for fields checked against the provider's own API docs:
+      - Cohere GET /v1/models: endpoints = ["chat" | "embed" | "rerank" | "classify" | "generate" | ...]
+      - OpenRouter GET /api/v1/models: architecture.output_modalities ("embeddings", "rerank", "text"),
+        endpoints = ["/api/v1/embeddings", "/api/v1/rerank", "/api/v1/chat/completions", ...]
+      - Jina GET /v1/models: output_modalities ["embeddings"] for embedding models
+        (rerankers and chat models both say ["text"], so those fall through to the name)
+      - Mistral GET /v1/models: capabilities.embedding / capabilities.completion_chat
+    OpenAI's GET /v1/models has no type field (id, object, created, owned_by), so it uses the name.
+    source "name": guessed from the id ("rerank" → rerank, "embed" → embedding).
+    source "default": nothing known; assumed chat."""
+    if isinstance(item, str):
+        item = {"id": item}
+    mid = str(item.get("id") or "")
+    eps = item.get("endpoints")
+    if isinstance(eps, list) and eps and all(isinstance(e, str) for e in eps):
+        if any(e.startswith("/") for e in eps):            # OpenRouter: request paths
+            if any(e.endswith("/rerank") for e in eps):
+                return "rerank", "metadata"
+            if any(e.endswith("/embeddings") for e in eps):
+                return "embedding", "metadata"
+            if any(e.endswith("/chat/completions") for e in eps):
+                return "chat", "metadata"
+        else:                                               # Cohere: endpoint names
+            if "rerank" in eps:
+                return "rerank", "metadata"
+            if "embed" in eps:
+                return "embedding", "metadata"
+            if _has(eps, "chat", "generate"):
+                return "chat", "metadata"
+    arch = item.get("architecture")
+    if isinstance(arch, dict):
+        outs = arch.get("output_modalities")
+        if _has(outs, "rerank"):
+            return "rerank", "metadata"
+        if _has(outs, "embeddings"):
+            return "embedding", "metadata"
+    outs = item.get("output_modalities")
+    if isinstance(outs, list) and outs == ["embeddings"]:
+        return "embedding", "metadata"
+    caps = item.get("capabilities")
+    if isinstance(caps, dict):
+        if caps.get("embedding") is True:
+            return "embedding", "metadata"
+        if caps.get("completion_chat") is True:
+            return "chat", "metadata"
+    low = mid.lower()
+    if "rerank" in low:
+        return "rerank", "name"
+    if "embed" in low:
+        return "embedding", "name"
+    return "chat", "default"
+
+
+def list_models_detailed(provider: dict, timeout: float | None = None, ip_check=None) -> list[dict]:
+    """[{id, type, type_source}] sorted by id, first 500."""
+    seen, out = set(), []
+    for m in _fetch_model_items(provider, timeout, ip_check):
+        if m["id"] in seen:
+            continue
+        seen.add(m["id"])
+        t, src = classify_model(m)
+        out.append({"id": m["id"], "type": t, "type_source": src})
+    out.sort(key=lambda x: x["id"])
+    return out[:500]
+
+
+def list_models(provider: dict,
+                timeout: float | None = None, ip_check=None) -> list[str]:
+    """Fetch the provider's /v1/models and return the model ids (sorted, first 500)."""
+    return [m["id"] for m in list_models_detailed(provider, timeout, ip_check)]
+
+
+# ---------------------------------------------------------------- embeddings / rerank
+
+EMBED_TIMEOUT = 20.0
+
+
+def _post_json(cfg: dict, path: str, payload: dict, timeout: float | None, ip_check=None):
+    url = f"{cfg['base_url']}/{path}"
+    try:
+        with httpx.Client(timeout=timeout, headers=_headers(cfg["api_key"]), **_client_kwargs(ip_check)) as c:
+            resp = c.post(url, json=payload)
+    except httpx.HTTPError as exc:
+        raise LLMError(f"Connection failed ({path}): {exc}") from exc
+    if resp.status_code >= 400:
+        body = resp.text
+        try:
+            j = resp.json()
+            err = j.get("error") if isinstance(j, dict) else None
+            msg = (err.get("message") if isinstance(err, dict) else err) or (j.get("detail") if isinstance(j, dict) else None)
+            if msg:
+                body = msg if isinstance(msg, str) else json.dumps(msg)
+        except Exception:  # noqa: BLE001
+            pass
+        raise LLMError(f"{path} error ({resp.status_code}): {str(body)[:300]}", resp.status_code, str(body)[:1000])
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise LLMError(f"{path}: the response is not JSON") from exc
+
+
+def embed(provider: dict, model: str, texts: list[str], timeout: float | None = EMBED_TIMEOUT,
+          ip_check=None) -> list[list[float]]:
+    """OpenAI-compatible POST {base_url}/embeddings {model, input: [...]} → data[i].embedding."""
+    cfg = _cfg_from_provider(provider, timeout)
+    if not model:
+        raise LLMConfigError("No embedding model selected")
+    if not texts:
+        return []
+    data = _post_json(cfg, "embeddings", {"model": model, "input": list(texts)}, cfg["timeout"], ip_check)
+    items = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(items, list) or len(items) != len(texts):
+        raise LLMError("embeddings: unexpected response (no data list of the right length)")
+    if all(isinstance(it, dict) and isinstance(it.get("index"), int) for it in items):
+        items = sorted(items, key=lambda it: it["index"])
+    out = []
+    for it in items:
+        vec = it.get("embedding") if isinstance(it, dict) else None
+        if not isinstance(vec, list) or not vec or not all(isinstance(x, (int, float)) for x in vec):
+            raise LLMError("embeddings: an item has no float vector (base64 / sparse output is not supported)")
+        out.append([float(x) for x in vec])
+    return out
+
+
+def rerank(provider: dict, model: str, query: str, documents: list[str],
+           timeout: float | None = EMBED_TIMEOUT, ip_check=None) -> list[tuple[int, float]]:
+    """POST {base_url}/rerank {model, query, documents} → [(index, relevance_score)] best first.
+
+    Response list key: "results" (Cohere v2, Jina) or "data" (Voyage); items {index, relevance_score}.
+    top_n / top_k is not sent (the name differs between vendors; all return every document when omitted)."""
+    cfg = _cfg_from_provider(provider, timeout)
+    if not model:
+        raise LLMConfigError("No rerank model selected")
+    if not documents:
+        return []
+    data = _post_json(cfg, "rerank", {"model": model, "query": query, "documents": list(documents)},
+                      cfg["timeout"], ip_check)
+    items = None
+    if isinstance(data, dict):
+        items = data.get("results") if isinstance(data.get("results"), list) else data.get("data")
+    if not isinstance(items, list):
+        raise LLMError("rerank: unexpected response (no results / data list)")
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        idx, sc = it.get("index"), it.get("relevance_score")
+        if isinstance(idx, int) and 0 <= idx < len(documents) and isinstance(sc, (int, float)):
+            out.append((idx, float(sc)))
+    if not out:
+        raise LLMError("rerank: no usable {index, relevance_score} items")
+    out.sort(key=lambda x: x[1], reverse=True)
+    return out
+
+
+def probe_model_type(provider: dict, model: str, timeout: float | None = 20.0, ip_check=None) -> dict:
+    """Try tiny calls to find what a model is: /embeddings, then /rerank, then /chat/completions.
+    Returns {"type": ... or None, "detail": str}."""
+    tries = []
+    try:
+        embed(provider, model, ["ping"], timeout=timeout, ip_check=ip_check)
+        return {"type": "embedding", "detail": "/embeddings answered with a vector"}
+    except LLMConfigError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        tries.append(f"embeddings: {exc}")
+    try:
+        rerank(provider, model, "ping", ["ping", "pong"], timeout=timeout, ip_check=ip_check)
+        return {"type": "rerank", "detail": "/rerank answered with scores"}
+    except Exception as exc:  # noqa: BLE001
+        tries.append(f"rerank: {exc}")
+    try:
+        chat_once(provider, model, [{"role": "user", "content": "hi"}], max_tokens=1, timeout=timeout, ip_check=ip_check)
+        return {"type": "chat", "detail": "/chat/completions answered"}
+    except Exception as exc:  # noqa: BLE001
+        tries.append(f"chat: {exc}")
+    return {"type": None, "detail": "; ".join(t[:200] for t in tries)}
 
 
 def chat_stream(
